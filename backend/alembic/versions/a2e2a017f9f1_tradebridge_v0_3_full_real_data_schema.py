@@ -1,8 +1,8 @@
-"""Initial TradeBridge v0.2 schema
+"""TradeBridge v0.3 full real-data schema
 
-Revision ID: 13213551cf4f
+Revision ID: a2e2a017f9f1
 Revises: 
-Create Date: 2026-12-18 23:48:01.764958
+Create Date: 2026-12-19 00:21:10.269408
 
 """
 from typing import Sequence, Union
@@ -11,7 +11,7 @@ from alembic import op
 import sqlalchemy as sa
 
 
-revision: str = '13213551cf4f'
+revision: str = 'a2e2a017f9f1'
 down_revision: Union[str, Sequence[str], None] = None
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
@@ -37,23 +37,45 @@ def upgrade() -> None:
     op.create_table('countries',
     sa.Column('iso2', sa.String(length=2), nullable=False),
     sa.Column('iso3', sa.String(length=3), nullable=False),
+    sa.Column('m49_code', sa.String(length=8), nullable=False),
     sa.Column('name', sa.String(length=120), nullable=False),
+    sa.Column('flag_emoji', sa.String(length=16), nullable=False),
     sa.Column('region', sa.String(length=64), nullable=False),
+    sa.Column('subregion', sa.String(length=64), nullable=False),
+    sa.Column('income_level', sa.String(length=48), nullable=False),
+    sa.Column('capital_city', sa.String(length=80), nullable=False),
+    sa.Column('latitude', sa.Float(), nullable=True),
+    sa.Column('longitude', sa.Float(), nullable=True),
     sa.Column('currency', sa.String(length=8), nullable=False),
     sa.Column('fx_to_usd', sa.Float(), nullable=False),
     sa.Column('standard_vat_pct', sa.Float(), nullable=False),
+    sa.Column('applied_tariff_mean_pct', sa.Float(), nullable=False),
+    sa.Column('import_gdp_pct', sa.Float(), nullable=False),
     sa.Column('is_reexport_hub', sa.Boolean(), nullable=False),
     sa.Column('customs_disclosure_policy', sa.String(length=40), nullable=False),
     sa.Column('ease_of_entry_score', sa.Float(), nullable=False),
+    sa.Column('last_updated', sa.String(length=32), nullable=False),
     sa.PrimaryKeyConstraint('iso2')
     )
-    op.create_index(op.f('ix_countries_iso3'), 'countries', ['iso3'], unique=True)
+    op.create_index(op.f('ix_countries_iso3'), 'countries', ['iso3'], unique=False)
+    op.create_index(op.f('ix_countries_m49_code'), 'countries', ['m49_code'], unique=False)
+    op.create_index(op.f('ix_countries_name'), 'countries', ['name'], unique=False)
+    op.create_index(op.f('ix_countries_region'), 'countries', ['region'], unique=False)
+    op.create_table('fx_rates',
+    sa.Column('currency', sa.String(length=8), nullable=False),
+    sa.Column('rate_from_usd', sa.Float(), nullable=False),
+    sa.Column('source', sa.String(length=64), nullable=False),
+    sa.Column('fetched_at', sa.DateTime(timezone=True), nullable=False),
+    sa.PrimaryKeyConstraint('currency')
+    )
     op.create_table('hs_codes',
     sa.Column('code', sa.String(length=12), nullable=False),
     sa.Column('revision', sa.String(length=16), nullable=False),
     sa.Column('chapter', sa.String(length=4), nullable=False),
-    sa.Column('title', sa.String(length=240), nullable=False),
-    sa.Column('sector', sa.String(length=80), nullable=False),
+    sa.Column('chapter_title', sa.String(length=240), nullable=False),
+    sa.Column('heading', sa.String(length=6), nullable=False),
+    sa.Column('title', sa.String(length=400), nullable=False),
+    sa.Column('sector', sa.String(length=120), nullable=False),
     sa.Column('default_unit', sa.String(length=24), nullable=False),
     sa.Column('cbam_covered', sa.Boolean(), nullable=False),
     sa.Column('cbam_default_intensity_tco2_per_ton', sa.Float(), nullable=False),
@@ -62,6 +84,13 @@ def upgrade() -> None:
     sa.PrimaryKeyConstraint('code')
     )
     op.create_index(op.f('ix_hs_codes_chapter'), 'hs_codes', ['chapter'], unique=False)
+    op.create_table('platform_roles',
+    sa.Column('id', sa.String(length=32), nullable=False),
+    sa.Column('label', sa.String(length=64), nullable=False),
+    sa.Column('perspective_code', sa.String(length=32), nullable=False),
+    sa.Column('description', sa.String(length=200), nullable=False),
+    sa.PrimaryKeyConstraint('id')
+    )
     op.create_table('raw_ingestion_snapshots',
     sa.Column('id', sa.String(length=48), nullable=False),
     sa.Column('provider', sa.String(length=64), nullable=False),
@@ -113,6 +142,20 @@ def upgrade() -> None:
     op.create_index(op.f('ix_companies_country_iso2'), 'companies', ['country_iso2'], unique=False)
     op.create_index(op.f('ix_companies_role'), 'companies', ['role'], unique=False)
     op.create_index(op.f('ix_companies_tenant_id'), 'companies', ['tenant_id'], unique=False)
+    op.create_table('country_notes',
+    sa.Column('id', sa.String(length=48), nullable=False),
+    sa.Column('country_iso2', sa.String(length=2), nullable=False),
+    sa.Column('kind', sa.String(length=24), nullable=False),
+    sa.Column('severity', sa.String(length=16), nullable=False),
+    sa.Column('title', sa.String(length=200), nullable=False),
+    sa.Column('summary', sa.Text(), nullable=False),
+    sa.Column('source', sa.String(length=120), nullable=False),
+    sa.Column('published_at', sa.String(length=32), nullable=False),
+    sa.ForeignKeyConstraint(['country_iso2'], ['countries.iso2'], ),
+    sa.PrimaryKeyConstraint('id')
+    )
+    op.create_index(op.f('ix_country_notes_country_iso2'), 'country_notes', ['country_iso2'], unique=False)
+    op.create_index(op.f('ix_country_notes_kind'), 'country_notes', ['kind'], unique=False)
     op.create_table('tariff_rates',
     sa.Column('id', sa.Integer(), autoincrement=True, nullable=False),
     sa.Column('exporter_iso2', sa.String(length=2), nullable=False),
@@ -173,6 +216,35 @@ def upgrade() -> None:
     op.create_index(op.f('ix_trade_observations_partner_iso2'), 'trade_observations', ['partner_iso2'], unique=False)
     op.create_index(op.f('ix_trade_observations_period'), 'trade_observations', ['period'], unique=False)
     op.create_index(op.f('ix_trade_observations_reporter_iso2'), 'trade_observations', ['reporter_iso2'], unique=False)
+    op.create_table('marketplace_listings',
+    sa.Column('id', sa.String(length=48), nullable=False),
+    sa.Column('tenant_id', sa.String(length=48), nullable=False),
+    sa.Column('company_id', sa.String(length=48), nullable=False),
+    sa.Column('listing_type', sa.String(length=24), nullable=False),
+    sa.Column('category', sa.String(length=32), nullable=False),
+    sa.Column('subcategory', sa.String(length=64), nullable=False),
+    sa.Column('title', sa.String(length=200), nullable=False),
+    sa.Column('description', sa.Text(), nullable=False),
+    sa.Column('hs_code', sa.String(length=12), nullable=True),
+    sa.Column('price_usd', sa.Float(), nullable=False),
+    sa.Column('currency', sa.String(length=8), nullable=False),
+    sa.Column('unit', sa.String(length=32), nullable=False),
+    sa.Column('origin_iso2', sa.String(length=2), nullable=False),
+    sa.Column('buyer_countries', sa.JSON(), nullable=False),
+    sa.Column('certifications', sa.JSON(), nullable=False),
+    sa.Column('status', sa.String(length=24), nullable=False),
+    sa.Column('created_at', sa.DateTime(timezone=True), nullable=False),
+    sa.ForeignKeyConstraint(['company_id'], ['companies.id'], ),
+    sa.ForeignKeyConstraint(['hs_code'], ['hs_codes.code'], ),
+    sa.ForeignKeyConstraint(['origin_iso2'], ['countries.iso2'], ),
+    sa.PrimaryKeyConstraint('id')
+    )
+    op.create_index(op.f('ix_marketplace_listings_category'), 'marketplace_listings', ['category'], unique=False)
+    op.create_index(op.f('ix_marketplace_listings_company_id'), 'marketplace_listings', ['company_id'], unique=False)
+    op.create_index(op.f('ix_marketplace_listings_listing_type'), 'marketplace_listings', ['listing_type'], unique=False)
+    op.create_index(op.f('ix_marketplace_listings_origin_iso2'), 'marketplace_listings', ['origin_iso2'], unique=False)
+    op.create_index(op.f('ix_marketplace_listings_subcategory'), 'marketplace_listings', ['subcategory'], unique=False)
+    op.create_index(op.f('ix_marketplace_listings_tenant_id'), 'marketplace_listings', ['tenant_id'], unique=False)
     op.create_table('products',
     sa.Column('id', sa.String(length=48), nullable=False),
     sa.Column('company_id', sa.String(length=48), nullable=False),
@@ -248,6 +320,7 @@ def upgrade() -> None:
     sa.Column('payment_terms', sa.String(length=64), nullable=False),
     sa.Column('documents_checklist', sa.JSON(), nullable=False),
     sa.Column('status', sa.String(length=32), nullable=False),
+    sa.Column('order_month', sa.String(length=16), nullable=False),
     sa.Column('created_at', sa.DateTime(timezone=True), nullable=False),
     sa.ForeignKeyConstraint(['buyer_company_id'], ['companies.id'], ),
     sa.ForeignKeyConstraint(['destination_iso2'], ['countries.iso2'], ),
@@ -282,6 +355,13 @@ def downgrade() -> None:
     op.drop_index(op.f('ix_products_hs_code'), table_name='products')
     op.drop_index(op.f('ix_products_company_id'), table_name='products')
     op.drop_table('products')
+    op.drop_index(op.f('ix_marketplace_listings_tenant_id'), table_name='marketplace_listings')
+    op.drop_index(op.f('ix_marketplace_listings_subcategory'), table_name='marketplace_listings')
+    op.drop_index(op.f('ix_marketplace_listings_origin_iso2'), table_name='marketplace_listings')
+    op.drop_index(op.f('ix_marketplace_listings_listing_type'), table_name='marketplace_listings')
+    op.drop_index(op.f('ix_marketplace_listings_company_id'), table_name='marketplace_listings')
+    op.drop_index(op.f('ix_marketplace_listings_category'), table_name='marketplace_listings')
+    op.drop_table('marketplace_listings')
     op.drop_index(op.f('ix_trade_observations_reporter_iso2'), table_name='trade_observations')
     op.drop_index(op.f('ix_trade_observations_period'), table_name='trade_observations')
     op.drop_index(op.f('ix_trade_observations_partner_iso2'), table_name='trade_observations')
@@ -294,6 +374,9 @@ def downgrade() -> None:
     op.drop_index(op.f('ix_tariff_rates_hs_code'), table_name='tariff_rates')
     op.drop_index(op.f('ix_tariff_rates_exporter_iso2'), table_name='tariff_rates')
     op.drop_table('tariff_rates')
+    op.drop_index(op.f('ix_country_notes_kind'), table_name='country_notes')
+    op.drop_index(op.f('ix_country_notes_country_iso2'), table_name='country_notes')
+    op.drop_table('country_notes')
     op.drop_index(op.f('ix_companies_tenant_id'), table_name='companies')
     op.drop_index(op.f('ix_companies_role'), table_name='companies')
     op.drop_index(op.f('ix_companies_country_iso2'), table_name='companies')
@@ -302,8 +385,13 @@ def downgrade() -> None:
     op.drop_table('trade_agreements')
     op.drop_index(op.f('ix_raw_ingestion_snapshots_provider'), table_name='raw_ingestion_snapshots')
     op.drop_table('raw_ingestion_snapshots')
+    op.drop_table('platform_roles')
     op.drop_index(op.f('ix_hs_codes_chapter'), table_name='hs_codes')
     op.drop_table('hs_codes')
+    op.drop_table('fx_rates')
+    op.drop_index(op.f('ix_countries_region'), table_name='countries')
+    op.drop_index(op.f('ix_countries_name'), table_name='countries')
+    op.drop_index(op.f('ix_countries_m49_code'), table_name='countries')
     op.drop_index(op.f('ix_countries_iso3'), table_name='countries')
     op.drop_table('countries')
     op.drop_index(op.f('ix_audit_logs_actor_user_id'), table_name='audit_logs')

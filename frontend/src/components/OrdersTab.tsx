@@ -1,202 +1,573 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { InputField, Panel, StatusBadge, inputClass } from "@/components/ui";
+import React, { useMemo, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { EChartBox } from "@/components/EChartBox";
+import { useWorkspace } from "@/components/Providers";
+import {
+  Badge,
+  Button,
+  EmptyState,
+  InputField,
+  Panel,
+  SelectCombobox,
+  SelectOption,
+  SkeletonRows,
+  inputClass,
+  useToast,
+} from "@/components/ui";
 import { api } from "@/lib/api";
-import type { FreightQuoteResponse, RiskAssessResponse, TradeOrderItem } from "@/lib/types";
+import { triggerServerExport } from "@/lib/export";
+import { formatMoney, formatProvenance } from "@/lib/format";
+import type { IncotermType } from "@/lib/types";
+import { ChevronLeft, ChevronRight, Download, Plus, ShieldCheck } from "lucide-react";
 
-export function OrdersTab({ originCountry }: { originCountry: string }) {
-  const [orders, setOrders] = useState<TradeOrderItem[]>([]);
-  const [orderErr, setOrderErr] = useState<string | null>(null);
-  const [freight, setFreight] = useState<FreightQuoteResponse | null>(null);
-  const [freightDest, setFreightDest] = useState("GB");
+const ORDER_STAGES = [
+  { key: "po_issued", label: "PO issued" },
+  { key: "coo_in_progress", label: "CoO & customs" },
+  { key: "shipped", label: "In transit" },
+  { key: "completed", label: "Delivered" },
+];
+
+export function OrdersTab() {
+  const { hsCode, originCountry, currency, actorOrg, openCountryDrawer } = useWorkspace();
+  const queryClient = useQueryClient();
+  const { toast } = useToast();
+  const [page, setPage] = useState(1);
+
+  const [destIso, setDestIso] = useState("GB");
+  const [qty, setQty] = useState(300);
+  const [unitPrice, setUnitPrice] = useState(62);
+  const [incoterm, setIncoterm] = useState<IncotermType>("CIF");
+  const [paymentTerms, setPaymentTerms] = useState("LC_60_DAYS");
+
   const [freightMode, setFreightMode] = useState<"SEA_FCL" | "SEA_LCL" | "AIR">("SEA_FCL");
-  const [risk, setRisk] = useState<RiskAssessResponse | null>(null);
+  const [freightWeightKg, setFreightWeightKg] = useState(2500);
+  const [riskMethod, setRiskMethod] = useState<"LC" | "TT_ADVANCE" | "OPEN_ACCOUNT" | "CAD">("LC");
+  const [riskAmountUsd, setRiskAmountUsd] = useState(45000);
 
-  useEffect(() => {
-    setOrderErr(null);
-    void api
-      .listOrders()
-      .then(setOrders)
-      .catch((err: unknown) => {
-        setOrderErr(err instanceof Error ? err.message : "Failed to load orders");
-      });
-  }, []);
+  const fxQuery = useQuery({ queryKey: ["fx-rates"], queryFn: () => api.getFxRates() });
+  const metadataQuery = useQuery({
+    queryKey: ["reference-metadata"],
+    queryFn: () => api.getReferenceMetadata(),
+  });
+  const countriesQuery = useQuery({
+    queryKey: ["countries-all"],
+    queryFn: () => api.getCountries({ page: 1, pageSize: 300 }),
+  });
+  const companiesQuery = useQuery({ queryKey: ["companies"], queryFn: () => api.getCompanies() });
 
-  useEffect(() => {
-    void api
-      .estimateFreight({
+  const ordersQuery = useQuery({
+    queryKey: ["orders", page, currency, actorOrg],
+    queryFn: () => api.listOrders({ page, pageSize: 8, currency }),
+  });
+
+  const freightQuery = useQuery({
+    queryKey: ["freight-quote", originCountry, destIso, freightWeightKg, freightMode],
+    queryFn: () =>
+      api.estimateFreight({
         origin_country: originCountry,
-        destination_country: freightDest,
-        total_weight_kg: 18000,
+        destination_country: destIso,
+        total_weight_kg: Math.max(10, freightWeightKg),
         mode: freightMode,
-      })
-      .then(setFreight);
-    void api
-      .assessRisk({
-        company_id: "comp_gb_midlands_eng",
-        destination_country: freightDest,
-        transaction_value_usd: 150000,
-        payment_method: "LC",
-      })
-      .then(setRisk);
-  }, [originCountry, freightDest, freightMode]);
+      }),
+  });
+
+  const riskQuery = useQuery({
+    queryKey: ["risk-assess", destIso, riskAmountUsd, riskMethod],
+    queryFn: () =>
+      api.assessRisk({
+        destination_country: destIso,
+        transaction_value_usd: Math.max(100, riskAmountUsd),
+        payment_method: riskMethod,
+      }),
+  });
+
+  const createOrderMutation = useMutation({
+    mutationFn: api.createOrder,
+    onSuccess: (res) => {
+      toast({ title: `Purchase Order ${res.id} issued`, tone: "success" });
+      void queryClient.invalidateQueries({ queryKey: ["orders"] });
+      void queryClient.invalidateQueries({ queryKey: ["health"] });
+    },
+    onError: (e: Error) => toast({ title: "PO error", description: e.message, tone: "error" }),
+  });
+
+  const updateStatusMutation = useMutation({
+    mutationFn: ({
+      orderId,
+      status,
+    }: {
+      orderId: string;
+      status: "po_issued" | "coo_in_progress" | "shipped" | "completed";
+    }) => api.updateOrderStatus(orderId, status),
+    onSuccess: (res) => {
+      toast({ title: `Order ${res.id} moved to ${res.status.replace(/_/g, " ")}`, tone: "success" });
+      void queryClient.invalidateQueries({ queryKey: ["orders"] });
+      void queryClient.invalidateQueries({ queryKey: ["health"] });
+    },
+    onError: (e: Error) => toast({ title: "Status update blocked", description: e.message, tone: "error" }),
+  });
+
+  const updateDocMutation = useMutation({
+    mutationFn: ({
+      orderId,
+      document_name,
+      status,
+    }: {
+      orderId: string;
+      document_name: string;
+      status: "pending" | "draft" | "submitted_dgft" | "ready" | "issued" | "verified";
+    }) => api.updateOrderDocument(orderId, document_name, status),
+    onSuccess: () => {
+      toast({ title: "Document checklist updated", tone: "success" });
+      void queryClient.invalidateQueries({ queryKey: ["orders"] });
+    },
+    onError: (e: Error) => toast({ title: "Document update blocked", description: e.message, tone: "error" }),
+  });
+
+  const fxRates = fxQuery.data?.rates ?? { USD: 1 };
+  const activeOrgId = actorOrg.split("|")[0] || "comp_in_kovai_motors";
+
+  const countryOptions = useMemo<SelectOption[]>(
+    () =>
+      (countriesQuery.data?.items ?? []).map((c) => ({
+        value: c.iso2,
+        label: c.name,
+        group: c.region,
+        prefix: c.flag_emoji,
+        sublabel: c.iso2,
+      })),
+    [countriesQuery.data]
+  );
+
+  const incotermOptions = useMemo<SelectOption[]>(
+    () => (metadataQuery.data?.incoterms ?? []).map((i) => ({ value: i.code, label: i.code })),
+    [metadataQuery.data?.incoterms]
+  );
+
+  const freightOptions = useMemo<SelectOption[]>(
+    () => (metadataQuery.data?.freight_modes ?? []).map((m) => ({ value: m.code, label: m.label })),
+    [metadataQuery.data?.freight_modes]
+  );
+
+  const paymentOptions = useMemo<SelectOption[]>(
+    () => (metadataQuery.data?.payment_methods ?? []).map((p) => ({ value: p.code, label: p.label })),
+    [metadataQuery.data?.payment_methods]
+  );
+
+  const funnelOption = useMemo(() => {
+    const funnel = ordersQuery.data?.funnel ?? [];
+    return {
+      tooltip: { trigger: "item" },
+      series: [
+        {
+          name: "Order pipeline",
+          type: "funnel",
+          left: "12%",
+          width: "76%",
+          top: 16,
+          bottom: 16,
+          label: { show: true, position: "inside", formatter: "{b}: {c}" },
+          color: ["#0F766E", "#2C8E85", "#E8A33D", "#2F9E6E"],
+          data: funnel.map((f) => ({ name: f.stage, value: f.count })),
+        },
+      ],
+    };
+  }, [ordersQuery.data?.funnel]);
+
+  const monthOption = useMemo(() => {
+    const rows = ordersQuery.data?.value_by_month ?? [];
+    return {
+      tooltip: { trigger: "axis" },
+      grid: { left: 60, right: 20, top: 20, bottom: 32 },
+      xAxis: { type: "category", data: rows.map((r) => r.month) },
+      yAxis: { type: "value" },
+      series: [
+        {
+          name: `Contract Value (${currency})`,
+          type: "bar",
+          barWidth: 28,
+          itemStyle: { color: "#0F766E", borderRadius: [6, 6, 0, 0] },
+          data: rows.map((r) => r.value),
+        },
+      ],
+    };
+  }, [ordersQuery.data?.value_by_month, currency]);
+
+  const orders = ordersQuery.data?.items ?? [];
+  const totalPages = ordersQuery.data?.totalPages ?? 1;
+  const currentPage = ordersQuery.data?.page ?? page;
+  const totalOrders = ordersQuery.data?.total ?? 0;
 
   return (
     <div className="space-y-6">
-      <Panel
-        flat
-        noPadding
-        title={`Purchase orders & document checklist (${orders.length})`}
-        subtitle="Scoped to your active organization tenant"
-      >
-        {orderErr ? (
-          <div className="rounded-xl border border-[#D6564A]/30 bg-[#D6564A]/10 p-4 text-[13px] text-[#A8382E]">
-            {orderErr}
-          </div>
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+        {ordersQuery.isLoading ? (
+          <>
+            <Panel title="Order fulfillment funnel"><SkeletonRows rows={4} /></Panel>
+            <Panel title="Contract value by month"><SkeletonRows rows={4} /></Panel>
+          </>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="tb-table text-left text-[13px]">
-              <thead>
-                <tr>
-                  <th>PO reference</th>
-                  <th>Counterparties</th>
-                  <th>HS &amp; incoterm</th>
-                  <th className="text-right">Qty</th>
-                  <th className="text-right">Contract value</th>
-                  <th>Status</th>
-                  <th>Documents checklist</th>
-                </tr>
-              </thead>
-              <tbody>
-                {orders.length === 0 ? (
-                  <tr>
-                    <td colSpan={7} className="py-8 text-center text-[#6B7280]">
-                      No orders visible for the current organization tenant. Switch organization in
-                      the top bar or issue a PO from Marketplace.
-                    </td>
-                  </tr>
-                ) : (
-                  orders.map((o) => (
-                    <tr key={o.id} className="rise-row">
-                      <td className="font-semibold text-[#0F766E]">{o.id}</td>
-                      <td>
-                        <div className="font-medium text-[#1F2933]">
-                          {o.supplier_name} → {o.buyer_name}
-                        </div>
-                        <div className="text-[11.5px] text-[#6B7280]">{o.payment_terms}</div>
-                      </td>
-                      <td className="text-[12.5px] text-[#1F2933]">
-                        HS {o.hs_code} · {o.destination_iso2} · {o.incoterm}
-                      </td>
-                      <td className="num text-right text-[#1F2933]">
-                        {o.quantity.toLocaleString()}
-                      </td>
-                      <td className="num text-right font-semibold text-[#1F2933]">
-                        ${o.total_contract_value_usd.toLocaleString()}
-                      </td>
-                      <td>
-                        <StatusBadge tone="blue">{o.status}</StatusBadge>
-                      </td>
-                      <td>
-                        <div className="flex flex-wrap gap-1">
-                          {Object.entries(o.documents_checklist).map(([doc, st]) => (
-                            <StatusBadge
-                              key={doc}
-                              tone={
-                                st === "ready"
-                                  ? "positive"
-                                  : st.includes("submitted")
-                                  ? "blue"
-                                  : "neutral"
-                              }
-                            >
-                              {doc}: {st}
-                            </StatusBadge>
-                          ))}
-                        </div>
-                      </td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
+          <>
+            <EChartBox
+              title="Order fulfillment funnel"
+              subtitle="Live count by execution stage"
+              option={funnelOption}
+              height={250}
+              csvRows={(ordersQuery.data?.funnel ?? []).map((f) => ({ stage: f.stage, count: f.count }))}
+              fileBaseName="orders-funnel"
+            />
+            <EChartBox
+              title="Order contract value by month"
+              subtitle={`Totals converted in ${currency}`}
+              option={monthOption}
+              height={250}
+              csvRows={(ordersQuery.data?.value_by_month ?? []).map((m) => ({
+                month: m.month,
+                value: m.value,
+                currency,
+                count: m.count,
+              }))}
+              fileBaseName="orders-by-month"
+            />
+          </>
+        )}
+      </div>
+
+      <Panel
+        title="Purchase orders & trade document execution"
+        subtitle="Status timeline and customs clearance checklist per contract"
+        actions={
+          orders.length > 0 && (
+            <div className="flex items-center gap-1.5">
+              {(["csv", "xlsx", "pdf"] as const).map((fmt) => (
+                <Button
+                  key={fmt}
+                  size="sm"
+                  variant="secondary"
+                  onClick={() =>
+                    void triggerServerExport({
+                      format: fmt,
+                      title: "TradeBridge Purchase Orders Ledger",
+                      rows: orders.map((o) => ({
+                        id: o.id,
+                        buyer: o.buyer_name,
+                        supplier: o.supplier_name,
+                        hs_code: o.hs_code,
+                        destination: o.destination_iso2,
+                        value_usd: o.total_contract_value_usd,
+                        status: o.status,
+                      })),
+                    })
+                  }
+                >
+                  <Download className="h-3 w-3" />
+                  {fmt.toUpperCase()}
+                </Button>
+              ))}
+            </div>
+          )
+        }
+      >
+        {ordersQuery.isError && (
+          <div className="mb-4 flex items-center justify-between rounded-xl border border-[#D6564A]/35 bg-[#D6564A]/10 px-4 py-3 text-[13px] text-[#B83B30]">
+            <span>Failed to load purchase orders: {(ordersQuery.error as Error).message}</span>
+            <Button size="sm" onClick={() => void ordersQuery.refetch()}>Retry</Button>
+          </div>
+        )}
+
+        {ordersQuery.isLoading ? (
+          <SkeletonRows rows={4} />
+        ) : orders.length === 0 ? (
+          <EmptyState
+            title="No purchase orders visible for your current tenant"
+            description="Issue a new PO below or switch organization in the top workspace selector."
+          />
+        ) : (
+          <div className="space-y-4">
+            {orders.map((order) => {
+              const activeIdx = Math.max(0, ORDER_STAGES.findIndex((s) => s.key === order.status));
+              return (
+                <div
+                  key={order.id}
+                  className="rounded-[14px] border border-[var(--line)] bg-[var(--surface-2)]/45 p-4"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-serif text-[16px] font-semibold text-[var(--ink)]">{order.id}</span>
+                        <Badge tone="blue">{order.incoterm}</Badge>
+                        <Badge tone="neutral">HS {order.hs_code}</Badge>
+                        <button
+                          type="button"
+                          onClick={() => openCountryDrawer(order.destination_iso2)}
+                          className="text-[12px] font-medium text-[var(--brand)] hover:underline"
+                        >
+                          Dest: {order.destination_iso2}
+                        </button>
+                      </div>
+                      <div className="mt-1 text-[12.5px] text-[var(--muted)]">
+                        Buyer: <span className="font-medium text-[var(--ink)]">{order.buyer_name}</span> · Supplier:{" "}
+                        <span className="font-medium text-[var(--ink)]">{order.supplier_name}</span> · {order.payment_terms}
+                      </div>
+                    </div>
+                    <div className="num text-right">
+                      <div className="font-serif text-[22px] font-semibold text-[var(--brand)]">
+                        {formatMoney(order.total_contract_value_usd, currency, fxRates)}
+                      </div>
+                      <div className="text-[11.5px] text-[var(--muted)]">
+                        {order.quantity} units @ {formatMoney(order.agreed_unit_price_usd, currency, fxRates)} · {order.order_month}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
+                    {ORDER_STAGES.map((st, idx) => {
+                      const done = idx <= activeIdx;
+                      return (
+                        <button
+                          key={st.key}
+                          type="button"
+                          disabled={updateStatusMutation.isPending}
+                          title={`Set order stage to ${st.label}`}
+                          onClick={() =>
+                            updateStatusMutation.mutate({
+                              orderId: order.id,
+                              status: st.key as "po_issued" | "coo_in_progress" | "shipped" | "completed",
+                            })
+                          }
+                          className={`rounded-lg border px-3 py-2 text-left text-[12px] transition hover:border-[var(--brand)] ${
+                            done
+                              ? "border-[var(--brand)]/40 bg-[var(--brand-soft)] font-semibold text-[var(--brand)]"
+                              : "border-[var(--line)] bg-[var(--surface)] text-[var(--muted)]"
+                          }`}
+                        >
+                          <div className="text-[10.5px] opacity-75">Step {idx + 1}</div>
+                          <div>{st.label}</div>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    {Object.entries(order.documents_checklist ?? {}).map(([docName, docStatus]) => {
+                      const nextDocStatus: "pending" | "draft" | "ready" | "verified" =
+                        docStatus === "pending"
+                          ? "draft"
+                          : docStatus === "draft" || docStatus === "submitted_dgft"
+                          ? "ready"
+                          : docStatus === "ready" || docStatus === "issued"
+                          ? "verified"
+                          : "pending";
+                      return (
+                        <button
+                          key={docName}
+                          type="button"
+                          title={`Click to advance status to ${nextDocStatus}`}
+                          onClick={() =>
+                            updateDocMutation.mutate({
+                              orderId: order.id,
+                              document_name: docName,
+                              status: nextDocStatus,
+                            })
+                          }
+                          className="transition hover:scale-[1.02]"
+                        >
+                          <Badge
+                            tone={
+                              docStatus === "issued" || docStatus === "verified" || docStatus === "ready"
+                                ? "positive"
+                                : docStatus === "draft" || docStatus === "submitted_dgft"
+                                ? "warning"
+                                : "neutral"
+                            }
+                          >
+                            {docName.replace(/_/g, " ")}: {docStatus}
+                          </Badge>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })}
+
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--line)] pt-3">
+              <div className="num text-[12.5px] text-[var(--muted)]">
+                Page {currentPage} of {totalPages} ({totalOrders} orders)
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={currentPage <= 1}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  className="page-btn disabled:opacity-40"
+                >
+                  <ChevronLeft className="h-4 w-4" />
+                </button>
+                {Array.from({ length: totalPages }, (_, i) => i + 1).map((pNum) => (
+                  <button
+                    key={pNum}
+                    type="button"
+                    aria-current={pNum === currentPage ? "page" : undefined}
+                    onClick={() => setPage(pNum)}
+                    className="page-btn num"
+                  >
+                    {pNum}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  disabled={currentPage >= totalPages}
+                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                  className="page-btn disabled:opacity-40"
+                >
+                  <ChevronRight className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
           </div>
         )}
       </Panel>
 
-      <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
-        <Panel title="Indicative freight benchmark" subtitle="Non-binding lane estimate with timestamp">
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
+        <Panel title="Issue purchase order" subtitle={`HS ${hsCode} contract`}>
           <div className="space-y-3">
-            <div className="grid grid-cols-2 gap-3">
-              <InputField label="Destination ISO2">
-                <input
-                  maxLength={2}
-                  value={freightDest}
-                  onChange={(e) => setFreightDest(e.target.value.toUpperCase())}
-                  className={inputClass}
+            <div className="grid grid-cols-2 gap-2">
+              <InputField label="Destination">
+                <SelectCombobox options={countryOptions} value={destIso} onChange={setDestIso} />
+              </InputField>
+              <InputField label="Incoterm">
+                <SelectCombobox
+                  searchable={false}
+                  options={incotermOptions}
+                  value={incoterm}
+                  onChange={(v) => setIncoterm(v as IncotermType)}
                 />
               </InputField>
-              <InputField label="Mode">
-                <select
-                  value={freightMode}
-                  onChange={(e) =>
-                    setFreightMode(e.target.value as "SEA_FCL" | "SEA_LCL" | "AIR")
-                  }
-                  className={inputClass}
-                >
-                  <option value="SEA_FCL">Sea FCL</option>
-                  <option value="SEA_LCL">Sea LCL</option>
-                  <option value="AIR">Air freight</option>
-                </select>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <InputField label="Quantity">
+                <input
+                  type="number"
+                  value={qty}
+                  onChange={(e) => setQty(Number(e.target.value) || 1)}
+                  className={`${inputClass} num`}
+                />
+              </InputField>
+              <InputField label="Agreed unit USD">
+                <input
+                  type="number"
+                  value={unitPrice}
+                  onChange={(e) => setUnitPrice(Number(e.target.value) || 1)}
+                  className={`${inputClass} num`}
+                />
               </InputField>
             </div>
-            {freight && (
-              <div className="rounded-xl border border-[#E8E1D6] bg-[#FAF7F2] p-4 text-[12.5px]">
-                <div className="flex items-baseline justify-between">
-                  <span className="text-[#6B7280]">18,000 kg lane estimate</span>
-                  <span className="num font-serif text-[20px] font-semibold text-[#0F766E]">
-                    ${freight.estimated_freight_usd.toLocaleString()}
-                  </span>
+            <InputField label="Payment terms">
+              <input value={paymentTerms} onChange={(e) => setPaymentTerms(e.target.value)} className={inputClass} />
+            </InputField>
+            <Button
+              variant="primary"
+              className="w-full"
+              loading={createOrderMutation.isPending}
+              onClick={() => {
+                const buyers = (companiesQuery.data ?? []).filter((c) => c.role !== "exporter");
+                const buyerId = buyers[0]?.id ?? "comp_gb_midlands_eng";
+                const supplierId = activeOrgId === "platform_admin" ? "comp_in_kovai_motors" : activeOrgId;
+                createOrderMutation.mutate({
+                  buyer_company_id: buyerId,
+                  supplier_company_id: supplierId,
+                  hs_code: hsCode,
+                  destination_iso2: destIso,
+                  quantity: qty,
+                  agreed_unit_price_usd: unitPrice,
+                  incoterm,
+                  payment_terms: paymentTerms,
+                });
+              }}
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Issue PO
+            </Button>
+          </div>
+        </Panel>
+
+        <Panel title="Freight lane estimator" subtitle={`${originCountry} → ${destIso}`}>
+          <div className="space-y-3">
+            <InputField label="Transport mode">
+              <SelectCombobox
+                searchable={false}
+                options={freightOptions}
+                value={freightMode}
+                onChange={(v) => setFreightMode(v as "SEA_FCL" | "SEA_LCL" | "AIR")}
+              />
+            </InputField>
+            <InputField label="Cargo net weight (kg)">
+              <input
+                type="number"
+                value={freightWeightKg}
+                onChange={(e) => setFreightWeightKg(Number(e.target.value) || 10)}
+                className={`${inputClass} num`}
+              />
+            </InputField>
+            {freightQuery.data && (
+              <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/50 p-3.5">
+                <div className="text-[11.5px] text-[var(--muted)]">Estimated freight</div>
+                <div className="num font-serif text-[22px] font-semibold text-[var(--brand)]">
+                  {formatMoney(freightQuery.data.estimated_freight_usd, currency, fxRates)}
                 </div>
-                <div className="mt-1 text-[#1F2933]">
-                  Transit: {freight.estimated_transit_time} · Valid until {freight.valid_until_utc}
+                <div className="mt-1 text-[12px] text-[var(--ink)]">
+                  Transit: {freightQuery.data.estimated_transit_time}
                 </div>
-                <div className="mt-0.5 text-[11.5px] text-[#6B7280]">{freight.source}</div>
+                <div className="text-[11px] text-[var(--muted)]">
+                  {formatProvenance(undefined, freightQuery.data.source, "reference", freightQuery.data.valid_until_utc)}
+                </div>
               </div>
             )}
           </div>
         </Panel>
 
-        <Panel
-          title="Transaction risk screening"
-          subtitle="Counterparty, payment instrument, and entry risk"
-        >
-          {risk && (
-            <div className="space-y-3 text-[13px]">
-              <div className="flex items-center justify-between rounded-xl border border-[#E8E1D6] bg-[#FAF7F2] px-4 py-3">
-                <span className="text-[#6B7280]">Composite risk ({freightDest} · L/C)</span>
-                <StatusBadge tone={risk.risk_band === "low" ? "positive" : "warning"}>
-                  {risk.composite_risk_score}/100 ({risk.risk_band})
-                </StatusBadge>
+        <Panel title="Payment & sovereign risk check" subtitle={`Evaluating ${destIso} terms`}>
+          <div className="space-y-3">
+            <InputField label="Payment settlement method">
+              <SelectCombobox
+                searchable={false}
+                options={paymentOptions}
+                value={riskMethod}
+                onChange={(v) => setRiskMethod(v as "LC" | "TT_ADVANCE" | "OPEN_ACCOUNT" | "CAD")}
+              />
+            </InputField>
+            <InputField label="Exposure value (USD)">
+              <input
+                type="number"
+                value={riskAmountUsd}
+                onChange={(e) => setRiskAmountUsd(Number(e.target.value) || 100)}
+                className={`${inputClass} num`}
+              />
+            </InputField>
+            {riskQuery.data && (
+              <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/50 p-3.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-[12px] text-[var(--muted)]">Composite risk</span>
+                  <Badge
+                    tone={
+                      riskQuery.data.risk_band === "low"
+                        ? "positive"
+                        : riskQuery.data.risk_band === "medium"
+                        ? "warning"
+                        : "risk"
+                    }
+                  >
+                    <ShieldCheck className="h-3 w-3" />
+                    {riskQuery.data.risk_band} ({riskQuery.data.composite_risk_score})
+                  </Badge>
+                </div>
+                <p className="mt-2 text-[12px] text-[var(--ink)]">{riskQuery.data.recommendation}</p>
               </div>
-              <div className="grid grid-cols-3 gap-2.5 text-center text-[12px] num">
-                <div className="rounded-xl border border-[#E8E1D6] p-3">
-                  <div className="text-[#6B7280]">Counterparty</div>
-                  <div className="mt-1 font-semibold text-[#1F2933]">{risk.counterparty_risk}</div>
-                </div>
-                <div className="rounded-xl border border-[#E8E1D6] p-3">
-                  <div className="text-[#6B7280]">Payment</div>
-                  <div className="mt-1 font-semibold text-[#1F2933]">{risk.payment_method_risk}</div>
-                </div>
-                <div className="rounded-xl border border-[#E8E1D6] p-3">
-                  <div className="text-[#6B7280]">Country entry</div>
-                  <div className="mt-1 font-semibold text-[#1F2933]">{risk.country_entry_risk}</div>
-                </div>
-              </div>
-              <p className="text-[12.5px] text-[#6B7280]">{risk.recommendation}</p>
-            </div>
-          )}
+            )}
+          </div>
         </Panel>
       </div>
     </div>

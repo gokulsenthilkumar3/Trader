@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { Providers } from "@/components/Providers";
 import "./globals.css";
 
 export const metadata: Metadata = {
@@ -23,7 +24,7 @@ export default function RootLayout({
         />
       </head>
       <body className="min-h-screen antialiased selection:bg-[#0F766E]/15 selection:text-[#1F2933]">
-        {children}
+        <Providers>{children}</Providers>
       </body>
     </html>
   );

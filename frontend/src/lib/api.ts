@@ -1,26 +1,49 @@
 import type {
   AdvisorQueryResponse,
   CompanyProfile,
-  CountrySummary,
-  DisplayCurrency,
+  CountriesPaginatedResponse,
+  CountryProfileResponse,
+  DataSourceItem,
   FinancialPerspective,
   FreightQuoteResponse,
+  FxRatesResponse,
+  HealthResponse,
   HSCodeSummary,
   IncotermType,
+  IntegrationItem,
+  LandedCostRequestPayload,
   LandedCostResponse,
+  LandedCostScenariosResponse,
+  MarketOpportunityResult,
+  MarketplaceFacetsResponse,
+  MarketplaceListingsResponse,
   MatchCandidate,
   NegotiationAnalysisResponse,
+  OnDemandIngestionResponse,
   OpportunitySearchResponse,
+  OpportunityVerdict,
+  OrdersPaginatedResponse,
+  OrganizationSummary,
+  PerspectiveBriefResponse,
   ProductIntelligenceResponse,
+  ProductsPaginatedResponse,
   QuotationItem,
+  ReferenceMetadataResponse,
+  RegionProfileResponse,
+  RegionSummary,
+  ReportDataResponse,
   RFQItem,
   RiskAssessResponse,
+  RoleSummary,
+  SavedReportItem,
+  ScoringWeights,
   TariffComparisonItem,
   TradeAgreementItem,
-  TradeOrderItem,
+  UserPreferenceItem,
 } from "./types";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE ?? "/api/v1";
+const ROOT_HEALTH = "/api/health";
 
 let activeActorHeaders: Record<string, string> = {
   "X-User-Id": "demo_user",
@@ -36,8 +59,9 @@ export function setActorContext(orgId: string, role: string, userId = "demo_user
   };
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${API_BASE}${path}`, {
+async function request<T>(path: string, init?: RequestInit, absolute = false): Promise<T> {
+  const url = absolute ? path : `${API_BASE}${path}`;
+  const res = await fetch(url, {
     ...init,
     headers: {
       "Content-Type": "application/json",
@@ -53,8 +77,44 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
-  getCountries: () => request<CountrySummary[]>("/countries"),
-  searchHsCodes: (q = "") => request<HSCodeSummary[]>(`/products/search?q=${encodeURIComponent(q)}`),
+  getHealth: () => request<HealthResponse>(ROOT_HEALTH, undefined, true),
+  getProducts: (params?: { search?: string; chapter?: string; page?: number; pageSize?: number }) => {
+    const qs = new URLSearchParams();
+    if (params?.search) qs.set("search", params.search);
+    if (params?.chapter) qs.set("chapter", params.chapter);
+    qs.set("page", String(params?.page ?? 1));
+    qs.set("pageSize", String(params?.pageSize ?? 6000));
+    return request<ProductsPaginatedResponse>(`/products?${qs.toString()}`);
+  },
+  getProductByCode: (code: string) =>
+    request<HSCodeSummary>(`/products/by-code/${encodeURIComponent(code)}`),
+  getDataSources: () => request<DataSourceItem[]>("/data-sources"),
+  getCountries: (params?: { search?: string; region?: string; page?: number; pageSize?: number }) => {
+    const qs = new URLSearchParams();
+    if (params?.search) qs.set("search", params.search);
+    if (params?.region) qs.set("region", params.region);
+    qs.set("page", String(params?.page ?? 1));
+    qs.set("pageSize", String(params?.pageSize ?? 300));
+    return request<CountriesPaginatedResponse>(`/countries?${qs.toString()}`);
+  },
+  getCountryProfile: (iso2: string) =>
+    request<CountryProfileResponse>(`/countries/${encodeURIComponent(iso2)}`),
+  getRegions: () => request<RegionSummary[]>("/regions"),
+  getRegionProfile: (id: string) =>
+    request<RegionProfileResponse>(`/regions/${encodeURIComponent(id)}`),
+  getRoles: () => request<RoleSummary[]>("/roles"),
+  getOrganizations: () => request<OrganizationSummary[]>("/organizations"),
+  getReferenceMetadata: (params?: { hs_code?: string; origin?: string; org_id?: string; perspective?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.hs_code) qs.set("hs_code", params.hs_code);
+    if (params?.origin) qs.set("origin", params.origin);
+    if (params?.org_id) qs.set("org_id", params.org_id);
+    if (params?.perspective) qs.set("perspective", params.perspective);
+    const q = qs.toString();
+    return request<ReferenceMetadataResponse>(q ? `/reference/metadata?${q}` : "/reference/metadata");
+  },
+  getFxRates: (refresh = false) => request<FxRatesResponse>(`/fx/rates?refresh=${refresh}`),
+
   getProductIntelligence: (hsCode: string) =>
     request<ProductIntelligenceResponse>(`/products/${encodeURIComponent(hsCode)}/intelligence`),
   searchOpportunities: (payload: {
@@ -62,38 +122,125 @@ export const api = {
     hs_code: string;
     quantity: number;
     exporter_unit_price_usd?: number;
+    search?: string;
+    fta_only?: boolean;
     apply_preferential_fta?: boolean;
     verified_cbam_intensity_tco2_per_ton?: number | null;
     perspective?: FinancialPerspective;
+    sort_by?: string;
+    sort_dir?: "asc" | "desc";
+    page?: number;
+    pageSize?: number;
+    weights?: ScoringWeights;
+    volume_focus?: boolean;
   }) =>
     request<OpportunitySearchResponse>("/opportunities/search", {
       method: "POST",
       body: JSON.stringify(payload),
     }),
-  calculateLandedCost: (payload: {
-    origin_country: string;
-    destination_country: string;
-    hs_code: string;
-    quantity: number;
-    unit_factory_cost_usd: number;
-    unit_weight_kg: number;
-    incoterm: IncotermType;
-    apply_preferential_fta: boolean;
-    include_recoverable_vat: boolean;
-    display_currency: DisplayCurrency;
-    target_buyer_selling_price_usd?: number;
-    verified_emissions_tco2_per_ton?: number | null;
-    perspective: FinancialPerspective;
-  }) =>
-    request<LandedCostResponse>("/landed-cost/calculate", {
+
+  getCountryVerdict: (params: { hs_code: string; origin: string; destination: string; perspective: FinancialPerspective }) => {
+    const qs = new URLSearchParams(params);
+    return request<{
+      has_comtrade_flow: boolean;
+      market?: MarketOpportunityResult;
+      country?: { iso2: string; name: string; flag_emoji: string; region: string; currency: string; applied_tariff_mean_pct: number; standard_vat_pct: number; ease_of_entry_score: number };
+      landed_cost_preview?: LandedCostResponse;
+      verdict: OpportunityVerdict;
+    }>(`/opportunities/verdict?${qs.toString()}`);
+  },
+
+  getPerspectiveBrief: (perspective: FinancialPerspective, params: { hs_code: string; origin: string; destination?: string }) => {
+    const qs = new URLSearchParams({ hs_code: params.hs_code, origin: params.origin });
+    if (params.destination) qs.set("destination", params.destination);
+    return request<PerspectiveBriefResponse>(`/perspectives/${encodeURIComponent(perspective)}/brief?${qs.toString()}`);
+  },
+
+  triggerOnDemandIngestion: (params: { hs_code: string; origin: string; destination?: string; force_refresh?: boolean }) => {
+    const qs = new URLSearchParams({ hs_code: params.hs_code, origin: params.origin, force_refresh: String(Boolean(params.force_refresh)) });
+    if (params.destination) qs.set("destination", params.destination);
+    return request<OnDemandIngestionResponse>(`/ingestion/on-demand?${qs.toString()}`, { method: "POST" });
+  },
+
+  getReport: (
+    type: string,
+    params: { hs: string; origin: string; destination?: string; from: string; to: string; currency: string }
+  ) => {
+    const qs = new URLSearchParams({
+      hs: params.hs,
+      origin: params.origin,
+      from: params.from,
+      to: params.to,
+      currency: params.currency,
+    });
+    if (params.destination) qs.set("destination", params.destination);
+    return request<ReportDataResponse>(`/reports/${encodeURIComponent(type)}?${qs.toString()}`);
+  },
+  getSavedReports: () => request<SavedReportItem[]>("/reports/saved"),
+  createSavedReport: (payload: { name: string; description: string; config_json: Record<string, unknown>; is_shared: boolean }) =>
+    request<{ id: string; name: string; share_token: string; config_json: Record<string, unknown> }>("/reports/saved", {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+  deleteSavedReport: (id: string) => request<{ deleted: string }>(`/reports/saved/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  getSharedReport: (token: string) => request<SavedReportItem>(`/reports/shared/${encodeURIComponent(token)}`),
+
+  calculateLandedCost: (payload: LandedCostRequestPayload) =>
+    request<LandedCostResponse>("/landed-cost", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  calculateLandedCostScenarios: (payload: LandedCostRequestPayload) =>
+    request<LandedCostScenariosResponse>("/landed-cost/scenarios", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
   compareTariffs: (hsCode: string, origin = "IN", applyFta = true) =>
     request<TariffComparisonItem[]>(
       `/tariffs/compare?hs_code=${encodeURIComponent(hsCode)}&origin=${encodeURIComponent(origin)}&apply_preferential_fta=${applyFta}`
     ),
   getAgreements: () => request<TradeAgreementItem[]>("/agreements"),
+
+  getMarketplaceFacets: () => request<MarketplaceFacetsResponse>("/marketplace/facets"),
+  getMarketplaceListings: (params?: {
+    type?: string;
+    category?: string;
+    subcategory?: string;
+    country?: string;
+    search?: string;
+    page?: number;
+    pageSize?: number;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.type) qs.set("type", params.type);
+    if (params?.category) qs.set("category", params.category);
+    if (params?.subcategory) qs.set("subcategory", params.subcategory);
+    if (params?.country) qs.set("country", params.country);
+    if (params?.search) qs.set("search", params.search);
+    qs.set("page", String(params?.page ?? 1));
+    qs.set("pageSize", String(params?.pageSize ?? 12));
+    return request<MarketplaceListingsResponse>(`/marketplace/listings?${qs.toString()}`);
+  },
+  createMarketplaceListing: (payload: {
+    company_id: string;
+    listing_type: "offer" | "demand";
+    category: "physical_goods" | "digital_exports" | "services" | "other";
+    subcategory: string;
+    title: string;
+    description: string;
+    hs_code?: string | null;
+    price_usd: number;
+    currency: string;
+    unit: string;
+    buyer_countries: string[];
+    certifications: string[];
+  }) =>
+    request<{ id: string; status: string }>("/marketplace/listings", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
   getCompanies: (role?: string) =>
     request<CompanyProfile[]>(role ? `/companies?role=${encodeURIComponent(role)}` : "/companies"),
   registerCompany: (payload: {
@@ -146,7 +293,15 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   getRfqMatches: (rfqId: string) => request<MatchCandidate[]>(`/rfqs/${rfqId}/matches`),
-  listOrders: () => request<TradeOrderItem[]>("/orders"),
+
+  listOrders: (params?: { page?: number; pageSize?: number; currency?: string }) => {
+    const qs = new URLSearchParams({
+      page: String(params?.page ?? 1),
+      pageSize: String(params?.pageSize ?? 20),
+      currency: params?.currency ?? "USD",
+    });
+    return request<OrdersPaginatedResponse>(`/orders?${qs.toString()}`);
+  },
   createOrder: (payload: {
     rfq_id?: string | null;
     buyer_company_id: string;
@@ -162,6 +317,23 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+  updateOrderStatus: (orderId: string, status: "po_issued" | "coo_in_progress" | "shipped" | "completed") =>
+    request<{ id: string; status: string }>(`/orders/${encodeURIComponent(orderId)}/status`, {
+      method: "PATCH",
+      body: JSON.stringify({ status }),
+    }),
+  updateOrderDocument: (
+    orderId: string,
+    document_name: string,
+    status: "pending" | "draft" | "submitted_dgft" | "ready" | "issued" | "verified"
+  ) =>
+    request<{ id: string; documents_checklist: Record<string, string> }>(
+      `/orders/${encodeURIComponent(orderId)}/documents`,
+      {
+        method: "POST",
+        body: JSON.stringify({ document_name, status }),
+      }
+    ),
   estimateFreight: (payload: {
     origin_country: string;
     destination_country: string;
@@ -193,9 +365,27 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
-  askAdvisor: (payload: { question: string; origin_country: string; hs_code?: string }) =>
+  askAdvisor: (payload: { question: string; origin_country: string; hs_code?: string; perspective?: FinancialPerspective; org_id?: string }) =>
     request<AdvisorQueryResponse>("/advisor/ask", {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+
+  getPreferences: () => request<UserPreferenceItem>("/preferences"),
+  updatePreferences: (payload: UserPreferenceItem) =>
+    request<UserPreferenceItem>("/preferences", {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+
+  listIntegrations: () => request<IntegrationItem[]>("/integrations"),
+  createIntegration: (payload: { kind: string; name: string; target?: string; schedule_cron?: string; config_json?: Record<string, unknown> }) =>
+    request<{ id: string; kind: string; name: string; secret_once: string | null; secret_prefix: string; config_json: Record<string, string> }>("/integrations", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  deleteIntegration: (id: string) =>
+    request<{ deleted: string }>(`/integrations/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  testIntegration: (id: string) =>
+    request<{ id: string; kind: string; status: string; triggered_at: string; preview: Record<string, string> }>(`/integrations/${encodeURIComponent(id)}/test`, { method: "POST" }),
 };

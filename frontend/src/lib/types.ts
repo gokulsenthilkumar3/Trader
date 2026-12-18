@@ -7,31 +7,133 @@ export type FinancialPerspective =
   | "distributor"
   | "retailer"
   | "end_customer";
-export type DisplayCurrency = "USD" | "INR" | "EUR" | "GBP" | "AED";
+
+export interface HealthResponse {
+  status: string;
+  app: string;
+  version: string;
+  api_version: string;
+  db_engine: string;
+  countries_count: number;
+  hs_codes_count: number;
+  observations_count: number;
+  listings_count: number;
+  orders_count: number;
+  pending_orders_count: number;
+  open_rfqs_count: number;
+  last_ingested_at: string | null;
+}
 
 export interface CountrySummary {
   iso2: string;
   iso3: string;
   name: string;
+  flag_emoji: string;
   region: string;
+  subregion: string;
+  income_level: string;
+  capital_city: string;
+  latitude: number | null;
+  longitude: number | null;
   currency: string;
   fx_to_usd: number;
   standard_vat_pct: number;
+  applied_tariff_mean_pct: number;
+  import_gdp_pct: number;
   is_reexport_hub: boolean;
   customs_disclosure_policy: string;
   ease_of_entry_score: number;
+}
+
+export interface CountriesPaginatedResponse {
+  items: CountrySummary[];
+  page: number;
+  pageSize: number;
+  total: number;
+  totalPages: number;
+  regions: string[];
 }
 
 export interface HSCodeSummary {
   code: string;
   revision: string;
   chapter: string;
+  chapter_title: string;
+  heading: string;
   title: string;
   sector: string;
   default_unit: string;
   cbam_covered: boolean;
   cbam_default_intensity_tco2_per_ton: number;
   india_export_strength_score: number;
+}
+
+export interface ProductsPaginatedResponse {
+  items: HSCodeSummary[];
+  page: number;
+  pageSize: number;
+  total: number;
+  totalPages: number;
+  chapters: { chapter: string; title: string; count: number }[];
+}
+
+export interface RoleSummary {
+  id: string;
+  label: string;
+  perspective_code: string;
+  description: string;
+}
+
+export interface OrganizationSummary {
+  id: string;
+  name: string;
+  country_iso2: string;
+  flag_emoji: string;
+  role: string;
+  verification_status: string;
+  default_hs_code: string;
+  default_destination_iso2: string;
+  hs_portfolio: string[];
+}
+
+export interface FxRatesResponse {
+  base: string;
+  rates: Record<string, number>;
+  source: string;
+  fetched_at: string;
+  cached: boolean;
+}
+
+export interface ReferenceMetadataResponse {
+  incoterms: { code: IncotermType; label: string }[];
+  freight_modes: { code: "SEA_FCL" | "SEA_LCL" | "AIR"; label: string }[];
+  payment_methods: { code: string; label: string }[];
+  marketplace_categories: { id: string; label: string }[];
+  report_tabs: { id: string; label: string }[];
+  accent_options?: { id: string; label: string; hex: string }[];
+  advisor_prompts: { hs_code: string; prompt: string }[];
+}
+
+export interface ScoringWeights {
+  demand: number;
+  growth: number;
+  volume: number;
+  price: number;
+  tariff: number;
+  competition: number;
+  logistics: number;
+  risk: number;
+}
+
+export interface OpportunityVerdict {
+  verdict: "Strong" | "Watch" | "Avoid";
+  headline: string;
+  reasons: string[];
+  best_incoterm: IncotermType;
+  required_documents: string[];
+  top_competitors: { iso2: string; name: string; flag: string; share_pct: number; yoy_pct: number }[];
+  buyer_segments: string[];
+  step_by_step_guide: string[];
 }
 
 export interface YearlyTrendPoint {
@@ -44,13 +146,12 @@ export interface YearlyTrendPoint {
 export interface CompetitorExporterRow {
   exporter_iso2: string;
   exporter_name: string;
-  export_value_usd: float;
+  flag_emoji: string;
+  export_value_usd: number;
   avg_export_unit_value_usd: number;
   market_share_pct: number;
   yoy_growth_pct: number;
 }
-
-type float = number;
 
 export interface ProductIntelligenceResponse {
   hs_code: string;
@@ -73,9 +174,17 @@ export interface OpportunitySignal {
 
 export interface MarketOpportunityResult {
   country_iso2: string;
+  country_iso3: string;
   country_name: string;
+  flag_emoji: string;
   region: string;
   import_value_usd: number;
+  import_quantity: number;
+  net_weight_kg: number;
+  quantity_unit: string;
+  volume_rank: number;
+  value_rank: number;
+  high_volume_low_competition: boolean;
   yoy_growth_pct: number;
   benchmark_unit_value_usd: number;
   mfn_duty_pct: number;
@@ -87,8 +196,10 @@ export interface MarketOpportunityResult {
   customs_disclosure_policy: string;
   data_status: string;
   source: string;
+  source_label?: string;
   source_updated_at: string;
   classification_version: string;
+  sparkline: number[];
   scores: {
     market_attractiveness: number;
     trade_feasibility: number;
@@ -100,8 +211,10 @@ export interface MarketOpportunityResult {
     estimated_total_profit_usd: number;
     margin_pct: number;
     confidence: "high" | "medium" | "low";
+    factor_scores: Record<string, number>;
   };
   signals: OpportunitySignal[];
+  verdict: OpportunityVerdict | null;
   rationale: string;
 }
 
@@ -110,16 +223,89 @@ export interface OpportunitySearchResponse {
   hs_title: string;
   origin_country: string;
   quantity: number;
-  results: MarketOpportunityResult[];
-  data_disclaimer: string;
+  items: MarketOpportunityResult[];
+  page: number;
+  pageSize: number;
+  total: number;
+  totalPages: number;
+  summary: {
+    period: string | null;
+    total_import_pool_usd: number;
+    total_import_quantity: number;
+    active_fta_count: number;
+    pending_fta_count: number;
+    high_vol_low_comp_count: number;
+    best_margin_pct: number;
+    top_country: string | null;
+    top_country_flag: string | null;
+    top_country_iso2: string | null;
+    top_score: number;
+  };
+}
+
+export interface LandedCostRequestPayload {
+  origin_country: string;
+  destination_country: string;
+  hs_code: string;
+  quantity: number;
+  unit_factory_cost_usd: number;
+  unit_weight_kg: number;
+  incoterm: IncotermType;
+  apply_preferential_fta: boolean;
+  include_recoverable_vat: boolean;
+  display_currency: string;
+  target_buyer_selling_price_usd?: number | null;
+  cbam_carbon_price_eur_per_ton?: number;
+  verified_emissions_tco2_per_ton?: number | null;
+  perspective: FinancialPerspective;
+  export_packaging_total_usd?: number | null;
+  inland_freight_total_usd?: number | null;
+  export_docs_total_usd?: number | null;
+  international_freight_total_usd?: number | null;
+  insurance_total_usd?: number | null;
+  insurance_pct_of_cif?: number;
+  insurance_base?: "110_CIF" | "100_CIF" | "CFR";
+  destination_clearance_total_usd?: number | null;
+  freight_mode?: "SEA_FCL" | "SEA_LCL" | "AIR";
+  freight_sensitivity_pct?: number;
+  fx_sensitivity_pct?: number;
 }
 
 export interface LandedCostLineItem {
   component: string;
+  scope: "seller_quote" | "buyer_cost" | "cash_flow_recoverable";
   total_usd: number;
   per_unit_usd: number;
+  amount_display: number;
+  currency: string;
   included_in_incoterm_quote: boolean;
+  method: string;
+  source_id: string;
+  source_label: string;
+  as_of: string;
   note: string;
+}
+
+export interface RecoverableVatBlock {
+  total_usd: number;
+  per_unit_usd: number;
+  rate_pct: number;
+  recoverable: boolean;
+  cash_flow_only: boolean;
+  included_in_toggle: boolean;
+  source_label: string;
+  note: string;
+}
+
+export interface SellerSummaryBlock {
+  incoterm: IncotermType;
+  quote_total_usd: number;
+  factory_cost_total_usd: number;
+  seller_export_costs_total_usd: number;
+  export_logistics_overhead_usd: number;
+  buyer_leg_costs_total_usd: number;
+  est_profit_usd: number | null;
+  est_margin_pct: number | null;
 }
 
 export interface LandedCostResponse {
@@ -128,8 +314,9 @@ export interface LandedCostResponse {
   hs_code: string;
   incoterm: IncotermType;
   perspective: FinancialPerspective;
-  display_currency: DisplayCurrency;
+  display_currency: string;
   fx_rate_usd_to_display: number;
+  fx_rate_as_of: string;
   quantity: number;
   quoted_price_total_usd: number;
   quoted_price_per_unit_usd: number;
@@ -137,24 +324,64 @@ export interface LandedCostResponse {
   landed_cost_per_unit_usd: number;
   recoverable_vat_total_usd: number;
   recoverable_vat_per_unit_usd: number;
+  recoverable_vat: RecoverableVatBlock;
+  seller_summary: SellerSummaryBlock;
   cbam_total_usd: number;
   cbam_per_unit_usd: number;
   applicable_duty_pct: number;
   agreement_used: string | null;
   tariff_data_status: string;
   tariff_source: string;
+  tariff_source_label: string;
   tariff_retrieved_at: string;
   benchmark_buyer_price_usd: number;
+  benchmark_price_source: "USER_INPUT" | "UN_COMTRADE_UNIT_VALUE" | "NONE";
+  benchmark_price_source_label: string;
   estimated_gross_spread_total_usd: number;
   estimated_gross_spread_pct: number;
+  required_documents: string[];
   line_items: LandedCostLineItem[];
   warnings: string[];
+}
+
+export interface LandedCostScenariosResponse {
+  incoterm_scenarios: {
+    incoterm: IncotermType;
+    quoted_total_usd: number;
+    quoted_per_unit_usd: number;
+    landed_total_usd: number;
+    landed_per_unit_usd: number;
+    duty_usd: number;
+    recoverable_vat_usd: number;
+  }[];
+  destination_ranking: {
+    iso2: string;
+    name: string;
+    flag: string;
+    landed_total_usd: number;
+    landed_per_unit_usd: number;
+    duty_pct: number;
+    recoverable_vat_usd: number;
+    spread_pct: number;
+    agreement: string;
+  }[];
+}
+
+export interface DataSourceItem {
+  id: string;
+  name: string;
+  source_type: string;
+  license: string;
+  retrieved_at: string;
+  status: string;
 }
 
 export interface TariffComparisonItem {
   exporter_iso2: string;
   importer_iso2: string;
   importer_name: string;
+  flag_emoji: string;
+  region: string;
   hs_code: string;
   mfn_duty_pct: number;
   preferential_duty_pct: number | null;
@@ -163,6 +390,7 @@ export interface TariffComparisonItem {
   agreement_id: string | null;
   agreement_name: string | null;
   agreement_status: string | null;
+  effective_from: string;
   eligibility_status: string;
   rule_of_origin: string;
   required_certificates: string[];
@@ -171,6 +399,7 @@ export interface TariffComparisonItem {
   cbam_covered: boolean;
   data_status: string;
   source: string;
+  source_label: string;
   retrieved_at: string;
 }
 
@@ -205,6 +434,45 @@ export interface CompanyProfile {
   dpdp_consent_verified: boolean;
   data_provenance: string;
   last_updated: string;
+}
+
+export interface MarketplaceListingItem {
+  id: string;
+  company_id: string;
+  company_name: string;
+  listing_type: string;
+  category: string;
+  subcategory: string;
+  title: string;
+  description: string;
+  hs_code: string | null;
+  price_usd: number;
+  currency: string;
+  unit: string;
+  origin_iso2: string;
+  origin_name: string;
+  origin_flag: string;
+  buyer_countries: string[];
+  certifications: string[];
+  status: string;
+}
+
+// Cleaned types file without unused aliases
+
+export interface MarketplaceFacetsResponse {
+  total: number;
+  categories: { id: string; label: string; count: number }[];
+  types: { id: string; count: number }[];
+  subcategories: { id: string; count: number }[];
+  countries: { iso2: string; count: number }[];
+}
+
+export interface MarketplaceListingsResponse {
+  items: MarketplaceListingItem[];
+  page: number;
+  pageSize: number;
+  total: number;
+  totalPages: number;
 }
 
 export interface RFQItem {
@@ -264,6 +532,190 @@ export interface TradeOrderItem {
   payment_terms: string;
   documents_checklist: Record<string, string>;
   status: string;
+  order_month: string;
+}
+
+export interface OrdersPaginatedResponse {
+  items: TradeOrderItem[];
+  page: number;
+  pageSize: number;
+  total: number;
+  totalPages: number;
+  funnel: { stage: string; count: number }[];
+  value_by_month: { month: string; value: number; count: number }[];
+}
+
+export interface CountryProfileResponse {
+  country: CountrySummary;
+  total_imports_usd: number;
+  period: string | null;
+  top_products: {
+    hs_code: string;
+    title: string;
+    sector: string;
+    trade_value_usd: number;
+    yoy_growth_pct: number;
+    unit_value_usd: number | null;
+    period: string;
+  }[];
+  tariffs: {
+    hs_code: string;
+    exporter_iso2: string;
+    mfn_duty_pct: number;
+    preferential_duty_pct: number | null;
+    agreement_name: string | null;
+    eligibility_status: string;
+    quota_note: string;
+  }[];
+  agreements: {
+    id: string;
+    name: string;
+    exporter_iso2: string;
+    status: string;
+    effective_date: string;
+    summary: string;
+  }[];
+  trade_partners: {
+    iso2: string;
+    name: string;
+    flag_emoji: string;
+    export_value_usd: number;
+    hs_code: string;
+  }[];
+  risks: { id: string; severity: string; title: string; summary: string; source: string; published_at: string }[];
+  news: { id: string; severity: string; title: string; summary: string; source: string; published_at: string }[];
+}
+
+export interface RegionSummary {
+  id: string;
+  name: string;
+  country_count: number;
+  avg_tariff_pct: number;
+}
+
+export interface RegionProfileResponse {
+  region_id: string;
+  name: string;
+  country_count: number;
+  total_imports_usd: number;
+  period: string | null;
+  countries: {
+    iso2: string;
+    name: string;
+    flag_emoji: string;
+    currency: string;
+    applied_tariff_mean_pct: number;
+    ease_of_entry_score: number;
+  }[];
+  top_products: { hs_code: string; title: string; trade_value_usd: number }[];
+  agreements: { id: string; name: string; status: string; effective_date: string; summary: string }[];
+}
+
+export interface ReportDataResponse {
+  report_type: string;
+  hs_code: string;
+  hs_title: string;
+  origin: string;
+  currency: string;
+  fx_rate: number;
+  period_range: string[];
+  demand_trend_line: { period: string; import_value: number; avg_unit_value: number }[];
+  import_pool_area: { period: string; regions: Record<string, number> }[];
+  top_destination_bar: { iso2: string; country: string; flag: string; import_value: number; import_quantity: number; score: number }[];
+  yoy_growth_heatmap: { country: string; iso2: string; period: string; yoy_pct: number }[];
+  yoy_region_heatmap: { region: string; period: string; yoy_pct: number }[];
+  product_country_heatmap: { hs_code: string; hs_title: string; iso2: string; country: string; import_value_m: number }[];
+  tariff_country_heatmap: { iso2: string; country: string; mfn_pct: number; effective_pct: number; saving_pts: number; vat_pct: number }[];
+  margin_heatmap: { iso2: string; country: string; FOB: number; CIF: number; DDP: number }[];
+  seasonality_heatmap: { iso2: string; country: string; quarter: string; index_pct: number }[];
+  treemap_chapters: { chapter: string; value: number; hs_count: number }[];
+  sankey_routes: { nodes: { name: string }[]; links: { source: string; target: string; value: number }[] };
+  radar_scoring: { indicators: { name: string; max: number }[]; series: { country: string; iso2: string; values: number[] }[] };
+  competitor_share_donut: { iso2: string; name: string; export_value: number; share_pct: number; yoy_pct: number }[];
+  unit_price_scatter: { iso2: string; country: string; import_value_m: number; unit_value: number; yoy_pct: number }[];
+  duty_vs_margin_bubble: { iso2: string; country: string; duty_pct: number; margin_pct: number; import_value_m: number; agreement: string }[];
+  fta_coverage_by_region: { region: string; in_force: number; pending: number; mfn_only: number }[];
+  landed_cost_stacked_bar: { country: string; iso2: string; factory: number; freight: number; insurance: number; duty_cbam: number; margin: number }[];
+  marketplace_by_category: { category: string; count: number }[];
+  order_status_funnel: { stage: string; count: number }[];
+  orders_over_time: { month: string; value: number; count: number }[];
+}
+
+export interface TradeSchemeItem {
+  id: string;
+  country_iso2: string;
+  hs_chapter: string;
+  perspective: string;
+  kind: string;
+  title: string;
+  summary: string;
+  benefit_value: string;
+  eligibility: string;
+  official_url: string;
+  source: string;
+}
+
+export interface PerspectiveBriefResponse {
+  perspective: FinancialPerspective;
+  headline: string;
+  subheadline: string;
+  product_description: string;
+  demand_summary: string;
+  recommended_charts: string[];
+  tailored_kpis: { label: string; value_usd?: number; value_num?: number; unit?: string; text?: string; sub: string }[];
+  next_best_actions: { title: string; priority: string; context: string }[];
+  schemes_and_incentives: TradeSchemeItem[];
+  grants_and_sponsorships: TradeSchemeItem[];
+  operational_problems: TradeSchemeItem[];
+}
+
+export interface UserPreferenceItem {
+  tenant_id: string;
+  theme: "light" | "dark";
+  accent: "teal" | "indigo" | "emerald" | "amber" | "slate";
+  density: "comfortable" | "compact";
+  default_hs_code: string;
+  default_currency: string;
+}
+
+export interface SavedReportItem {
+  id: string;
+  tenant_id: string;
+  name: string;
+  description: string;
+  config_json: {
+    subTab?: string;
+    colorScale?: string;
+    hsCode?: string;
+    origin?: string;
+    widgets?: { id: string; title: string; w: number; order: number }[];
+  };
+  share_token: string;
+  is_shared: boolean;
+  created_at: string;
+}
+
+export interface IntegrationItem {
+  id: string;
+  kind: "api_key" | "webhook" | "scheduled_report" | "google_sheets" | "outlook";
+  name: string;
+  target: string;
+  schedule_cron: string;
+  secret_prefix: string;
+  enabled: boolean;
+  config_json: Record<string, string>;
+  created_at: string;
+  last_triggered_at: string | null;
+}
+
+export interface OnDemandIngestionResponse {
+  hs_code: string;
+  freshness_status: string;
+  existing_observations: number;
+  last_updated: string | null;
+  records_ingested: number;
+  tariffs_refreshed: number;
+  providers_called?: number;
 }
 
 export interface FreightQuoteResponse {

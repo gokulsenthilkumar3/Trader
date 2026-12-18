@@ -1,20 +1,60 @@
 @import "tailwindcss";
 
-:root {
+:root,
+:root[data-theme="light"] {
   --bg: #faf7f2;
   --surface: #ffffff;
   --surface-2: #f3eee6;
+  --surface-hover: #fffdf8;
   --ink: #1f2933;
-  --muted: #6b7280;
+  --muted: #64748b;
   --line: #e8e1d6;
-  --brand: #0f766e;
-  --brand-soft: #d9f0ec;
-  --accent: #e8a33d;
   --good: #2f9e6e;
+  --warn: #e8a33d;
   --bad: #d6564a;
-  --radius: 14px;
+  --skeleton-a: #efe9df;
+  --skeleton-b: #f8f4ee;
   --shadow: 0 1px 2px rgba(31, 41, 51, 0.04), 0 8px 24px rgba(31, 41, 51, 0.06);
   --ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --radius: 14px;
+}
+
+:root[data-theme="dark"] {
+  --bg: #0f1619;
+  --surface: #162025;
+  --surface-2: #111a1e;
+  --surface-hover: #1b282f;
+  --ink: #eef3f2;
+  --muted: #93a3a8;
+  --line: #27363d;
+  --good: #3fb883;
+  --warn: #f0b14d;
+  --bad: #e36a5e;
+  --skeleton-a: #1d2a30;
+  --skeleton-b: #25353c;
+  --shadow: 0 2px 6px rgba(0, 0, 0, 0.35), 0 10px 28px rgba(0, 0, 0, 0.32);
+}
+
+:root,
+:root[data-accent="teal"] {
+  --brand: #0f766e;
+  --brand-soft: rgba(15, 118, 110, 0.14);
+}
+:root[data-accent="indigo"] {
+  --brand: #375a9e;
+  --brand-soft: rgba(55, 90, 158, 0.15);
+}
+:root[data-accent="emerald"] {
+  --brand: #217a5a;
+  --brand-soft: rgba(33, 122, 90, 0.15);
+}
+:root[data-accent="amber"] {
+  --brand: #b86e18;
+  --brand-soft: rgba(184, 110, 24, 0.16);
+}
+:root[data-accent="slate"] {
+  --brand: #334e68;
+  --brand-soft: rgba(51, 78, 104, 0.15);
 }
 
 body {
@@ -22,13 +62,31 @@ body {
   color: var(--ink);
   font-family: "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  transition: background-color 0.25s var(--ease), color 0.25s var(--ease);
 }
 
 h1,
 h2,
-h3 {
+h3,
+.font-display {
   font-family: "Fraunces", Georgia, serif;
-  letter-spacing: -0.01em;
+  letter-spacing: -0.015em;
+}
+
+.hero-display {
+  font-family: "Fraunces", Georgia, serif;
+  font-size: clamp(2.35rem, 3.2vw, 3.25rem);
+  line-height: 1.05;
+  letter-spacing: -0.025em;
+}
+
+.hero-metric {
+  font-family: "Fraunces", Georgia, serif;
+  font-size: clamp(2.25rem, 3vw, 3.15rem);
+  line-height: 1.05;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum";
 }
 
 .num,
@@ -41,7 +99,7 @@ h3 {
 .sidebar {
   background: var(--surface-2);
   border-right: 1px solid var(--line);
-  padding: 20px 12px;
+  transition: width 0.28s var(--ease), background-color 0.25s var(--ease);
 }
 
 .nav-item {
@@ -56,7 +114,7 @@ h3 {
 }
 
 .nav-item:hover {
-  background: rgba(15, 118, 110, 0.08);
+  background: var(--brand-soft);
   color: var(--ink);
   transform: translateX(3px);
 }
@@ -71,8 +129,8 @@ h3 {
   content: "";
   position: absolute;
   left: -12px;
-  top: 25%;
-  height: 50%;
+  top: 22%;
+  height: 56%;
   width: 4px;
   border-radius: 4px;
   background: var(--brand);
@@ -91,14 +149,16 @@ h3 {
 .navbar {
   position: sticky;
   top: 0;
-  z-index: 20;
+  z-index: 25;
   backdrop-filter: blur(12px);
-  background: rgba(250, 247, 242, 0.85);
+  background: color-mix(in srgb, var(--bg) 86%, transparent);
   border-bottom: 1px solid var(--line);
 }
 
-/* Buttons, Fields & Expanding Search */
+/* Buttons with press scale + ripple */
 .btn {
+  position: relative;
+  overflow: hidden;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -112,16 +172,16 @@ h3 {
   color: #fff;
   cursor: pointer;
   white-space: nowrap;
-  transition: transform 0.2s var(--ease), box-shadow 0.2s var(--ease), background 0.2s, color 0.2s;
+  transition: transform 0.22s var(--ease), box-shadow 0.22s var(--ease), background 0.22s, color 0.22s, border-color 0.22s;
 }
 
 .btn:hover:not(:disabled) {
   transform: translateY(-1px);
-  box-shadow: 0 6px 16px rgba(15, 118, 110, 0.25);
+  box-shadow: 0 6px 18px color-mix(in srgb, var(--brand) 30%, transparent);
 }
 
 .btn:active:not(:disabled) {
-  transform: translateY(0) scale(0.97);
+  transform: translateY(0) scale(0.96);
 }
 
 .btn:disabled {
@@ -150,6 +210,27 @@ h3 {
 .btn-secondary:hover:not(:disabled) {
   background: var(--surface-2);
   box-shadow: 0 3px 10px rgba(31, 41, 51, 0.08);
+}
+
+.btn-danger {
+  background: var(--bad);
+  color: #fff;
+}
+
+.btn-ripple {
+  position: absolute;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.35);
+  transform: scale(0);
+  animation: tbRipple 0.55s ease-out forwards;
+  pointer-events: none;
+}
+
+@keyframes tbRipple {
+  to {
+    transform: scale(4);
+    opacity: 0;
+  }
 }
 
 .field {
@@ -187,11 +268,15 @@ h3 {
 }
 
 .tb-table th {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  background: var(--surface);
   font-size: 12px;
   font-weight: 600;
   color: var(--muted);
   text-transform: none;
-  padding: 6px 14px;
+  padding: 8px 14px;
 }
 
 .tb-table tbody tr td {
@@ -199,7 +284,12 @@ h3 {
   padding: 13px 14px;
   border-top: 1px solid var(--line);
   border-bottom: 1px solid var(--line);
-  transition: background 0.2s, box-shadow 0.2s;
+  transition: background 0.22s var(--ease), box-shadow 0.22s var(--ease), transform 0.22s var(--ease);
+}
+
+.tb-table.tb-compact tbody tr td {
+  padding: 7px 10px;
+  font-size: 12px;
 }
 
 .tb-table tbody tr td:first-child {
@@ -213,27 +303,12 @@ h3 {
 }
 
 .tb-table tbody tr:hover td {
-  background: #fffdf8;
-  box-shadow: 0 2px 10px rgba(31, 41, 51, 0.04);
+  background: var(--surface-hover);
+  box-shadow: 0 3px 12px rgba(31, 41, 51, 0.05);
 }
 
 .tb-table tbody tr.rise-row {
-  animation: rise 0.45s var(--ease) both;
-}
-.tb-table tbody tr.rise-row:nth-child(2) {
-  animation-delay: 0.05s;
-}
-.tb-table tbody tr.rise-row:nth-child(3) {
-  animation-delay: 0.1s;
-}
-.tb-table tbody tr.rise-row:nth-child(4) {
-  animation-delay: 0.15s;
-}
-.tb-table tbody tr.rise-row:nth-child(5) {
-  animation-delay: 0.2s;
-}
-.tb-table tbody tr.rise-row:nth-child(6) {
-  animation-delay: 0.25s;
+  animation: rise 0.35s var(--ease) both;
 }
 
 @keyframes rise {
@@ -247,13 +322,14 @@ h3 {
   }
 }
 
-/* Stat cards & tab transitions */
+/* Cards & Animations */
 .stat-card {
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: var(--radius);
   box-shadow: var(--shadow);
-  transition: transform 0.25s var(--ease), box-shadow 0.25s var(--ease);
+  transition: transform 0.26s var(--ease), box-shadow 0.26s var(--ease), border-color 0.26s var(--ease);
+  animation: rise 0.35s var(--ease) both;
 }
 
 .stat-card:hover {
@@ -268,6 +344,21 @@ h3 {
   from {
     opacity: 0;
     transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.popover-enter {
+  animation: popoverIn 0.22s var(--ease) both;
+}
+
+@keyframes popoverIn {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.98);
   }
   to {
     opacity: 1;
@@ -290,7 +381,6 @@ h3 {
   }
 }
 
-/* Progress bar fill */
 .score-fill {
   animation: fillBar 0.7s var(--ease) both;
   transform-origin: left;
@@ -305,15 +395,15 @@ h3 {
   }
 }
 
-/* Round Pagination */
+/* Pagination */
 .page-btn {
-  width: 36px;
-  height: 36px;
+  width: 34px;
+  height: 34px;
   border-radius: 50%;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 600;
   color: var(--muted);
   background: var(--surface);
@@ -331,12 +421,11 @@ h3 {
   border-color: var(--brand);
   color: #fff;
   transform: scale(1.08);
-  box-shadow: 0 4px 12px rgba(15, 118, 110, 0.25);
+  box-shadow: 0 4px 12px color-mix(in srgb, var(--brand) 28%, transparent);
 }
 
-/* Shimmer skeletons */
 .skeleton {
-  background: linear-gradient(90deg, #efe9df 25%, #f8f4ee 50%, #efe9df 75%);
+  background: linear-gradient(90deg, var(--skeleton-a) 25%, var(--skeleton-b) 50%, var(--skeleton-a) 75%);
   background-size: 200% 100%;
   animation: shimmer 1.4s infinite linear;
   border-radius: 8px;
@@ -358,4 +447,16 @@ h3 {
     animation: none !important;
     transition: none !important;
   }
+}
+
+button:focus-visible,
+a:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+}
+
+.field[aria-invalid="true"] {
+  border-color: var(--bad);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--bad) 18%, transparent);
 }

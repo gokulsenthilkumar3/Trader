@@ -1,30 +1,56 @@
+import asyncio
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.api.v1.routes import router as v1_router
 from app.core.config import settings
 from app.core.security import InMemoryRateLimiter
 from app.db.database import Base, SessionLocal, engine, get_db
-from app.db.models import Country, HSCode, TradeObservation
-from app.db.seed import seed_database
+from app.db.models import (
+    Country,
+    HSCode,
+    MarketplaceListing,
+    RFQ,
+    RawIngestionSnapshot,
+    TradeObservation,
+    TradeOrder,
+)
 from app.schemas.trade import HealthResponse
+from app.services.external_data import prefetch_portfolio_hs_codes
 
 rate_limiter = InMemoryRateLimiter(max_per_minute=settings.rate_limit_per_minute)
 
 
+async def _background_prefetch_worker() -> None:
+    await asyncio.sleep(3)
+    while True:
+        try:
+            if settings.enable_live_external_fetch:
+                db = SessionLocal()
+                try:
+                    await prefetch_portfolio_hs_codes(db, limit_hs=4)
+                finally:
+                    db.close()
+        except asyncio.CancelledError:
+            break
+        except Exception:
+            pass
+        await asyncio.sleep(3600)
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    """Ensure tables exist and seed reference datasets on startup."""
+    """Ensure schema tables exist on startup using only live database records."""
     Base.metadata.create_all(bind=engine)
-    db = SessionLocal()
+    prefetch_task = asyncio.create_task(_background_prefetch_worker())
     try:
-        seed_database(db)
+        yield
     finally:
-        db.close()
-    yield
+        prefetch_task.cancel()
 
 
 app = FastAPI(
@@ -52,16 +78,31 @@ async def security_and_rate_limit_middleware(request: Request, call_next):
     return response
 
 
+# Primary versioned API (/v1) and root aliases (/products, /countries, /roles, /reports, /marketplace, etc.)
 app.include_router(v1_router, prefix=settings.api_v1_prefix)
+app.include_router(v1_router, include_in_schema=False)
 
 
 @app.get("/health", response_model=HealthResponse, tags=["System"])
 def health(db: Session = Depends(get_db)):
+    last_snap = db.query(func.max(RawIngestionSnapshot.retrieved_at)).scalar()
+    db_engine = "postgresql" if "postgres" in settings.database_url else "sqlite"
     return HealthResponse(
         status="ok",
         app=settings.app_name,
         version=settings.app_version,
-        seeded_countries=db.query(Country).count(),
-        seeded_hs_codes=db.query(HSCode).count(),
-        seeded_observations=db.query(TradeObservation).filter(TradeObservation.is_active.is_(True)).count(),
+        api_version="v1",
+        db_engine=db_engine,
+        countries_count=db.query(Country).count(),
+        hs_codes_count=db.query(HSCode).count(),
+        observations_count=db.query(TradeObservation)
+        .filter(TradeObservation.is_active.is_(True))
+        .count(),
+        listings_count=db.query(MarketplaceListing).count(),
+        orders_count=db.query(TradeOrder).count(),
+        pending_orders_count=db.query(TradeOrder)
+        .filter(TradeOrder.status != "completed")
+        .count(),
+        open_rfqs_count=db.query(RFQ).filter(RFQ.status == "open").count(),
+        last_ingested_at=last_snap.isoformat() if last_snap else None,
     )

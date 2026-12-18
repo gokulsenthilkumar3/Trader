@@ -1,5 +1,7 @@
-from typing import Literal
+from typing import Generic, Literal, TypeVar
 from pydantic import BaseModel, Field
+
+T = TypeVar("T")
 
 IncotermType = Literal["EXW", "FCA", "FOB", "CFR", "CIF", "DAP", "DDP"]
 FinancialPerspective = Literal[
@@ -11,41 +13,92 @@ FinancialPerspective = Literal[
     "retailer",
     "end_customer",
 ]
-DisplayCurrency = Literal["USD", "INR", "EUR", "GBP", "AED"]
+
+
+class PaginatedResponse(BaseModel, Generic[T]):
+    items: list[T]
+    page: int
+    pageSize: int
+    total: int
+    totalPages: int
 
 
 class HealthResponse(BaseModel):
     status: str
     app: str
     version: str
-    seeded_countries: int
-    seeded_hs_codes: int
-    seeded_observations: int
+    api_version: str = "v1"
+    db_engine: str
+    countries_count: int
+    hs_codes_count: int
+    observations_count: int
+    listings_count: int
+    orders_count: int
+    pending_orders_count: int = 0
+    open_rfqs_count: int = 0
+    last_ingested_at: str | None
 
 
 class CountrySummary(BaseModel):
     iso2: str
     iso3: str
     name: str
+    flag_emoji: str
     region: str
+    subregion: str
+    income_level: str
+    capital_city: str
+    latitude: float | None
+    longitude: float | None
     currency: str
     fx_to_usd: float
     standard_vat_pct: float
+    applied_tariff_mean_pct: float
+    import_gdp_pct: float
     is_reexport_hub: bool
     customs_disclosure_policy: str
     ease_of_entry_score: float
+
+
+class CountriesPaginatedResponse(PaginatedResponse[CountrySummary]):
+    regions: list[str]
 
 
 class HSCodeSummary(BaseModel):
     code: str
     revision: str
     chapter: str
+    chapter_title: str
+    heading: str
     title: str
     sector: str
     default_unit: str
     cbam_covered: bool
     cbam_default_intensity_tco2_per_ton: float
     india_export_strength_score: float
+
+
+class ProductsPaginatedResponse(PaginatedResponse[HSCodeSummary]):
+    chapters: list[dict]
+
+
+class RoleSummary(BaseModel):
+    id: str
+    label: str
+    perspective_code: str
+    description: str
+
+
+class OrganizationSummary(BaseModel):
+    id: str
+    name: str
+    country_iso2: str
+    flag_emoji: str
+    role: str
+    verification_status: str
+    default_hs_code: str = "850152"
+    default_destination_iso2: str = "US"
+    hs_portfolio: list[str] = Field(default_factory=list)
 
 
 class TradeFlowRecord(BaseModel):
@@ -79,6 +132,7 @@ class YearlyTrendPoint(BaseModel):
 class CompetitorExporterRow(BaseModel):
     exporter_iso2: str
     exporter_name: str
+    flag_emoji: str
     export_value_usd: float
     avg_export_unit_value_usd: float
     market_share_pct: float
@@ -97,15 +151,45 @@ class ProductIntelligenceResponse(BaseModel):
     top_competitor_exporters: list[CompetitorExporterRow]
 
 
+class ScoringWeights(BaseModel):
+    demand: float = Field(default=20.0, ge=0, le=100)
+    growth: float = Field(default=12.0, ge=0, le=100)
+    volume: float = Field(default=12.0, ge=0, le=100)
+    price: float = Field(default=14.0, ge=0, le=100)
+    tariff: float = Field(default=14.0, ge=0, le=100)
+    competition: float = Field(default=10.0, ge=0, le=100)
+    logistics: float = Field(default=10.0, ge=0, le=100)
+    risk: float = Field(default=8.0, ge=0, le=100)
+
+
 class OpportunitySearchRequest(BaseModel):
     origin_country: str = Field(default="IN", min_length=2, max_length=2)
-    hs_code: str = Field(..., description="6-digit HS code, e.g. 850152")
+    hs_code: str = Field(..., description="6-digit HS code")
     quantity: int = Field(default=1000, ge=1)
     exporter_unit_price_usd: float | None = Field(default=None, gt=0)
     target_markets: list[str] | None = Field(default=None)
+    search: str = Field(default="")
+    fta_only: bool = False
     apply_preferential_fta: bool = True
     verified_cbam_intensity_tco2_per_ton: float | None = Field(default=None, ge=0)
     perspective: FinancialPerspective = "exporter"
+    sort_by: str = "overall_priority_score"
+    sort_dir: Literal["asc", "desc"] = "desc"
+    page: int = Field(default=1, ge=1)
+    pageSize: int = Field(default=8, ge=1, le=200)
+    weights: ScoringWeights | None = None
+    volume_focus: bool = False
+
+
+class OpportunityVerdict(BaseModel):
+    verdict: Literal["Strong", "Watch", "Avoid"]
+    headline: str
+    reasons: list[str]
+    best_incoterm: IncotermType
+    required_documents: list[str]
+    top_competitors: list[dict]
+    buyer_segments: list[str]
+    step_by_step_guide: list[str]
 
 
 class OpportunityScoreBreakdown(BaseModel):
@@ -119,6 +203,7 @@ class OpportunityScoreBreakdown(BaseModel):
     estimated_total_profit_usd: float
     margin_pct: float
     confidence: Literal["high", "medium", "low"]
+    factor_scores: dict[str, float] = Field(default_factory=dict)
 
 
 class OpportunitySignal(BaseModel):
@@ -130,9 +215,17 @@ class OpportunitySignal(BaseModel):
 
 class MarketOpportunityResult(BaseModel):
     country_iso2: str
+    country_iso3: str
     country_name: str
+    flag_emoji: str
     region: str
     import_value_usd: float
+    import_quantity: float = 0.0
+    net_weight_kg: float = 0.0
+    quantity_unit: str = "u"
+    volume_rank: int = 0
+    value_rank: int = 0
+    high_volume_low_competition: bool = False
     yoy_growth_pct: float
     benchmark_unit_value_usd: float
     mfn_duty_pct: float
@@ -144,10 +237,13 @@ class MarketOpportunityResult(BaseModel):
     customs_disclosure_policy: str
     data_status: str
     source: str
+    source_label: str = ""
     source_updated_at: str
     classification_version: str
+    sparkline: list[float]
     scores: OpportunityScoreBreakdown
     signals: list[OpportunitySignal]
+    verdict: OpportunityVerdict | None = None
     rationale: str
 
 
@@ -156,8 +252,12 @@ class OpportunitySearchResponse(BaseModel):
     hs_title: str
     origin_country: str
     quantity: int
-    results: list[MarketOpportunityResult]
-    data_disclaimer: str
+    items: list[MarketOpportunityResult]
+    page: int
+    pageSize: int
+    total: int
+    totalPages: int
+    summary: dict
 
 
 class LandedCostRequest(BaseModel):
@@ -170,7 +270,7 @@ class LandedCostRequest(BaseModel):
     incoterm: IncotermType = "CIF"
     apply_preferential_fta: bool = True
     include_recoverable_vat: bool = False
-    display_currency: DisplayCurrency = "USD"
+    display_currency: str = "USD"
     target_buyer_selling_price_usd: float | None = Field(default=None, gt=0)
     cbam_carbon_price_eur_per_ton: float = Field(default=75.0, ge=0)
     verified_emissions_tco2_per_ton: float | None = Field(default=None, ge=0)
@@ -179,15 +279,27 @@ class LandedCostRequest(BaseModel):
     inland_freight_total_usd: float | None = Field(default=None, ge=0)
     export_docs_total_usd: float | None = Field(default=None, ge=0)
     international_freight_total_usd: float | None = Field(default=None, ge=0)
+    insurance_total_usd: float | None = Field(default=None, ge=0)
     insurance_pct_of_cif: float = Field(default=0.5, ge=0, le=5)
+    insurance_base: Literal["110_CIF", "100_CIF", "CFR"] = "110_CIF"
     destination_clearance_total_usd: float | None = Field(default=None, ge=0)
+    freight_mode: Literal["SEA_FCL", "SEA_LCL", "AIR"] = "SEA_FCL"
+    freight_sensitivity_pct: float = Field(default=0.0, ge=-50, le=100)
+    fx_sensitivity_pct: float = Field(default=0.0, ge=-50, le=100)
 
 
 class LandedCostLineItem(BaseModel):
     component: str
+    scope: Literal["seller_quote", "buyer_cost", "cash_flow_recoverable"] = "buyer_cost"
     total_usd: float
     per_unit_usd: float
+    amount_display: float = 0.0
+    currency: str = "USD"
     included_in_incoterm_quote: bool
+    method: str = ""
+    source_id: str = ""
+    source_label: str = ""
+    as_of: str = ""
     note: str
 
 
@@ -197,8 +309,9 @@ class LandedCostResponse(BaseModel):
     hs_code: str
     incoterm: IncotermType
     perspective: FinancialPerspective
-    display_currency: DisplayCurrency
+    display_currency: str
     fx_rate_usd_to_display: float
+    fx_rate_as_of: str = ""
     quantity: int
     quoted_price_total_usd: float
     quoted_price_per_unit_usd: float
@@ -206,16 +319,22 @@ class LandedCostResponse(BaseModel):
     landed_cost_per_unit_usd: float
     recoverable_vat_total_usd: float
     recoverable_vat_per_unit_usd: float
+    recoverable_vat: dict = Field(default_factory=dict)
+    seller_summary: dict = Field(default_factory=dict)
     cbam_total_usd: float
     cbam_per_unit_usd: float
     applicable_duty_pct: float
     agreement_used: str | None
     tariff_data_status: str
     tariff_source: str
+    tariff_source_label: str = ""
     tariff_retrieved_at: str
     benchmark_buyer_price_usd: float
+    benchmark_price_source: Literal["USER_INPUT", "UN_COMTRADE_UNIT_VALUE", "NONE"] = "NONE"
+    benchmark_price_source_label: str = ""
     estimated_gross_spread_total_usd: float
     estimated_gross_spread_pct: float
+    required_documents: list[str] = Field(default_factory=list)
     line_items: list[LandedCostLineItem]
     warnings: list[str]
 
@@ -224,6 +343,8 @@ class TariffComparisonItem(BaseModel):
     exporter_iso2: str
     importer_iso2: str
     importer_name: str
+    flag_emoji: str
+    region: str
     hs_code: str
     mfn_duty_pct: float
     preferential_duty_pct: float | None
@@ -232,6 +353,7 @@ class TariffComparisonItem(BaseModel):
     agreement_id: str | None
     agreement_name: str | None
     agreement_status: str | None
+    effective_from: str = ""
     eligibility_status: str
     rule_of_origin: str
     required_certificates: list[str]
@@ -240,6 +362,7 @@ class TariffComparisonItem(BaseModel):
     cbam_covered: bool
     data_status: str
     source: str
+    source_label: str = ""
     retrieved_at: str
 
 
@@ -270,8 +393,8 @@ class CompanyCreateRequest(BaseModel):
     country_iso2: str = Field(default="IN", min_length=2, max_length=2)
     role: Literal["exporter", "importer", "distributor", "hybrid", "institutional"] = "exporter"
     business_type: str = "Manufacturer"
-    hs_codes: list[str] = Field(default_factory=lambda: ["850152"])
-    certifications: list[str] = Field(default_factory=lambda: ["ISO 9001"])
+    hs_codes: list[str] = Field(default_factory=list)
+    certifications: list[str] = Field(default_factory=list)
     iec_or_reg_id: str = Field(default="")
     gstin_or_tax_id: str = Field(default="")
     annual_capacity_units: int = Field(default=25000, ge=1)
@@ -280,14 +403,39 @@ class CompanyCreateRequest(BaseModel):
     dpdp_consent_verified: bool = True
 
 
-class ProductCreateRequest(BaseModel):
+class MarketplaceListingItem(BaseModel):
+    id: str
     company_id: str
-    name: str = Field(..., min_length=2)
-    hs_code: str
-    unit_price_usd: float = Field(..., gt=0)
-    unit_weight_kg: float = Field(default=10.0, gt=0)
-    quantity_unit: str = "NUMBER"
-    moq_units: int = Field(default=100, ge=1)
+    company_name: str
+    listing_type: str
+    category: str
+    subcategory: str
+    title: str
+    description: str
+    hs_code: str | None
+    price_usd: float
+    currency: str
+    unit: str
+    origin_iso2: str
+    origin_name: str
+    origin_flag: str
+    buyer_countries: list[str]
+    certifications: list[str]
+    status: str
+
+
+class MarketplaceListingCreateRequest(BaseModel):
+    company_id: str
+    listing_type: Literal["offer", "demand"] = "offer"
+    category: Literal["physical_goods", "digital_exports", "services", "other"]
+    subcategory: str = Field(..., min_length=2)
+    title: str = Field(..., min_length=3)
+    description: str = ""
+    hs_code: str | None = None
+    price_usd: float = Field(..., gt=0)
+    currency: str = "USD"
+    unit: str = "unit"
+    buyer_countries: list[str] = Field(default_factory=list)
     certifications: list[str] = Field(default_factory=list)
 
 
@@ -378,6 +526,8 @@ class AdvisorQueryRequest(BaseModel):
     question: str = Field(..., min_length=3)
     origin_country: str = Field(default="IN", min_length=2, max_length=2)
     hs_code: str | None = None
+    perspective: FinancialPerspective = "exporter"
+    org_id: str | None = None
 
 
 class AdvisorQueryResponse(BaseModel):
@@ -386,3 +536,72 @@ class AdvisorQueryResponse(BaseModel):
     cited_records: list[dict]
     recommended_next_actions: list[str]
     grounding_note: str
+
+
+class TradeSchemeItem(BaseModel):
+    id: str
+    country_iso2: str
+    hs_chapter: str
+    perspective: str
+    kind: str
+    title: str
+    summary: str
+    benefit_value: str
+    eligibility: str
+    official_url: str
+    source: str
+
+
+class PerspectiveBriefResponse(BaseModel):
+    perspective: FinancialPerspective
+    headline: str
+    subheadline: str
+    product_description: str
+    demand_summary: str
+    recommended_charts: list[str]
+    tailored_kpis: list[dict]
+    next_best_actions: list[dict]
+    schemes_and_incentives: list[TradeSchemeItem]
+    grants_and_sponsorships: list[TradeSchemeItem]
+    operational_problems: list[TradeSchemeItem]
+
+
+class UserPreferenceSchema(BaseModel):
+    tenant_id: str = "default"
+    theme: Literal["light", "dark"] = "light"
+    accent: Literal["teal", "indigo", "emerald", "amber", "slate"] = "teal"
+    density: Literal["comfortable", "compact"] = "comfortable"
+    default_hs_code: str = "850152"
+    default_currency: str = "USD"
+
+
+class SavedReportCreateRequest(BaseModel):
+    name: str = Field(..., min_length=2)
+    description: str = ""
+    config_json: dict = Field(default_factory=dict)
+    is_shared: bool = True
+
+
+class IntegrationCreateRequest(BaseModel):
+    kind: Literal["api_key", "webhook", "scheduled_report", "google_sheets", "outlook"]
+    name: str = Field(..., min_length=2)
+    target: str = ""
+    schedule_cron: str = ""
+    config_json: dict = Field(default_factory=dict)
+
+
+class ExportTableRequest(BaseModel):
+    format: Literal["csv", "xlsx", "pdf", "ics"]
+    title: str = "TradeBridge Report"
+    subtitle: str = ""
+    summary_lines: list[str] = Field(default_factory=list)
+    rows: list[dict] = Field(default_factory=list)
+
+
+class OrderStatusUpdateRequest(BaseModel):
+    status: Literal["po_issued", "coo_in_progress", "shipped", "completed"]
+
+
+class OrderDocumentUpdateRequest(BaseModel):
+    document_name: str = Field(..., min_length=2)
+    status: Literal["pending", "draft", "submitted_dgft", "ready", "issued", "verified"]

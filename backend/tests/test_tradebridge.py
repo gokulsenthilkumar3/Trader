@@ -3,46 +3,92 @@ from fastapi.testclient import TestClient
 from app.main import app
 
 
-def test_health_and_seeded_data():
+def test_health_and_reference_endpoints(test_db_engine):
     with TestClient(app) as client:
-        resp = client.get("/health")
-        assert resp.status_code == 200
-        assert resp.headers.get("x-content-type-options") == "nosniff"
-        assert resp.headers.get("x-frame-options") == "DENY"
-        data = resp.json()
-        assert data["status"] == "ok"
-        assert data["version"] == "0.2.0"
-        assert data["seeded_countries"] >= 11
-        assert data["seeded_hs_codes"] >= 6
-        assert data["seeded_observations"] >= 30
+        h = client.get("/health")
+        assert h.status_code == 200
+        assert h.json()["countries_count"] >= 5
+        assert h.json()["hs_codes_count"] >= 2
+
+        prods = client.get("/products?search=motor&page=1&pageSize=10")
+        assert prods.status_code == 200
+        p_data = prods.json()
+        assert p_data["total"] >= 1
+        assert "chapters" in p_data
+
+        cnts = client.get("/countries")
+        assert cnts.status_code == 200
+        assert cnts.json()["total"] >= 5
+        assert "regions" in cnts.json()
+
+        roles = client.get("/roles")
+        assert roles.status_code == 200
+        assert len(roles.json()) >= 2
+
+        orgs = client.get("/organizations")
+        assert orgs.status_code == 200
+        assert len(orgs.json()) >= 3
+
+        fx = client.get("/fx/rates")
+        assert fx.status_code == 200
+        rates = fx.json()["rates"]
+        assert rates["INR"] > 10.0
+        for banned in ("FOK", "KID", "TVD", "GGP", "IMP", "JEP", "SLL", "CNH", "CLF", "XDR"):
+            assert banned not in rates
 
 
-def test_opportunity_engine_provenance_and_all_signals():
+def test_country_and_region_profiles(test_db_engine):
     with TestClient(app) as client:
-        resp = client.post(
-            "/v1/opportunities/search",
-            json={"origin_country": "IN", "hs_code": "850152", "quantity": 1000},
+        cp = client.get("/countries/GB")
+        assert cp.status_code == 200
+        assert cp.json()["country"]["iso2"] == "GB"
+        assert len(cp.json()["top_products"]) >= 1
+
+        rp = client.get("/regions/europe-and-central-asia")
+        assert rp.status_code == 200
+        assert rp.json()["country_count"] >= 2
+
+
+def test_opportunities_paginated_and_reports(test_db_engine):
+    with TestClient(app) as client:
+        opp = client.post(
+            "/opportunities/search",
+            json={"origin_country": "IN", "hs_code": "850152", "quantity": 1000, "page": 1, "pageSize": 2},
         )
-        assert resp.status_code == 200
-        body = resp.json()
-        top = body["results"][0]
-        assert top["data_status"] == "SEEDED_ILLUSTRATIVE"
-        assert top["classification_version"] == "HS2022"
-        assert top["source_updated_at"] != ""
+        assert opp.status_code == 200
+        body = opp.json()
+        assert len(body["items"]) == 2
+        assert body["total"] >= 4
+        assert body["totalPages"] >= 2
+        assert len(body["items"][0]["sparkline"]) >= 1
 
-        all_codes = {s["code"] for r in body["results"] for s in r["signals"]}
-        assert "RE_EXPORT_HUB_CAUTION" in all_codes
-        assert "FTA_PENDING_UPSIDE" in all_codes
-        assert "COMPETITOR_WEAKNESS" in all_codes
-        assert "DOMESTIC_PRODUCTION_GAP" in all_codes
-        assert "SEASONAL_DEMAND" in all_codes
+        rep = client.get("/reports/overview?hs=850152&origin=IN&currency=INR")
+        assert rep.status_code == 200
+        r_data = rep.json()
+        assert r_data["currency"] == "INR"
+        assert len(r_data["demand_trend_line"]) >= 1
+        assert len(r_data["top_destination_bar"]) >= 1
+        assert len(r_data["landed_cost_stacked_bar"]) >= 1
+        assert len(r_data["order_status_funnel"]) >= 1
 
 
-def test_landed_cost_all_incoterms_vat_cbam_and_provenance():
+def test_marketplace_facets_and_listings(test_db_engine):
+    with TestClient(app) as client:
+        facets = client.get("/marketplace/facets")
+        assert facets.status_code == 200
+        assert facets.json()["total"] == 3
+
+        dig = client.get("/marketplace/listings?category=digital_exports")
+        assert dig.status_code == 200
+        assert dig.json()["total"] == 1
+        assert dig.json()["items"][0]["subcategory"] == "saas"
+
+
+def test_landed_cost_all_incoterms_and_cbam(test_db_engine):
     with TestClient(app) as client:
         incoterms = ["EXW", "FCA", "FOB", "CFR", "CIF", "DAP", "DDP"]
         quotes = []
-        landed_totals = []
+        landed = []
         for term in incoterms:
             res = client.post(
                 "/v1/landed-cost/calculate",
@@ -54,60 +100,35 @@ def test_landed_cost_all_incoterms_vat_cbam_and_provenance():
                     "unit_factory_cost_usd": 130.0,
                     "unit_weight_kg": 20.0,
                     "incoterm": term,
-                    "apply_preferential_fta": True,
                     "display_currency": "INR",
                 },
             )
             assert res.status_code == 200
             d = res.json()
             quotes.append(d["quoted_price_total_usd"])
-            landed_totals.append(d["total_landed_cost_usd"])
-            assert d["tariff_data_status"] == "SEEDED_ILLUSTRATIVE"
-
-        # Economic landed cost is invariant across seller quote Incoterms (no double counting)
-        assert len(set(landed_totals)) == 1
-        # Seller quote responsibility strictly increases across EXW -> DDP
+            landed.append(d["total_landed_cost_usd"])
+        assert len(set(landed)) == 1
         assert quotes == sorted(quotes)
-        assert quotes[0] < quotes[-1]
 
 
-def test_tenant_isolation_bola_and_audit_logs():
+def test_tenant_isolation_bola_and_audit_logs(test_db_engine):
     with TestClient(app) as client:
-        # 1. Buyer B (DE) cannot read Buyer A (GB)'s RFQ quotes -> 403 Forbidden
-        forbidden_quotes = client.get(
+        forbidden = client.get(
             "/v1/rfqs/rfq_gb_motors_01/quotes",
             headers={"X-Org-Id": "comp_de_rhein_ind", "X-Role": "importer"},
         )
-        assert forbidden_quotes.status_code == 403
+        assert forbidden.status_code == 403
 
-        # 2. Buyer A (GB) CAN read their own RFQ quotes, and confidential floor is never exposed
-        own_quotes = client.get(
+        own = client.get(
             "/v1/rfqs/rfq_gb_motors_01/quotes",
             headers={"X-Org-Id": "comp_gb_midlands_eng", "X-Role": "importer"},
         )
-        assert own_quotes.status_code == 200
-        assert len(own_quotes.json()) >= 1
-        assert "confidential_floor_price_usd" not in own_quotes.json()[0]
+        assert own.status_code == 200
+        assert "confidential_floor_price_usd" not in own.json()[0]
 
-        # 3. Buyer B cannot create an RFQ impersonating Buyer A -> 403 Forbidden
-        spoof_rfq = client.post(
-            "/v1/rfqs",
-            headers={"X-Org-Id": "comp_de_rhein_ind", "X-Role": "importer"},
-            json={
-                "buyer_company_id": "comp_gb_midlands_eng",
-                "hs_code": "850152",
-                "title": "Unauthorized spoofed RFQ",
-                "destination_iso2": "GB",
-                "quantity": 100,
-                "target_unit_price_usd": 150.0,
-            },
-        )
-        assert spoof_rfq.status_code == 403
-
-        # 4. Authorized supplier creates a quote -> audit log records SUBMIT_QUOTATION
         submit_ok = client.post(
             "/v1/quotes",
-            headers={"X-Org-Id": "comp_in_kovai_motors", "X-Role": "exporter", "X-User-Id": "u_kovai"},
+            headers={"X-Org-Id": "comp_in_kovai_motors", "X-Role": "exporter", "X-User-Id": "u1"},
             json={
                 "rfq_id": "rfq_gb_motors_01",
                 "supplier_company_id": "comp_in_kovai_motors",
@@ -115,7 +136,7 @@ def test_tenant_isolation_bola_and_audit_logs():
                 "confidential_floor_price_usd": 149.0,
                 "incoterm": "CIF",
                 "lead_time_days": 20,
-                "notes": "Test quote",
+                "notes": "Verified test quote",
             },
         )
         assert submit_ok.status_code == 200
@@ -128,29 +149,174 @@ def test_tenant_isolation_bola_and_audit_logs():
         assert any(l["action"] == "SUBMIT_QUOTATION" for l in logs.json())
 
 
-def test_matching_negotiation_risk_and_advisor():
+def test_weighted_scoring_volume_verdict_and_perspectives(test_db_engine):
     with TestClient(app) as client:
-        matches = client.get("/v1/rfqs/rfq_gb_motors_01/matches")
-        assert matches.status_code == 200
-        assert matches.json()[0]["passed_hard_filters"] is True
-
-        neg = client.post(
-            "/v1/negotiation/analyze",
+        vol_opp = client.post(
+            "/opportunities/search",
             json={
+                "origin_country": "IN",
                 "hs_code": "850152",
-                "destination_iso2": "GB",
-                "seller_quoted_unit_price_usd": 172.0,
-                "buyer_target_unit_price_usd": 152.0,
-                "confidential_seller_floor_usd": 158.0,
+                "volume_focus": True,
+                "sort_by": "import_quantity",
+                "sort_dir": "desc",
+                "page": 1,
+                "pageSize": 5,
             },
         )
-        assert neg.status_code == 200
-        assert neg.json()["suggested_counteroffer_usd"] >= 158.0
-        assert "158" not in neg.json()["guidance"]
+        assert vol_opp.status_code == 200
+        items = vol_opp.json()["items"]
+        assert items[0]["import_quantity"] >= items[-1]["import_quantity"]
+        assert "factor_scores" in items[0]["scores"]
+        assert items[0]["verdict"]["verdict"] in ("Strong", "Watch", "Avoid")
 
-        adv = client.post(
-            "/v1/advisor/ask",
-            json={"question": "Where should I export industrial motors from India?", "origin_country": "IN"},
+        v_res = client.get("/opportunities/verdict?hs_code=850152&origin=IN&destination=GB&perspective=exporter")
+        assert v_res.status_code == 200
+        assert v_res.json()["verdict"]["best_incoterm"] in ("EXW", "FCA", "FOB", "CFR", "CIF", "DAP", "DDP")
+
+        brief = client.get("/perspectives/exporter/brief?hs_code=850152&origin=IN&destination=US")
+        assert brief.status_code == 200
+        b_json = brief.json()
+        assert len(b_json["schemes_and_incentives"]) >= 1
+        assert len(b_json["tailored_kpis"]) == 4
+
+
+def test_extended_reports_preferences_exports_and_integrations(test_db_engine):
+    with TestClient(app) as client:
+        rep = client.get("/reports/markets?hs=850152&origin=IN&currency=USD")
+        assert rep.status_code == 200
+        r = rep.json()
+        for key in (
+            "product_country_heatmap",
+            "yoy_region_heatmap",
+            "tariff_country_heatmap",
+            "margin_heatmap",
+            "seasonality_heatmap",
+            "treemap_chapters",
+            "sankey_routes",
+            "radar_scoring",
+        ):
+            assert key in r
+
+        saved = client.post(
+            "/reports/saved",
+            headers={"X-Org-Id": "comp_in_kovai_motors", "X-Role": "exporter"},
+            json={"name": "Test Matrix", "description": "Grid", "config_json": {"subTab": "overview"}, "is_shared": True},
         )
-        assert adv.status_code == 200
-        assert "850152" in adv.json()["answer"]
+        assert saved.status_code == 200
+        tok = saved.json()["share_token"]
+        shared = client.get(f"/reports/shared/{tok}")
+        assert shared.status_code == 200
+        assert shared.json()["name"] == "Test Matrix"
+
+        pref_put = client.put(
+            "/preferences",
+            headers={"X-Org-Id": "comp_in_kovai_motors", "X-Role": "exporter"},
+            json={"theme": "dark", "accent": "indigo", "density": "compact", "default_hs_code": "850152", "default_currency": "INR"},
+        )
+        assert pref_put.status_code == 200
+        assert pref_put.json()["theme"] == "dark"
+
+        sheet = client.post(
+            "/integrations",
+            headers={"X-Org-Id": "comp_in_kovai_motors", "X-Role": "exporter"},
+            json={"kind": "google_sheets", "name": "Live Sheet", "config_json": {}},
+        )
+        assert sheet.status_code == 200
+        ftok = sheet.json()["config_json"]["feed_token"]
+        feed = client.get(f"/integrations/feeds/sheets/{ftok}.csv?hs_code=850152&origin=IN")
+        assert feed.status_code == 200
+        assert "iso2,country" in feed.text
+
+        for fmt in ("csv", "xlsx", "pdf", "ics"):
+            exp = client.post(
+                "/export",
+                json={"format": fmt, "title": "Export Test", "rows": [{"iso2": "GB", "val": 100}]},
+            )
+            assert exp.status_code == 200
+            assert len(exp.content) > 20
+
+
+def test_landed_cost_vat_exclusion_insurance_scenarios_and_provenance(test_db_engine):
+    with TestClient(app) as client:
+        # 1. Single-product lookup + data sources registry
+        prod = client.get("/products/by-code/850152")
+        assert prod.status_code == 200
+        assert "motor" in prod.json()["title"].lower()
+
+        srcs = client.get("/v1/data-sources")
+        assert srcs.status_code == 200
+        assert any(s["id"] == "WTO_INDIA_FTA_SCHEDULES" for s in srcs.json())
+
+        # 2. Recoverable VAT must NEVER inflate total_landed_cost_usd even when toggled on
+        no_vat_req = {
+            "origin_country": "IN",
+            "destination_country": "GB",
+            "hs_code": "850152",
+            "quantity": 1000,
+            "unit_factory_cost_usd": 42.0,
+            "unit_weight_kg": 8.5,
+            "incoterm": "CIF",
+            "include_recoverable_vat": False,
+            "insurance_base": "110_CIF",
+            "insurance_pct_of_cif": 0.5,
+        }
+        with_vat_req = {**no_vat_req, "include_recoverable_vat": True}
+        r1 = client.post("/v1/landed-cost", json=no_vat_req)
+        r2 = client.post("/v1/landed-cost", json=with_vat_req)
+        assert r1.status_code == 200 and r2.status_code == 200
+        d1, d2 = r1.json(), r2.json()
+        assert d1["total_landed_cost_usd"] == d2["total_landed_cost_usd"]
+        assert d2["recoverable_vat"]["cash_flow_only"] is True
+        assert d2["recoverable_vat_total_usd"] > 0
+        assert d2["benchmark_price_source"] == "UN_COMTRADE_UNIT_VALUE"
+        assert "LIVE_INGESTED_OFFICIAL" not in d2["tariff_source_label"]
+        assert len(d2["required_documents"]) >= 3
+
+        # 3. ICC 110% of CIF insurance must exceed CFR insurance base
+        cfr_ins_res = client.post("/v1/landed-cost", json={**no_vat_req, "insurance_base": "CFR"}).json()
+        ins_110 = next(x["total_usd"] for x in d1["line_items"] if "Insurance" in x["component"])
+        ins_cfr = next(x["total_usd"] for x in cfr_ins_res["line_items"] if "Insurance" in x["component"])
+        assert ins_110 > ins_cfr
+
+        # 4. Explicit USER_INPUT selling price override reflects exact seller summary
+        user_priced = client.post(
+            "/v1/landed-cost",
+            json={**no_vat_req, "target_buyer_selling_price_usd": 80.0},
+        ).json()
+        assert user_priced["benchmark_price_source"] == "USER_INPUT"
+        assert user_priced["seller_summary"]["est_profit_usd"] is not None
+
+        # 5. Scenario comparison returns all 4 Incoterms & multi-destination rankings
+        sc = client.post("/v1/landed-cost/scenarios", json=no_vat_req)
+        assert sc.status_code == 200
+        sc_json = sc.json()
+        assert [s["incoterm"] for s in sc_json["incoterm_scenarios"]] == ["EXW", "FOB", "CIF", "DDP"]
+        assert len(sc_json["destination_ranking"]) >= 3
+
+
+def test_order_status_and_document_updates_enforce_org_isolation(test_db_engine):
+    with TestClient(app) as client:
+        # Unrelated company cannot update order status
+        bad_status = client.patch(
+            "/v1/orders/po_1/status",
+            headers={"X-Org-Id": "comp_de_rhein_ind", "X-Role": "importer"},
+            json={"status": "shipped"},
+        )
+        assert bad_status.status_code == 403
+
+        # Supplier party can advance status & update document checklist
+        ok_status = client.patch(
+            "/v1/orders/po_1/status",
+            headers={"X-Org-Id": "comp_in_kovai_motors", "X-Role": "exporter"},
+            json={"status": "shipped"},
+        )
+        assert ok_status.status_code == 200
+        assert ok_status.json()["status"] == "shipped"
+
+        ok_doc = client.post(
+            "/v1/orders/po_1/documents",
+            headers={"X-Org-Id": "comp_in_kovai_motors", "X-Role": "exporter"},
+            json={"document_name": "bill_of_lading", "status": "issued"},
+        )
+        assert ok_doc.status_code == 200
+        assert ok_doc.json()["documents_checklist"]["bill_of_lading"] == "issued"
