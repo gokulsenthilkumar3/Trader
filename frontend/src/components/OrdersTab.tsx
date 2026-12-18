@@ -43,59 +43,62 @@ export function OrdersTab({ originCountry }: { originCountry: string }) {
   }, [originCountry, freightDest, freightMode]);
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-6">
       <Panel
+        flat
         noPadding
-        title={`Purchase orders & documentation checklist (${orders.length})`}
-        subtitle="Scoped to your active organization tenant (BOLA/IDOR protected)"
+        title={`Purchase orders & document checklist (${orders.length})`}
+        subtitle="Scoped to your active organization tenant"
       >
         {orderErr ? (
-          <div className="p-4 text-[13px] text-[#B75F5B]">{orderErr}</div>
+          <div className="rounded-xl border border-[#D6564A]/30 bg-[#D6564A]/10 p-4 text-[13px] text-[#A8382E]">
+            {orderErr}
+          </div>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full border-collapse text-left text-[13px]">
-              <thead className="border-b border-[#E1E6E8] bg-[#F9FAFA] text-[11px] font-semibold uppercase tracking-wide text-[#687887]">
-                <tr className="h-10">
-                  <th className="px-4">PO ID</th>
-                  <th className="px-4">Counterparties</th>
-                  <th className="px-4">HS &amp; Term</th>
-                  <th className="px-4 text-right">Qty</th>
-                  <th className="px-4 text-right">Contract Value</th>
-                  <th className="px-4">Status</th>
-                  <th className="px-4">Document Checklist</th>
+            <table className="tb-table text-left text-[13px]">
+              <thead>
+                <tr>
+                  <th>PO reference</th>
+                  <th>Counterparties</th>
+                  <th>HS &amp; incoterm</th>
+                  <th className="text-right">Qty</th>
+                  <th className="text-right">Contract value</th>
+                  <th>Status</th>
+                  <th>Documents checklist</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#E1E6E8]">
+              <tbody>
                 {orders.length === 0 ? (
                   <tr>
-                    <td colSpan={7} className="px-4 py-8 text-center text-[#687887]">
-                      No orders visible for the current organization tenant. Switch Org in the top
-                      bar or issue a PO from Marketplace.
+                    <td colSpan={7} className="py-8 text-center text-[#6B7280]">
+                      No orders visible for the current organization tenant. Switch organization in
+                      the top bar or issue a PO from Marketplace.
                     </td>
                   </tr>
                 ) : (
                   orders.map((o) => (
-                    <tr key={o.id} className="h-14 hover:bg-[#F4F5F3]/70">
-                      <td className="px-4 font-medium text-[#37688A]">{o.id}</td>
-                      <td className="px-4">
-                        <div className="font-medium text-[#263746]">
+                    <tr key={o.id} className="rise-row">
+                      <td className="font-semibold text-[#0F766E]">{o.id}</td>
+                      <td>
+                        <div className="font-medium text-[#1F2933]">
                           {o.supplier_name} → {o.buyer_name}
                         </div>
-                        <div className="text-[11px] text-[#687887]">{o.payment_terms}</div>
+                        <div className="text-[11.5px] text-[#6B7280]">{o.payment_terms}</div>
                       </td>
-                      <td className="px-4 text-[12px] text-[#263746]">
+                      <td className="text-[12.5px] text-[#1F2933]">
                         HS {o.hs_code} · {o.destination_iso2} · {o.incoterm}
                       </td>
-                      <td className="px-4 text-right tabular-nums text-[#263746]">
+                      <td className="num text-right text-[#1F2933]">
                         {o.quantity.toLocaleString()}
                       </td>
-                      <td className="px-4 text-right tabular-nums font-semibold text-[#263746]">
+                      <td className="num text-right font-semibold text-[#1F2933]">
                         ${o.total_contract_value_usd.toLocaleString()}
                       </td>
-                      <td className="px-4">
+                      <td>
                         <StatusBadge tone="blue">{o.status}</StatusBadge>
                       </td>
-                      <td className="px-4 py-2">
+                      <td>
                         <div className="flex flex-wrap gap-1">
                           {Object.entries(o.documents_checklist).map(([doc, st]) => (
                             <StatusBadge
@@ -122,7 +125,7 @@ export function OrdersTab({ originCountry }: { originCountry: string }) {
         )}
       </Panel>
 
-      <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+      <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
         <Panel title="Indicative freight benchmark" subtitle="Non-binding lane estimate with timestamp">
           <div className="space-y-3">
             <div className="grid grid-cols-2 gap-3">
@@ -144,51 +147,54 @@ export function OrdersTab({ originCountry }: { originCountry: string }) {
                 >
                   <option value="SEA_FCL">Sea FCL</option>
                   <option value="SEA_LCL">Sea LCL</option>
-                  <option value="AIR">Air Freight</option>
+                  <option value="AIR">Air freight</option>
                 </select>
               </InputField>
             </div>
             {freight && (
-              <div className="rounded-lg border border-[#E1E6E8] bg-[#F9FAFA] p-3 text-[12px]">
+              <div className="rounded-xl border border-[#E8E1D6] bg-[#FAF7F2] p-4 text-[12.5px]">
                 <div className="flex items-baseline justify-between">
-                  <span className="text-[#687887]">18,000 kg lane estimate</span>
-                  <span className="tabular-nums text-[18px] font-semibold text-[#37688A]">
+                  <span className="text-[#6B7280]">18,000 kg lane estimate</span>
+                  <span className="num font-serif text-[20px] font-semibold text-[#0F766E]">
                     ${freight.estimated_freight_usd.toLocaleString()}
                   </span>
                 </div>
-                <div className="mt-1 text-[#263746]">
+                <div className="mt-1 text-[#1F2933]">
                   Transit: {freight.estimated_transit_time} · Valid until {freight.valid_until_utc}
                 </div>
-                <div className="mt-0.5 text-[11px] text-[#687887]">{freight.source}</div>
+                <div className="mt-0.5 text-[11.5px] text-[#6B7280]">{freight.source}</div>
               </div>
             )}
           </div>
         </Panel>
 
-        <Panel title="Transaction risk screening" subtitle="Counterparty, payment instrument, and entry risk">
+        <Panel
+          title="Transaction risk screening"
+          subtitle="Counterparty, payment instrument, and entry risk"
+        >
           {risk && (
             <div className="space-y-3 text-[13px]">
-              <div className="flex items-center justify-between rounded-lg border border-[#E1E6E8] bg-[#F9FAFA] px-4 py-3">
-                <span className="text-[#687887]">Composite risk ({freightDest} · L/C)</span>
+              <div className="flex items-center justify-between rounded-xl border border-[#E8E1D6] bg-[#FAF7F2] px-4 py-3">
+                <span className="text-[#6B7280]">Composite risk ({freightDest} · L/C)</span>
                 <StatusBadge tone={risk.risk_band === "low" ? "positive" : "warning"}>
                   {risk.composite_risk_score}/100 ({risk.risk_band})
                 </StatusBadge>
               </div>
-              <div className="grid grid-cols-3 gap-2 text-center text-[12px] tabular-nums">
-                <div className="rounded-lg border border-[#E1E6E8] p-2.5">
-                  <div className="text-[#687887]">Counterparty</div>
-                  <div className="mt-0.5 font-semibold text-[#263746]">{risk.counterparty_risk}</div>
+              <div className="grid grid-cols-3 gap-2.5 text-center text-[12px] num">
+                <div className="rounded-xl border border-[#E8E1D6] p-3">
+                  <div className="text-[#6B7280]">Counterparty</div>
+                  <div className="mt-1 font-semibold text-[#1F2933]">{risk.counterparty_risk}</div>
                 </div>
-                <div className="rounded-lg border border-[#E1E6E8] p-2.5">
-                  <div className="text-[#687887]">Payment</div>
-                  <div className="mt-0.5 font-semibold text-[#263746]">{risk.payment_method_risk}</div>
+                <div className="rounded-xl border border-[#E8E1D6] p-3">
+                  <div className="text-[#6B7280]">Payment</div>
+                  <div className="mt-1 font-semibold text-[#1F2933]">{risk.payment_method_risk}</div>
                 </div>
-                <div className="rounded-lg border border-[#E1E6E8] p-2.5">
-                  <div className="text-[#687887]">Country entry</div>
-                  <div className="mt-0.5 font-semibold text-[#263746]">{risk.country_entry_risk}</div>
+                <div className="rounded-xl border border-[#E8E1D6] p-3">
+                  <div className="text-[#6B7280]">Country entry</div>
+                  <div className="mt-1 font-semibold text-[#1F2933]">{risk.country_entry_risk}</div>
                 </div>
               </div>
-              <p className="text-[12px] text-[#687887]">{risk.recommendation}</p>
+              <p className="text-[12.5px] text-[#6B7280]">{risk.recommendation}</p>
             </div>
           )}
         </Panel>

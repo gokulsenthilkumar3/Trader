@@ -149,7 +149,7 @@ export function MarketplaceTab({ hsCode }: MarketplaceTabProps) {
         confidential_floor_price_usd: quoteFloor,
         incoterm: "CIF",
         lead_time_days: 24,
-        notes: "Submitted via TradeBridge Buyer–Seller Workspace",
+        notes: "Submitted via TradeBridge Marketplace",
       });
       const q = await api.getRfqQuotes(selectedRfqId);
       setQuotes(q);
@@ -181,27 +181,25 @@ export function MarketplaceTab({ hsCode }: MarketplaceTabProps) {
   };
 
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#438675]/30 bg-[#438675]/8 px-4 py-2.5 text-[12px] text-[#263746]">
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-[14px] border border-[#2F9E6E]/25 bg-[#D9F0EC]/50 px-4 py-3 text-[12.5px] text-[#1F2933]">
         <div className="flex items-center gap-2">
-          <ShieldCheck className="h-4 w-4 text-[#438675]" />
+          <ShieldCheck className="h-4 w-4 text-[#0F766E]" />
           <span>
             <strong>Opt-in compliance directory:</strong> Verified KYB &amp; DPDP Act consent. No
-            Indian Customs Section 135AA shipment scraping; tenant isolation enforced per active
-            organization.
+            Indian Customs Section 135AA scraping; tenant isolation enforced per organization.
           </span>
         </div>
-        <StatusBadge tone="positive">DPDP + S.135AA Safe</StatusBadge>
+        <StatusBadge tone="blue">DPDP + S.135AA safe</StatusBadge>
       </div>
 
       {statusMsg && (
-        <div className="rounded-lg border border-[#37688A]/30 bg-[#37688A]/8 px-4 py-2.5 text-[12px] text-[#263746]">
+        <div className="rounded-[12px] border border-[#0F766E]/25 bg-[#D9F0EC]/50 px-4 py-2.5 text-[12.5px] text-[#0F766E]">
           {statusMsg}
         </div>
       )}
 
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-        {/* RFQ & Trade Match Panel */}
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
         <Panel
           className="lg:col-span-7"
           title="RFQs & weighted supplier matching"
@@ -216,7 +214,7 @@ export function MarketplaceTab({ hsCode }: MarketplaceTabProps) {
             {showRfqForm && (
               <form
                 onSubmit={(e) => void handleCreateRfq(e)}
-                className="grid grid-cols-2 gap-3 rounded-lg border border-[#E1E6E8] bg-[#F9FAFA] p-3"
+                className="grid grid-cols-2 gap-3 rounded-xl border border-[#E8E1D6] bg-[#FAF7F2] p-3.5"
               >
                 <div className="col-span-2">
                   <InputField label="RFQ title">
@@ -242,7 +240,7 @@ export function MarketplaceTab({ hsCode }: MarketplaceTabProps) {
                     type="number"
                     value={rfqQty}
                     onChange={(e) => setRfqQty(Number(e.target.value))}
-                    className={`${inputClass} tabular-nums`}
+                    className={`${inputClass} num`}
                   />
                 </InputField>
                 <InputField label="Target unit price ($)">
@@ -250,7 +248,7 @@ export function MarketplaceTab({ hsCode }: MarketplaceTabProps) {
                     type="number"
                     value={rfqTarget}
                     onChange={(e) => setRfqTarget(Number(e.target.value))}
-                    className={`${inputClass} tabular-nums`}
+                    className={`${inputClass} num`}
                   />
                 </InputField>
                 <div className="flex items-end">
@@ -261,90 +259,89 @@ export function MarketplaceTab({ hsCode }: MarketplaceTabProps) {
               </form>
             )}
 
-            <div className="divide-y divide-[#E1E6E8] rounded-lg border border-[#E1E6E8]">
+            <div className="space-y-2">
               {rfqs.map((r) => {
                 const selected = selectedRfqId === r.id;
                 return (
                   <button
                     key={r.id}
                     onClick={() => setSelectedRfqId(r.id)}
-                    className={`flex w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left transition duration-150 ${
-                      selected ? "bg-[#37688A]/8" : "bg-white hover:bg-[#F4F5F3]/70"
+                    className={`flex w-full items-center justify-between gap-3 rounded-xl border px-4 py-3 text-left transition duration-150 ${
+                      selected
+                        ? "border-[#0F766E]/40 bg-[#D9F0EC]/45"
+                        : "border-[#E8E1D6] bg-[#FAF7F2]/60 hover:bg-[#FAF7F2]"
                     }`}
                   >
                     <div>
-                      <div className="text-[13px] font-medium text-[#263746]">{r.title}</div>
-                      <div className="text-[11px] text-[#687887]">
+                      <div className="text-[13px] font-semibold text-[#1F2933]">{r.title}</div>
+                      <div className="text-[12px] text-[#6B7280]">
                         {r.buyer_name} · {r.destination_iso2} · HS {r.hs_code} ·{" "}
                         {r.quantity.toLocaleString()} units
                       </div>
                     </div>
-                    <div className="text-right tabular-nums">
-                      <div className="text-[13px] font-semibold text-[#37688A]">
+                    <div className="text-right num">
+                      <div className="text-[13px] font-semibold text-[#0F766E]">
                         ${r.target_unit_price_usd} {r.incoterm}
                       </div>
-                      <div className="text-[11px] text-[#687887]">{r.delivery_window_days}d</div>
+                      <div className="text-[11.5px] text-[#6B7280]">{r.delivery_window_days}d</div>
                     </div>
                   </button>
                 );
               })}
             </div>
 
-            {/* Ranked Supplier Matches Table */}
-            <div className="overflow-x-auto rounded-lg border border-[#E1E6E8]">
-              <table className="w-full border-collapse text-left text-[12px]">
-                <thead className="border-b border-[#E1E6E8] bg-[#F9FAFA] text-[11px] uppercase text-[#687887]">
-                  <tr className="h-9">
-                    <th className="px-3">Matched supplier</th>
-                    <th className="px-3 text-right">FOB/Unit</th>
-                    <th className="px-3 text-right">Est. Landed</th>
-                    <th className="px-3 text-right">Lead</th>
-                    <th className="px-3 text-right">Match</th>
-                    <th className="px-3 text-right">Order</th>
+            <div className="overflow-x-auto">
+              <table className="tb-table text-left text-[12.5px]">
+                <thead>
+                  <tr>
+                    <th>Matched supplier</th>
+                    <th className="text-right">FOB/unit</th>
+                    <th className="text-right">Est. landed</th>
+                    <th className="text-right">Lead</th>
+                    <th className="text-right">Match</th>
+                    <th className="text-right">Order</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[#E1E6E8]">
+                <tbody>
                   {matches.length === 0 ? (
                     <tr>
-                      <td colSpan={6} className="px-3 py-6 text-center text-[#687887]">
+                      <td colSpan={6} className="py-6 text-center text-[#6B7280]">
                         No suppliers match this RFQ HS code.
                       </td>
                     </tr>
                   ) : (
                     matches.map((m) => (
-                      <tr key={m.supplier_id} className="h-12 hover:bg-[#F4F5F3]/60">
-                        <td className="px-3">
-                          <div className="font-medium text-[#263746]">
+                      <tr key={m.supplier_id}>
+                        <td>
+                          <div className="font-semibold text-[#1F2933]">
                             {m.supplier_name}{" "}
-                            <span className="text-[11px] font-normal text-[#687887]">
+                            <span className="text-[11px] font-normal text-[#6B7280]">
                               ({m.country_iso2})
                             </span>
                           </div>
                           {m.filter_failures.length > 0 && (
-                            <div className="text-[11px] text-[#B75F5B]">
+                            <div className="text-[11px] text-[#D6564A]">
                               {m.filter_failures.join(" · ")}
                             </div>
                           )}
                         </td>
-                        <td className="px-3 text-right tabular-nums text-[#263746]">
+                        <td className="num text-right text-[#1F2933]">
                           ${m.estimated_unit_price_usd}
                         </td>
-                        <td className="px-3 text-right tabular-nums text-[#37688A]">
+                        <td className="num text-right font-medium text-[#0F766E]">
                           ${m.estimated_landed_cost_usd}
                         </td>
-                        <td className="px-3 text-right tabular-nums text-[#687887]">
-                          {m.lead_time_days}d
-                        </td>
-                        <td className="px-3 text-right">
+                        <td className="num text-right text-[#6B7280]">{m.lead_time_days}d</td>
+                        <td className="text-right">
                           <StatusBadge tone={m.passed_hard_filters ? "positive" : "risk"}>
                             {m.passed_hard_filters ? `${m.match_score}/100` : `Filtered (${m.match_score})`}
                           </StatusBadge>
                         </td>
-                        <td className="px-3 text-right">
+                        <td className="text-right">
                           {m.passed_hard_filters && (
                             <Button
                               size="sm"
-                              variant="secondary"
+                              variant="ghost"
                               onClick={() => void handleIssueOrder(m)}
                             >
                               Issue PO
@@ -358,10 +355,9 @@ export function MarketplaceTab({ hsCode }: MarketplaceTabProps) {
               </table>
             </div>
 
-            {/* Quotations Section (Tenant-Isolated) */}
-            <div className="space-y-2 border-t border-[#E1E6E8] pt-3">
+            <div className="space-y-2 border-t border-[#E8E1D6] pt-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-[12px] font-semibold text-[#263746]">
+                <span className="text-[12.5px] font-semibold text-[#1F2933]">
                   Submitted quotations ({quotes.length})
                 </span>
                 <div className="flex items-center gap-2">
@@ -370,7 +366,7 @@ export function MarketplaceTab({ hsCode }: MarketplaceTabProps) {
                     value={quoteUnit}
                     onChange={(e) => setQuoteUnit(Number(e.target.value))}
                     aria-label="Quote Unit Price"
-                    className="h-8 w-20 rounded-lg border border-[#E1E6E8] px-2 text-[12px] tabular-nums"
+                    className="field num w-20 !py-1.5"
                   />
                   <input
                     type="number"
@@ -378,7 +374,7 @@ export function MarketplaceTab({ hsCode }: MarketplaceTabProps) {
                     onChange={(e) => setQuoteFloor(Number(e.target.value))}
                     aria-label="Confidential Floor"
                     title="Confidential floor (never returned to buyer API responses)"
-                    className="h-8 w-20 rounded-lg border border-[#C18A45]/40 bg-[#C18A45]/5 px-2 text-[12px] tabular-nums"
+                    className="field num w-20 !border-[#E8A33D]/50 !py-1.5"
                   />
                   <Button size="sm" variant="primary" onClick={() => void handleSubmitQuote()}>
                     Submit quote
@@ -386,20 +382,20 @@ export function MarketplaceTab({ hsCode }: MarketplaceTabProps) {
                 </div>
               </div>
               {quoteError ? (
-                <div className="rounded-lg border border-[#B75F5B]/30 bg-[#B75F5B]/8 px-3 py-2 text-[12px] text-[#964643]">
+                <div className="rounded-xl border border-[#D6564A]/30 bg-[#D6564A]/10 px-3 py-2 text-[12px] text-[#A8382E]">
                   {quoteError}
                 </div>
               ) : (
                 quotes.map((q) => (
                   <div
                     key={q.id}
-                    className="flex items-center justify-between rounded-lg border border-[#E1E6E8] bg-[#F9FAFA] px-3 py-2 text-[12px]"
+                    className="flex items-center justify-between rounded-xl border border-[#E8E1D6] bg-[#FAF7F2] px-3.5 py-2 text-[12.5px]"
                   >
-                    <span className="text-[#263746]">
+                    <span className="text-[#1F2933]">
                       <strong>{q.supplier_name}</strong> ·{" "}
-                      <span className="text-[#687887]">{q.notes}</span>
+                      <span className="text-[#6B7280]">{q.notes}</span>
                     </span>
-                    <span className="tabular-nums font-semibold text-[#438675]">
+                    <span className="num font-semibold text-[#2F9E6E]">
                       ${q.quoted_unit_price_usd} {q.incoterm} ({q.lead_time_days}d)
                     </span>
                   </div>
@@ -409,20 +405,19 @@ export function MarketplaceTab({ hsCode }: MarketplaceTabProps) {
           </div>
         </Panel>
 
-        {/* Neutral Negotiation Intelligence */}
         <Panel
           className="lg:col-span-5"
           title="Negotiation intelligence"
-          subtitle={`Market-anchored counteroffer for HS ${hsCode} (confidential floors protected)`}
+          subtitle={`Market-anchored counteroffer for HS ${hsCode}`}
         >
-          <div className="space-y-3">
+          <div className="space-y-3.5">
             <div className="grid grid-cols-2 gap-3">
               <InputField label="Seller quote ($)">
                 <input
                   type="number"
                   value={sellerQuote}
                   onChange={(e) => setSellerQuote(Number(e.target.value))}
-                  className={`${inputClass} tabular-nums`}
+                  className={`${inputClass} num`}
                 />
               </InputField>
               <InputField label="Buyer target ($)">
@@ -430,7 +425,7 @@ export function MarketplaceTab({ hsCode }: MarketplaceTabProps) {
                   type="number"
                   value={buyerTarget}
                   onChange={(e) => setBuyerTarget(Number(e.target.value))}
-                  className={`${inputClass} tabular-nums`}
+                  className={`${inputClass} num`}
                 />
               </InputField>
               <InputField label="Confidential floor ($)">
@@ -438,7 +433,7 @@ export function MarketplaceTab({ hsCode }: MarketplaceTabProps) {
                   type="number"
                   value={sellerFloor}
                   onChange={(e) => setSellerFloor(Number(e.target.value))}
-                  className={`${inputClass} border-[#C18A45]/40 tabular-nums`}
+                  className={`${inputClass} !border-[#E8A33D]/50 num`}
                 />
               </InputField>
               <InputField label="Destination ISO2">
@@ -457,21 +452,21 @@ export function MarketplaceTab({ hsCode }: MarketplaceTabProps) {
             </Button>
 
             {negResult && (
-              <div className="space-y-2.5 rounded-lg border border-[#E1E6E8] bg-[#F9FAFA] p-4 text-[12px]">
+              <div className="space-y-2.5 rounded-xl border border-[#E8E1D6] bg-[#FAF7F2] p-4 text-[12.5px]">
                 <div className="flex items-baseline justify-between">
-                  <span className="text-[#687887]">Suggested counteroffer</span>
-                  <span className="tabular-nums text-[20px] font-semibold text-[#438675]">
+                  <span className="text-[#6B7280]">Suggested counteroffer</span>
+                  <span className="num font-serif text-[22px] font-semibold text-[#2F9E6E]">
                     ${negResult.suggested_counteroffer_usd}
                   </span>
                 </div>
-                <div className="flex justify-between tabular-nums text-[#263746]">
+                <div className="flex justify-between num text-[#1F2933]">
                   <span>
-                    Market band: ${negResult.market_benchmark_low_usd} – $
+                    Market band: ${negResult.market_benchmark_low_usd}–$
                     {negResult.market_benchmark_high_usd}
                   </span>
                   <span>Median: ${negResult.market_benchmark_median_usd}</span>
                 </div>
-                <p className="border-t border-[#E1E6E8] pt-2 leading-relaxed text-[#687887]">
+                <p className="border-t border-[#E8E1D6] pt-2 leading-relaxed text-[#6B7280]">
                   {negResult.guidance}
                 </p>
               </div>
@@ -480,11 +475,11 @@ export function MarketplaceTab({ hsCode }: MarketplaceTabProps) {
         </Panel>
       </div>
 
-      {/* Verified Company Directory Table */}
       <Panel
+        flat
         noPadding
         title={`Verified buyer & supplier directory (${companies.length})`}
-        subtitle="KYB verification, sanctions screening, capacity/demand, and data provenance"
+        subtitle="KYB verification, sanctions screening, and consent provenance"
         actions={
           <Button variant="secondary" size="sm" onClick={() => setShowCompForm((v) => !v)}>
             {showCompForm ? "Cancel" : "Register company"}
@@ -494,7 +489,7 @@ export function MarketplaceTab({ hsCode }: MarketplaceTabProps) {
         {showCompForm && (
           <form
             onSubmit={(e) => void handleRegisterCompany(e)}
-            className="grid grid-cols-1 gap-3 border-b border-[#E1E6E8] bg-[#F9FAFA] p-4 md:grid-cols-5"
+            className="mb-3 grid grid-cols-1 gap-3 rounded-[14px] border border-[#E8E1D6] bg-white p-4 md:grid-cols-5"
           >
             <input
               required
@@ -533,42 +528,40 @@ export function MarketplaceTab({ hsCode }: MarketplaceTabProps) {
         )}
 
         <div className="overflow-x-auto">
-          <table className="w-full border-collapse text-left text-[13px]">
-            <thead className="border-b border-[#E1E6E8] bg-[#F9FAFA] text-[11px] font-semibold uppercase tracking-wide text-[#687887]">
-              <tr className="h-10">
-                <th className="px-4">Company</th>
-                <th className="px-4">Role</th>
-                <th className="px-4">KYB &amp; Sanctions</th>
-                <th className="px-4 text-right">Risk</th>
-                <th className="px-4">Certifications</th>
-                <th className="px-4">Provenance</th>
-                <th className="px-4 text-right">Action</th>
+          <table className="tb-table text-left text-[13px]">
+            <thead>
+              <tr>
+                <th>Company</th>
+                <th>Role</th>
+                <th>KYB status</th>
+                <th className="text-right">Risk</th>
+                <th>Certifications</th>
+                <th>Updated</th>
+                <th className="text-right">Action</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-[#E1E6E8]">
+            <tbody>
               {companies.map((c) => (
-                <tr key={c.id} className="h-12 hover:bg-[#F4F5F3]/70">
-                  <td className="px-4">
-                    <div className="font-medium text-[#263746]">
+                <tr key={c.id} className="rise-row">
+                  <td>
+                    <div className="font-semibold text-[#1F2933]">
                       {c.name}{" "}
-                      <span className="text-[11px] font-normal text-[#687887]">
+                      <span className="text-[11px] font-normal text-[#6B7280]">
                         ({c.country_iso2})
                       </span>
                     </div>
-                    <div className="text-[11px] text-[#687887]">{c.purchasing_contact}</div>
+                    <div className="text-[11.5px] text-[#6B7280]">{c.purchasing_contact}</div>
                   </td>
-                  <td className="px-4 capitalize text-[#263746]">{c.role}</td>
-                  <td className="px-4">
+                  <td className="capitalize text-[#1F2933]">{c.role}</td>
+                  <td>
                     <StatusBadge
                       tone={c.verification_status === "verified_kyb" ? "positive" : "warning"}
                     >
                       {c.verification_status}
                     </StatusBadge>
                   </td>
-                  <td className="px-4 text-right tabular-nums text-[#263746]">
-                    {c.risk_score}/100
-                  </td>
-                  <td className="px-4">
+                  <td className="num text-right text-[#1F2933]">{c.risk_score}/100</td>
+                  <td>
                     <div className="flex flex-wrap gap-1">
                       {c.certifications.slice(0, 3).map((cert) => (
                         <StatusBadge key={cert} tone="neutral">
@@ -577,20 +570,18 @@ export function MarketplaceTab({ hsCode }: MarketplaceTabProps) {
                       ))}
                     </div>
                   </td>
-                  <td className="px-4 text-[11px] text-[#687887]">
-                    {c.data_provenance} · {c.last_updated}
-                  </td>
-                  <td className="px-4 text-right">
+                  <td className="num text-[12px] text-[#6B7280]">{c.last_updated}</td>
+                  <td className="text-right">
                     {c.verification_status !== "verified_kyb" ? (
                       <Button
                         size="sm"
-                        variant="secondary"
+                        variant="ghost"
                         onClick={() => void api.verifyCompany(c.id).then(() => loadAll())}
                       >
                         Verify company
                       </Button>
                     ) : (
-                      <span className="text-[11px] text-[#438675]">Verified</span>
+                      <span className="text-[12px] font-medium text-[#2F9E6E]">Verified</span>
                     )}
                   </td>
                 </tr>

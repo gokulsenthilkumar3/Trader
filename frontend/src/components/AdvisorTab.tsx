@@ -39,11 +39,11 @@ export function AdvisorTab({ originCountry, hsCode }: AdvisorTabProps) {
   };
 
   return (
-    <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+    <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
       <Panel
         className="lg:col-span-8"
         title="Trade intelligence research assistant"
-        subtitle="Structured retrieval from trade flows, tariff schedules, and opted-in RFQs — no fabricated figures"
+        subtitle="Structured retrieval from trade flows, tariff schedules, and opted-in RFQs"
       >
         <div className="space-y-4">
           <div className="flex flex-wrap gap-2">
@@ -54,7 +54,7 @@ export function AdvisorTab({ originCountry, hsCode }: AdvisorTabProps) {
                   setQuestion(p);
                   void handleAsk(p);
                 }}
-                className="rounded-lg border border-[#E1E6E8] bg-[#F9FAFA] px-3 py-1.5 text-left text-[12px] text-[#263746] transition duration-150 hover:border-[#37688A]/40 hover:bg-white"
+                className="rounded-xl border border-[#E8E1D6] bg-[#FAF7F2] px-3 py-1.5 text-left text-[12px] text-[#1F2933] transition duration-150 hover:border-[#0F766E]/40 hover:bg-white"
               >
                 {p}
               </button>
@@ -69,8 +69,8 @@ export function AdvisorTab({ originCountry, hsCode }: AdvisorTabProps) {
               onKeyDown={(e) => {
                 if (e.key === "Enter") void handleAsk();
               }}
-              placeholder="Ask a structured trade, tariff, CBAM, or market question..."
-              className={inputClass}
+              placeholder="Ask a structured trade, tariff, CBAM, or market question…"
+              className={`${inputClass} w-full`}
             />
             <Button variant="primary" loading={loading} onClick={() => void handleAsk()}>
               Run query
@@ -78,39 +78,39 @@ export function AdvisorTab({ originCountry, hsCode }: AdvisorTabProps) {
           </div>
 
           {resp && (
-            <div className="space-y-4 rounded-lg border border-[#E1E6E8] bg-[#F9FAFA] p-4 text-[13px]">
-              <div className="whitespace-pre-line leading-relaxed text-[#263746]">
+            <div className="space-y-4 rounded-[14px] border border-[#E8E1D6] bg-[#FAF7F2] p-4 text-[13px]">
+              <div className="whitespace-pre-line leading-relaxed text-[#1F2933]">
                 {resp.answer}
               </div>
 
               {resp.cited_records.length > 0 && (
-                <div className="overflow-x-auto rounded-lg border border-[#E1E6E8] bg-white">
-                  <table className="w-full border-collapse text-left text-[12px]">
-                    <thead className="border-b border-[#E1E6E8] bg-[#F9FAFA] text-[11px] uppercase text-[#687887]">
-                      <tr className="h-9">
-                        <th className="px-3">Market</th>
-                        <th className="px-3 text-right">Score</th>
-                        <th className="px-3 text-right">Eff. duty</th>
-                        <th className="px-3 text-right">Landed / unit</th>
-                        <th className="px-3 text-right">Benchmark</th>
+                <div className="overflow-x-auto">
+                  <table className="tb-table text-left text-[12.5px]">
+                    <thead>
+                      <tr>
+                        <th>Market</th>
+                        <th className="text-right">Score</th>
+                        <th className="text-right">Eff. duty</th>
+                        <th className="text-right">Landed / unit</th>
+                        <th className="text-right">Benchmark</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-[#E1E6E8] tabular-nums">
+                    <tbody className="num">
                       {resp.cited_records.map((rec, i) => (
-                        <tr key={i} className="h-10">
-                          <td className="px-3 font-medium text-[#263746]">
+                        <tr key={i}>
+                          <td className="font-semibold text-[#1F2933]">
                             {String(rec.country)} ({String(rec.iso2)})
                           </td>
-                          <td className="px-3 text-right">
+                          <td className="text-right">
                             <StatusBadge tone="blue">{String(rec.overall_score)}/100</StatusBadge>
                           </td>
-                          <td className="px-3 text-right text-[#263746]">
+                          <td className="text-right text-[#1F2933]">
                             {String(rec.effective_duty_pct)}%
                           </td>
-                          <td className="px-3 text-right text-[#263746]">
+                          <td className="text-right text-[#1F2933]">
                             ${String(rec.landed_unit_cost_usd)}
                           </td>
-                          <td className="px-3 text-right text-[#37688A]">
+                          <td className="text-right font-medium text-[#0F766E]">
                             ${String(rec.benchmark_unit_value_usd)}
                           </td>
                         </tr>
@@ -120,8 +120,8 @@ export function AdvisorTab({ originCountry, hsCode }: AdvisorTabProps) {
                 </div>
               )}
 
-              <div className="flex items-center gap-2 border-t border-[#E1E6E8] pt-2 text-[12px] text-[#356C5E]">
-                <ShieldCheck className="h-4 w-4 shrink-0 text-[#438675]" />
+              <div className="flex items-center gap-2 border-t border-[#E8E1D6] pt-2.5 text-[12px] text-[#1E7550]">
+                <ShieldCheck className="h-4 w-4 shrink-0 text-[#2F9E6E]" />
                 <span>{resp.grounding_note}</span>
               </div>
             </div>
@@ -131,26 +131,30 @@ export function AdvisorTab({ originCountry, hsCode }: AdvisorTabProps) {
 
       <Panel
         className="lg:col-span-4"
-        title="Recommended workflow"
-        subtitle="Standard pre-export verification sequence"
+        title="Pre-export verification sequence"
+        subtitle="Standard desk workflow before quoting"
       >
-        <ol className="space-y-2.5 text-[12px]">
-          <li className="rounded-lg border border-[#E1E6E8] bg-[#F9FAFA] p-3">
-            <div className="font-semibold text-[#263746]">1. Verify HS classification &amp; FTA status</div>
-            <div className="mt-0.5 text-[#687887]">
+        <ol className="space-y-3 text-[12.5px]">
+          <li className="rounded-xl border border-[#E8E1D6] bg-[#FAF7F2] p-3.5">
+            <div className="font-semibold text-[#1F2933]">
+              1. Verify HS classification &amp; FTA status
+            </div>
+            <div className="mt-1 text-[#6B7280]">
               Confirm whether the agreement is In Force (UK CETA, UAE CEPA, ECTA) or Pending
               Ratification (EU FTA, Oman CEPA).
             </div>
           </li>
-          <li className="rounded-lg border border-[#E1E6E8] bg-[#F9FAFA] p-3">
-            <div className="font-semibold text-[#263746]">2. Model Incoterms 2020 &amp; CBAM</div>
-            <div className="mt-0.5 text-[#687887]">
+          <li className="rounded-xl border border-[#E8E1D6] bg-[#FAF7F2] p-3.5">
+            <div className="font-semibold text-[#1F2933]">
+              2. Model Incoterms 2020 &amp; CBAM
+            </div>
+            <div className="mt-1 text-[#6B7280]">
               Compare FOB vs. CIF vs. DDP landed cost with recoverable VAT tracked separately.
             </div>
           </li>
-          <li className="rounded-lg border border-[#E1E6E8] bg-[#F9FAFA] p-3">
-            <div className="font-semibold text-[#263746]">3. KYB &amp; Electronic CoO</div>
-            <div className="mt-0.5 text-[#687887]">
+          <li className="rounded-xl border border-[#E8E1D6] bg-[#FAF7F2] p-3.5">
+            <div className="font-semibold text-[#1F2933]">3. KYB &amp; electronic CoO</div>
+            <div className="mt-1 text-[#6B7280]">
               Screen counterparty EORI/IEC, lock payment terms (L/C), and issue CoO via DGFT Trade
               Connect.
             </div>

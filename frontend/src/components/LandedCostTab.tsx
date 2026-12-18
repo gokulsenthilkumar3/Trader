@@ -128,18 +128,17 @@ export function LandedCostTab({
     `${sym}${(usd * fx).toLocaleString(undefined, { maximumFractionDigits: 2 })}`;
 
   return (
-    <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-      {/* Parameter Side Panel */}
+    <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
       <Panel
         className="lg:col-span-4"
         title="Calculation parameters"
-        subtitle="Incoterms 2020 · Non-double-counting model"
+        subtitle="Incoterms 2020 · No double-counting"
         actions={
           <select
             value={displayCurrency}
             onChange={(e) => setDisplayCurrency(e.target.value as DisplayCurrency)}
             aria-label="Display Currency"
-            className="h-8 rounded-lg border border-[#E1E6E8] bg-white px-2 text-[12px] font-medium text-[#37688A]"
+            className="rounded-full border border-[#E8E1D6] bg-[#F3EEE6] px-3 py-1 text-[12px] font-semibold text-[#0F766E]"
           >
             {CURRENCIES.map((cur) => (
               <option key={cur} value={cur}>
@@ -181,13 +180,13 @@ export function LandedCostTab({
               </select>
             </InputField>
 
-            <InputField label={`Quantity (${hsMeta?.default_unit ?? "UNITS"})`}>
+            <InputField label={`Quantity (${hsMeta?.default_unit ?? "units"})`}>
               <input
                 type="number"
                 min={1}
                 value={quantity}
                 onChange={(e) => setQuantity(Math.max(1, Number(e.target.value)))}
-                className={`${inputClass} tabular-nums`}
+                className={`${inputClass} num`}
               />
             </InputField>
 
@@ -198,7 +197,7 @@ export function LandedCostTab({
                 step="0.5"
                 value={unitCost}
                 onChange={(e) => setUnitCost(Math.max(0.1, Number(e.target.value)))}
-                className={`${inputClass} tabular-nums`}
+                className={`${inputClass} num`}
               />
             </InputField>
 
@@ -209,7 +208,7 @@ export function LandedCostTab({
                 step="0.5"
                 value={unitWeightKg}
                 onChange={(e) => setUnitWeightKg(Math.max(0.1, Number(e.target.value)))}
-                className={`${inputClass} tabular-nums`}
+                className={`${inputClass} num`}
               />
             </InputField>
 
@@ -228,33 +227,33 @@ export function LandedCostTab({
             </InputField>
           </div>
 
-          <div className="space-y-2.5 border-t border-[#E1E6E8] pt-3 text-[13px]">
-            <label className="flex items-center justify-between gap-2 text-[#263746]">
+          <div className="space-y-2.5 border-t border-[#E8E1D6] pt-3 text-[13px]">
+            <label className="flex items-center justify-between gap-2 text-[#1F2933]">
               <span>Apply preferential FTA (if in force)</span>
               <input
                 type="checkbox"
                 checked={applyFta}
                 onChange={(e) => setApplyFta(e.target.checked)}
-                className="h-4 w-4 rounded border-[#CBD5DC] accent-[#37688A]"
+                className="h-4 w-4 rounded border-[#E8E1D6] accent-[#0F766E]"
               />
             </label>
-            <label className="flex items-center justify-between gap-2 text-[#263746]">
+            <label className="flex items-center justify-between gap-2 text-[#1F2933]">
               <span>Include recoverable VAT in landed cost</span>
               <input
                 type="checkbox"
                 checked={includeVat}
                 onChange={(e) => setIncludeVat(e.target.checked)}
-                className="h-4 w-4 rounded border-[#CBD5DC] accent-[#37688A]"
+                className="h-4 w-4 rounded border-[#E8E1D6] accent-[#0F766E]"
               />
             </label>
           </div>
 
           {hsMeta?.cbam_covered && (
-            <div className="space-y-2 rounded-lg border border-[#C18A45]/30 bg-[#C18A45]/8 p-3 text-[12px]">
-              <div className="font-semibold text-[#94662B]">
+            <div className="space-y-2 rounded-xl border border-[#E8A33D]/40 bg-[#E8A33D]/10 p-3.5 text-[12px]">
+              <div className="font-semibold text-[#9A6312]">
                 EU CBAM carbon intensity (2026+ phase)
               </div>
-              <p className="text-[11px] text-[#687887]">
+              <p className="text-[11.5px] text-[#6B7280]">
                 Blank uses EU default ({hsMeta.cbam_default_intensity_tco2_per_ton} tCO2e/t). Enter
                 verified MRV intensity (e.g. 1.42) to recalculate.
               </p>
@@ -265,7 +264,7 @@ export function LandedCostTab({
                   placeholder="Verified tCO2e/t"
                   value={verifiedCarbon}
                   onChange={(e) => setVerifiedCarbon(e.target.value)}
-                  className={`${inputClass} tabular-nums`}
+                  className={`${inputClass} num`}
                 />
                 <Button variant="primary" loading={loading} onClick={() => void runCalc()}>
                   Apply
@@ -276,70 +275,61 @@ export function LandedCostTab({
         </div>
       </Panel>
 
-      {/* Financial Waterfall */}
-      <div className="space-y-4 lg:col-span-8">
+      <div className="space-y-5 lg:col-span-8">
         {result && (
           <>
-            <div className="grid grid-cols-2 divide-y divide-[#E1E6E8] rounded-lg border border-[#E1E6E8] bg-white md:grid-cols-4 md:divide-x md:divide-y-0">
-              <div className="px-4 py-3">
-                <div className="text-[11px] font-medium uppercase tracking-wide text-[#687887]">
-                  {result.incoterm} quote / unit
-                </div>
-                <div className="mt-1 tabular-nums text-[18px] font-semibold text-[#263746]">
+            <div className="grid grid-cols-2 gap-3.5 md:grid-cols-4">
+              <div className="stat-card px-4 py-3.5">
+                <div className="text-[12px] text-[#6B7280]">{result.incoterm} quote / unit</div>
+                <div className="mt-1 num font-serif text-[20px] font-semibold text-[#1F2933]">
                   {fmt(result.quoted_price_per_unit_usd)}
                 </div>
-                <div className="tabular-nums text-[11px] text-[#687887]">
+                <div className="num text-[11.5px] text-[#6B7280]">
                   Total {fmt(result.quoted_price_total_usd)}
                 </div>
               </div>
 
-              <div className="px-4 py-3">
-                <div className="text-[11px] font-medium uppercase tracking-wide text-[#687887]">
-                  Landed cost / unit
-                </div>
-                <div className="mt-1 tabular-nums text-[18px] font-semibold text-[#37688A]">
+              <div className="stat-card px-4 py-3.5">
+                <div className="text-[12px] text-[#6B7280]">Landed cost / unit</div>
+                <div className="mt-1 num font-serif text-[20px] font-semibold text-[#0F766E]">
                   {fmt(result.landed_cost_per_unit_usd)}
                 </div>
-                <div className="text-[11px] text-[#687887]">
+                <div className="text-[11.5px] text-[#6B7280]">
                   Duty {result.applicable_duty_pct}% ({result.agreement_used ?? "MFN"})
                 </div>
               </div>
 
-              <div className="px-4 py-3">
-                <div className="text-[11px] font-medium uppercase tracking-wide text-[#687887]">
-                  Gross spread
-                </div>
+              <div className="stat-card px-4 py-3.5">
+                <div className="text-[12px] text-[#6B7280]">Gross spread</div>
                 <div
-                  className={`mt-1 tabular-nums text-[18px] font-semibold ${
-                    result.estimated_gross_spread_pct >= 0 ? "text-[#438675]" : "text-[#B75F5B]"
+                  className={`mt-1 num font-serif text-[20px] font-semibold ${
+                    result.estimated_gross_spread_pct >= 0 ? "text-[#2F9E6E]" : "text-[#D6564A]"
                   }`}
                 >
-                  {result.estimated_gross_spread_pct >= 0 ? "+" : ""}
-                  {result.estimated_gross_spread_pct}%
+                  {result.estimated_gross_spread_pct >= 0 ? "▲" : "▼"}
+                  {Math.abs(result.estimated_gross_spread_pct).toFixed(1)}%
                 </div>
-                <div className="tabular-nums text-[11px] text-[#687887]">
+                <div className="num text-[11.5px] text-[#6B7280]">
                   {fmt(result.estimated_gross_spread_total_usd)} total
                 </div>
               </div>
 
-              <div className="px-4 py-3">
-                <div className="text-[11px] font-medium uppercase tracking-wide text-[#687887]">
-                  Recoverable VAT
-                </div>
-                <div className="mt-1 tabular-nums text-[18px] font-semibold text-[#263746]">
+              <div className="stat-card px-4 py-3.5">
+                <div className="text-[12px] text-[#6B7280]">Recoverable VAT</div>
+                <div className="mt-1 num font-serif text-[20px] font-semibold text-[#1F2933]">
                   {fmt(result.recoverable_vat_per_unit_usd)}
                 </div>
-                <div className="tabular-nums text-[11px] text-[#687887]">
+                <div className="num text-[11.5px] text-[#6B7280]">
                   {fmt(result.recoverable_vat_total_usd)} separate
                 </div>
               </div>
             </div>
 
             {result.warnings.length > 0 && (
-              <div className="space-y-1.5 rounded-lg border border-[#C18A45]/30 bg-[#C18A45]/8 px-4 py-3 text-[12px] text-[#7D5521]">
+              <div className="space-y-1.5 rounded-[14px] border border-[#E8A33D]/40 bg-[#E8A33D]/10 px-4 py-3 text-[12.5px] text-[#9A6312]">
                 {result.warnings.map((w, idx) => (
                   <div key={idx} className="flex items-start gap-2">
-                    <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#C18A45]" />
+                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#E8A33D]" />
                     <span>{w}</span>
                   </div>
                 ))}
@@ -347,37 +337,36 @@ export function LandedCostTab({
             )}
 
             <Panel
+              flat
               noPadding
               title="Landed cost breakdown waterfall"
-              subtitle={`Tariff provenance: ${result.tariff_data_status} (${result.tariff_retrieved_at}) · Benchmark buyer price ${fmt(result.benchmark_buyer_price_usd)}/unit`}
+              subtitle={`Benchmark buyer price ${fmt(result.benchmark_buyer_price_usd)}/unit · Tariff updated ${result.tariff_retrieved_at}`}
             >
               <div className="overflow-x-auto">
-                <table className="w-full border-collapse text-left text-[13px]">
-                  <thead className="border-b border-[#E1E6E8] bg-[#F9FAFA] text-[11px] font-semibold uppercase tracking-wide text-[#687887]">
-                    <tr className="h-10">
-                      <th className="px-4">Cost component</th>
-                      <th className="px-4">In {result.incoterm} quote</th>
-                      <th className="px-4 text-right">Per unit</th>
-                      <th className="px-4 text-right">Total ({displayCurrency})</th>
-                      <th className="px-4">Basis / note</th>
+                <table className="tb-table text-left text-[13px]">
+                  <thead>
+                    <tr>
+                      <th>Cost component</th>
+                      <th>In {result.incoterm} quote</th>
+                      <th className="text-right">Per unit</th>
+                      <th className="text-right">Total ({displayCurrency})</th>
+                      <th>Basis / note</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-[#E1E6E8]">
+                  <tbody>
                     {result.line_items.map((item) => (
-                      <tr key={item.component} className="h-11 hover:bg-[#F4F5F3]/70">
-                        <td className="px-4 font-medium text-[#263746]">{item.component}</td>
-                        <td className="px-4">
+                      <tr key={item.component} className="rise-row">
+                        <td className="font-medium text-[#1F2933]">{item.component}</td>
+                        <td>
                           <StatusBadge tone={item.included_in_incoterm_quote ? "blue" : "neutral"}>
                             {item.included_in_incoterm_quote ? "Included" : "Buyer / Dest"}
                           </StatusBadge>
                         </td>
-                        <td className="px-4 text-right tabular-nums text-[#263746]">
-                          {fmt(item.per_unit_usd)}
-                        </td>
-                        <td className="px-4 text-right tabular-nums font-medium text-[#263746]">
+                        <td className="num text-right text-[#1F2933]">{fmt(item.per_unit_usd)}</td>
+                        <td className="num text-right font-semibold text-[#1F2933]">
                           {fmt(item.total_usd)}
                         </td>
-                        <td className="px-4 text-[12px] text-[#687887]">{item.note}</td>
+                        <td className="text-[12px] text-[#6B7280]">{item.note}</td>
                       </tr>
                     ))}
                   </tbody>
