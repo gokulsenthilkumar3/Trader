@@ -1,0 +1,72 @@
+name: TradeBridge CI
+
+on:
+  push:
+    branches: [main, version1]
+  pull_request:
+    branches: [main, version1]
+
+jobs:
+  backend-postgres:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: tradebridge
+          POSTGRES_PASSWORD: tradebridge_ci_password
+          POSTGRES_DB: tradebridge
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U tradebridge -d tradebridge"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+
+    defaults:
+      run:
+        working-directory: backend
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install backend dependencies
+        run: uv sync --frozen
+
+      - name: Run Alembic migrations on PostgreSQL 18
+        env:
+          TRADEBRIDGE_DATABASE_URL: postgresql+psycopg://tradebridge:tradebridge_ci_password@localhost:5432/tradebridge
+        run: uv run alembic upgrade head
+
+      - name: Run backend test suite
+        run: uv run pytest -v
+
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Lint, typecheck, and production build
+        run: |
+          pnpm lint
+          pnpm typecheck
+          pnpm build

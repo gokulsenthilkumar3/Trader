@@ -1,0 +1,233 @@
+"use client";
+
+import React, { createContext, Suspense, useContext, useEffect, useState } from "react";
+import { QueryClient, QueryClientProvider, useMutation, useQuery } from "@tanstack/react-query";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { ToastProvider } from "@/components/ui/Toast";
+import { api, setActorContext } from "@/lib/api";
+import type { FinancialPerspective, OrganizationSummary } from "@/lib/types";
+
+export type ThemeMode = "light" | "dark";
+export type AccentName = "teal" | "indigo" | "emerald" | "amber" | "slate";
+
+interface WorkspaceState {
+  hsCode: string;
+  setHsCode: (v: string) => void;
+  originCountry: string;
+  setOriginCountry: (v: string) => void;
+  destCountry: string;
+  setDestCountry: (v: string) => void;
+  perspective: FinancialPerspective;
+  setPerspective: (v: string) => void;
+  actorOrg: string;
+  setActorOrg: (v: string, orgMeta?: OrganizationSummary) => void;
+  currency: string;
+  setCurrency: (v: string) => void;
+  theme: ThemeMode;
+  setTheme: (t: ThemeMode) => void;
+  accent: AccentName;
+  setAccent: (a: AccentName) => void;
+  drawerCountryIso: string | null;
+  openCountryDrawer: (iso2: string) => void;
+  closeCountryDrawer: () => void;
+}
+
+const WorkspaceContext = createContext<WorkspaceState | null>(null);
+
+function WorkspaceProviderInner({ children }: { children: React.ReactNode }) {
+  const router = useRouter();
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
+
+  const [hsCodeFallback, setHsCodeState] = useState("850152");
+  const [originFallback, setOriginState] = useState("IN");
+  const [destFallback, setDestState] = useState("GB");
+  const [perspectiveFallback, setPerspectiveState] = useState<FinancialPerspective>("exporter");
+  const [actorOrgFallback, setActorOrgState] = useState("comp_in_kovai_motors|exporter");
+  const [currencyFallback, setCurrencyState] = useState("USD");
+
+  const hsCode = searchParams.get("hs") || hsCodeFallback;
+  const originCountry = searchParams.get("origin") || originFallback;
+  const destCountry = searchParams.get("dest") || destFallback;
+  const perspective = (searchParams.get("role") as FinancialPerspective) || perspectiveFallback;
+  const actorOrg = searchParams.get("org") || actorOrgFallback;
+  const currency = searchParams.get("currency") || currencyFallback;
+
+  const [theme, setThemeState] = useState<ThemeMode>("light");
+  const [accent, setAccentState] = useState<AccentName>("teal");
+  const [drawerCountryIso, setDrawerCountryIso] = useState<string | null>(null);
+
+  const prefQuery = useQuery({
+    queryKey: ["user-preferences", actorOrg],
+    queryFn: api.getPreferences,
+  });
+
+  const prefMutation = useMutation({
+    mutationFn: api.updatePreferences,
+  });
+
+  const activeTheme: ThemeMode = prefQuery.data?.theme ?? theme;
+  const activeAccent: AccentName = prefQuery.data?.accent ?? accent;
+
+  useEffect(() => {
+    const [orgId, role] = actorOrg.split("|");
+    if (orgId && role) {
+      setActorContext(orgId, role);
+    }
+  }, [actorOrg]);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    root.setAttribute("data-theme", activeTheme);
+    root.setAttribute("data-accent", activeAccent);
+  }, [activeTheme, activeAccent]);
+
+  const syncUrl = (updates: Record<string, string>) => {
+    const params = new URLSearchParams(searchParams.toString());
+    const merged: Record<string, string> = {
+      hs: hsCode,
+      origin: originCountry,
+      dest: destCountry,
+      role: perspective,
+      currency,
+      org: actorOrg,
+      ...updates,
+    };
+    for (const [k, v] of Object.entries(merged)) {
+      if (v) params.set(k, v);
+      else params.delete(k);
+    }
+    router.replace(`${pathname}?${params.toString()}`, { scroll: false });
+  };
+
+  const setHsCode = (v: string) => {
+    setHsCodeState(v);
+    syncUrl({ hs: v });
+  };
+  const setOriginCountry = (v: string) => {
+    setOriginState(v);
+    syncUrl({ origin: v });
+  };
+  const setDestCountry = (v: string) => {
+    setDestState(v);
+    syncUrl({ dest: v });
+  };
+  const setPerspective = (v: string) => {
+    setPerspectiveState(v as FinancialPerspective);
+    syncUrl({ role: v });
+  };
+  const setActorOrg = (v: string, orgMeta?: OrganizationSummary) => {
+    setActorOrgState(v);
+    const updates: Record<string, string> = { org: v };
+    if (orgMeta) {
+      if (orgMeta.country_iso2) {
+        setOriginState(orgMeta.country_iso2);
+        updates.origin = orgMeta.country_iso2;
+      }
+      if (orgMeta.default_hs_code) {
+        setHsCodeState(orgMeta.default_hs_code);
+        updates.hs = orgMeta.default_hs_code;
+      }
+      if (orgMeta.default_destination_iso2) {
+        setDestState(orgMeta.default_destination_iso2);
+        updates.dest = orgMeta.default_destination_iso2;
+      }
+      const mappedRole: FinancialPerspective =
+        orgMeta.role === "importer"
+          ? "importer"
+          : orgMeta.role === "distributor"
+          ? "distributor"
+          : "exporter";
+      setPerspectiveState(mappedRole);
+      updates.role = mappedRole;
+    }
+    syncUrl(updates);
+  };
+  const setCurrency = (v: string) => {
+    setCurrencyState(v);
+    syncUrl({ currency: v });
+  };
+
+  const saveThemePrefs = (nextTheme: ThemeMode, nextAccent: AccentName) => {
+    const orgId = actorOrg.split("|")[0] || "default";
+    prefMutation.mutate({
+      tenant_id: orgId,
+      theme: nextTheme,
+      accent: nextAccent,
+      density: "comfortable",
+      default_hs_code: hsCode,
+      default_currency: currency,
+    });
+  };
+
+  const setTheme = (t: ThemeMode) => {
+    setThemeState(t);
+    document.documentElement.setAttribute("data-theme", t);
+    saveThemePrefs(t, activeAccent);
+  };
+
+  const setAccent = (a: AccentName) => {
+    setAccentState(a);
+    document.documentElement.setAttribute("data-accent", a);
+    saveThemePrefs(activeTheme, a);
+  };
+
+  return (
+    <WorkspaceContext.Provider
+      value={{
+        hsCode,
+        setHsCode,
+        originCountry,
+        setOriginCountry,
+        destCountry,
+        setDestCountry,
+        perspective,
+        setPerspective,
+        actorOrg,
+        setActorOrg,
+        currency,
+        setCurrency,
+        theme: activeTheme,
+        setTheme,
+        accent: activeAccent,
+        setAccent,
+        drawerCountryIso,
+        openCountryDrawer: (iso2) => setDrawerCountryIso(iso2.toUpperCase()),
+        closeCountryDrawer: () => setDrawerCountryIso(null),
+      }}
+    >
+      {children}
+    </WorkspaceContext.Provider>
+  );
+}
+
+export function Providers({ children }: { children: React.ReactNode }) {
+  const [queryClient] = useState(
+    () =>
+      new QueryClient({
+        defaultOptions: {
+          queries: {
+            staleTime: 60_000,
+            retry: 1,
+            refetchOnWindowFocus: false,
+          },
+        },
+      })
+  );
+
+  return (
+    <QueryClientProvider client={queryClient}>
+      <ToastProvider>
+        <Suspense fallback={null}>
+          <WorkspaceProviderInner>{children}</WorkspaceProviderInner>
+        </Suspense>
+      </ToastProvider>
+    </QueryClientProvider>
+  );
+}
+
+export function useWorkspace() {
+  const ctx = useContext(WorkspaceContext);
+  if (!ctx) throw new Error("useWorkspace must be used inside Providers");
+  return ctx;
+}

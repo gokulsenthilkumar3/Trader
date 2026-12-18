@@ -1,0 +1,62 @@
+services:
+  postgres:
+    image: postgres:18-alpine
+    container_name: tradebridge-postgres
+    environment:
+      POSTGRES_USER: tradebridge
+      POSTGRES_PASSWORD: tradebridge_dev_password
+      POSTGRES_DB: tradebridge
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tradebridge -d tradebridge"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: tradebridge-redis
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  api:
+    profiles: ["app"]
+    build:
+      context: ./backend
+    container_name: tradebridge-api
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      TRADEBRIDGE_DATABASE_URL: postgresql+psycopg://tradebridge:tradebridge_dev_password@postgres:5432/tradebridge
+      TRADEBRIDGE_AUTH_MODE: demo_headers
+      TRADEBRIDGE_JWT_SECRET: change-me-in-production-tradebridge-secret
+      TRADEBRIDGE_ENABLE_LIVE_EXTERNAL_FETCH: "true"
+      TRADEBRIDGE_CORS_ORIGINS: '["http://localhost:3000","http://localhost:3001","http://127.0.0.1:3000","http://127.0.0.1:3001"]'
+    ports:
+      - "8000:8000"
+
+  frontend:
+    profiles: ["app"]
+    build:
+      context: ./frontend
+    container_name: tradebridge-frontend
+    depends_on:
+      - api
+    environment:
+      TRADEBRIDGE_BACKEND_URL: http://api:8000
+    ports:
+      - "3000:3000"
+
+volumes:
+  pgdata:

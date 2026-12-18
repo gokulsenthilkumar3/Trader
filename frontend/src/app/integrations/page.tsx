@@ -1,0 +1,361 @@
+"use client";
+
+import React, { useMemo, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { AppShell } from "@/components/AppShell";
+import { useWorkspace } from "@/components/Providers";
+import {
+  Badge,
+  Button,
+  EmptyState,
+  InputField,
+  Panel,
+  SelectCombobox,
+  SelectOption,
+  SkeletonRows,
+  inputClass,
+  useToast,
+} from "@/components/ui";
+import { api } from "@/lib/api";
+import { triggerServerExport } from "@/lib/export";
+import { Calendar, Copy, Download, FileSpreadsheet, KeyRound, Mail, PlugZap, Send, Trash2, Webhook } from "lucide-react";
+
+type IntKind = "api_key" | "webhook" | "scheduled_report" | "google_sheets" | "outlook";
+
+export default function IntegrationsPage() {
+  const { hsCode, originCountry, currency } = useWorkspace();
+  const queryClient = useQueryClient();
+  const { toast } = useToast();
+
+  const [kind, setKind] = useState<IntKind>("api_key");
+  const [name, setName] = useState("");
+  const [target, setTarget] = useState("");
+  const [scheduleCron, setScheduleCron] = useState("0 9 * * 1");
+  const [revealedSecret, setRevealedSecret] = useState<string | null>(null);
+
+  const integrationsQuery = useQuery({
+    queryKey: ["integrations"],
+    queryFn: api.listIntegrations,
+  });
+
+  const oppsQuery = useQuery({
+    queryKey: ["export-opportunity-rows", originCountry, hsCode],
+    queryFn: () =>
+      api.searchOpportunities({
+        origin_country: originCountry,
+        hs_code: hsCode,
+        quantity: 1000,
+        page: 1,
+        pageSize: 50,
+      }),
+  });
+
+  const createMutation = useMutation({
+    mutationFn: api.createIntegration,
+    onSuccess: (res) => {
+      setName("");
+      setTarget("");
+      if (res.secret_once) setRevealedSecret(res.secret_once);
+      toast({ title: `Created ${res.name}`, description: res.kind.replace(/_/g, " "), tone: "success" });
+      void queryClient.invalidateQueries({ queryKey: ["integrations"] });
+    },
+    onError: (e: Error) => toast({ title: "Creation error", description: e.message, tone: "error" }),
+  });
+
+  const deleteMutation = useMutation({
+    mutationFn: api.deleteIntegration,
+    onSuccess: () => {
+      toast({ title: "Integration removed", tone: "info" });
+      void queryClient.invalidateQueries({ queryKey: ["integrations"] });
+    },
+  });
+
+  const testMutation = useMutation({
+    mutationFn: api.testIntegration,
+    onSuccess: (res) => {
+      toast({
+        title: `Test event dispatched (${res.status})`,
+        description: `Timestamp ${res.triggered_at.slice(0, 19)}Z`,
+        tone: "success",
+      });
+      void queryClient.invalidateQueries({ queryKey: ["integrations"] });
+    },
+  });
+
+  const kindOptions: SelectOption[] = useMemo(
+    () => [
+      { value: "api_key", label: "REST API Key (Partner ERP Sync)" },
+      { value: "webhook", label: "Webhook Endpoint (RFQ / Price Alerts)" },
+      { value: "scheduled_report", label: "Scheduled Email Digest" },
+      { value: "google_sheets", label: "Google Sheets Live CSV Connector" },
+      { value: "outlook", label: "Outlook Calendar & Digest Feed" },
+    ],
+    []
+  );
+
+  const exportRows = useMemo(
+    () =>
+      (oppsQuery.data?.items ?? []).map((m) => ({
+        iso2: m.country_iso2,
+        country: m.country_name,
+        region: m.region,
+        import_value_usd: m.import_value_usd,
+        import_quantity: m.import_quantity,
+        unit: m.quantity_unit,
+        yoy_growth_pct: m.yoy_growth_pct,
+        effective_duty_pct: m.effective_duty_pct,
+        margin_pct: m.scores.margin_pct,
+        score: m.scores.overall_priority_score,
+        verdict: m.verdict?.verdict ?? "Watch",
+      })),
+    [oppsQuery.data?.items]
+  );
+
+  return (
+    <AppShell
+      title="Exports, Webhooks & Integrations"
+      subtitle="Export CSV, XLSX, PDF, or Outlook ICS reports; manage API keys, webhooks, Google Sheets feeds & schedules"
+      activeSection="integrations"
+    >
+      <div className="space-y-6 page-enter">
+        {/* Direct Multi-Format Export Center */}
+        <Panel
+          title="Multi-format export hub"
+          subtitle={`Export active HS ${hsCode} market opportunities & verdicts from ${originCountry} (${currency})`}
+        >
+          <div className="flex flex-wrap gap-2.5">
+            {(
+              [
+                { fmt: "csv", label: "Download CSV Spreadsheet" },
+                { fmt: "xlsx", label: "Download Excel (.XLSX)" },
+                { fmt: "pdf", label: "Download PDF Executive Brief" },
+                { fmt: "ics", label: "Outlook Calendar Schedule (.ICS)" },
+              ] as const
+            ).map((btn) => (
+              <Button
+                key={btn.fmt}
+                variant="secondary"
+                disabled={exportRows.length === 0 && btn.fmt !== "ics"}
+                onClick={() =>
+                  void triggerServerExport({
+                    format: btn.fmt,
+                    title: `TradeBridge Export Analysis HS ${hsCode}`,
+                    subtitle: `Origin ${originCountry} · ${exportRows.length} tracked markets`,
+                    summary_lines: [
+                      `Product: HS ${hsCode} from ${originCountry}`,
+                      `Display currency: ${currency}`,
+                      `Records exported: ${exportRows.length}`,
+                    ],
+                    rows: exportRows,
+                  })
+                }
+              >
+                <Download className="h-3.5 w-3.5 text-[var(--brand)]" />
+                {btn.label}
+              </Button>
+            ))}
+          </div>
+        </Panel>
+
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+          {/* Create Integration */}
+          <div className="lg:col-span-5">
+            <Panel
+              title="Configure connector or key"
+              subtitle="Create API tokens, webhooks, email digests, Google Sheets feeds, or Outlook ICS"
+            >
+              <div className="space-y-3.5">
+                <InputField label="Integration type">
+                  <SelectCombobox
+                    searchable={false}
+                    options={kindOptions}
+                    value={kind}
+                    onChange={(v) => setKind(v as IntKind)}
+                  />
+                </InputField>
+
+                <InputField label="Connector label">
+                  <input
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    placeholder="e.g. Weekly UK/US Export Digest or SAP Sync"
+                    className={inputClass}
+                  />
+                </InputField>
+
+                {(kind === "webhook" || kind === "scheduled_report" || kind === "outlook") && (
+                  <InputField label={kind === "webhook" ? "Webhook URL (HTTPS)" : "Recipient email address"}>
+                    <input
+                      value={target}
+                      onChange={(e) => setTarget(e.target.value)}
+                      placeholder={kind === "webhook" ? "https://hooks.company.example/trade" : "exports@company.example"}
+                      className={inputClass}
+                    />
+                  </InputField>
+                )}
+
+                {(kind === "scheduled_report" || kind === "outlook") && (
+                  <InputField label="Schedule cron (UTC)">
+                    <input
+                      value={scheduleCron}
+                      onChange={(e) => setScheduleCron(e.target.value)}
+                      placeholder="0 9 * * 1"
+                      className={`${inputClass} num`}
+                    />
+                  </InputField>
+                )}
+
+                <Button
+                  variant="primary"
+                  className="w-full"
+                  loading={createMutation.isPending}
+                  disabled={!name.trim()}
+                  onClick={() =>
+                    createMutation.mutate({
+                      kind,
+                      name,
+                      target,
+                      schedule_cron: scheduleCron,
+                      config_json: { hs_code: hsCode, origin: originCountry, currency },
+                    })
+                  }
+                >
+                  <PlugZap className="h-3.5 w-3.5" />
+                  Create connector
+                </Button>
+
+                {revealedSecret && (
+                  <div className="rounded-xl border border-[var(--brand)]/40 bg-[var(--brand-soft)] p-3 text-[12px]">
+                    <div className="font-semibold text-[var(--brand)]">
+                      Copy your API key now (shown once):
+                    </div>
+                    <div className="mt-1 flex items-center justify-between gap-2 rounded bg-[var(--surface)] px-2.5 py-1.5 font-mono text-[11.5px] text-[var(--ink)]">
+                      <span className="truncate">{revealedSecret}</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void navigator.clipboard?.writeText(revealedSecret);
+                          toast({ title: "Copied API key", tone: "success" });
+                        }}
+                      >
+                        <Copy className="h-3.5 w-3.5 text-[var(--brand)]" />
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </Panel>
+          </div>
+
+          {/* Configured Connectors & Live Google Sheets / Outlook Snippets */}
+          <div className="lg:col-span-7">
+            <Panel
+              title="Active connectors & feeds"
+              subtitle="Live Google Sheets IMPORTDATA formulas, Outlook .ics calendars, webhooks & API tokens"
+            >
+              {integrationsQuery.isLoading ? (
+                <SkeletonRows rows={4} />
+              ) : (integrationsQuery.data?.length ?? 0) === 0 ? (
+                <EmptyState
+                  icon={<PlugZap className="h-8 w-8" />}
+                  title="No integrations configured yet"
+                  description="Create an API key, Google Sheets live CSV feed, Outlook schedule, or webhook on the left."
+                />
+              ) : (
+                <div className="space-y-3">
+                  {integrationsQuery.data!.map((item) => {
+                    const feedToken = item.config_json?.feed_token;
+                    const sheetsFormula =
+                      item.kind === "google_sheets" && feedToken && typeof window !== "undefined"
+                        ? `=IMPORTDATA("${window.location.origin}/api/v1/integrations/feeds/sheets/${feedToken}.csv?hs_code=${hsCode}&origin=${originCountry}")`
+                        : null;
+                    const outlookIcsUrl =
+                      item.kind === "outlook" && feedToken
+                        ? `/api/v1/integrations/feeds/outlook/${feedToken}.ics?hs_code=${hsCode}`
+                        : null;
+
+                    return (
+                      <div
+                        key={item.id}
+                        className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/45 p-4 space-y-2.5"
+                      >
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            {item.kind === "api_key" && <KeyRound className="h-4 w-4 text-[var(--brand)]" />}
+                            {item.kind === "webhook" && <Webhook className="h-4 w-4 text-[var(--brand)]" />}
+                            {item.kind === "scheduled_report" && <Mail className="h-4 w-4 text-[var(--brand)]" />}
+                            {item.kind === "google_sheets" && <FileSpreadsheet className="h-4 w-4 text-[var(--good)]" />}
+                            {item.kind === "outlook" && <Calendar className="h-4 w-4 text-[var(--brand)]" />}
+                            <span className="font-semibold text-[var(--ink)]">{item.name}</span>
+                            <Badge tone="blue">{item.kind.replace(/_/g, " ")}</Badge>
+                          </div>
+
+                          <div className="flex items-center gap-1.5">
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              loading={testMutation.isPending}
+                              onClick={() => testMutation.mutate(item.id)}
+                            >
+                              <Send className="h-3 w-3" />
+                              Test
+                            </Button>
+                            <button
+                              type="button"
+                              onClick={() => deleteMutation.mutate(item.id)}
+                              aria-label={`Delete ${item.name}`}
+                              className="rounded-full p-1.5 text-[var(--muted)] hover:bg-[var(--surface)] hover:text-[var(--bad)]"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap gap-3 text-[12px] text-[var(--muted)]">
+                          <span>Prefix: {item.secret_prefix}</span>
+                          {item.target && <span>Target: {item.target}</span>}
+                          {item.schedule_cron && <span className="num">Cron: {item.schedule_cron}</span>}
+                          {item.last_triggered_at && (
+                            <span>Last tested: {item.last_triggered_at.slice(0, 19)}Z</span>
+                          )}
+                        </div>
+
+                        {sheetsFormula && (
+                          <div className="flex items-center justify-between gap-2 rounded-lg border border-[var(--line)] bg-[var(--surface)] px-3 py-2 font-mono text-[11px] text-[var(--ink)]">
+                            <span className="truncate">{sheetsFormula}</span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                void navigator.clipboard?.writeText(sheetsFormula);
+                                toast({ title: "Copied Google Sheets formula", tone: "success" });
+                              }}
+                              className="shrink-0 font-sans text-[11px] font-semibold text-[var(--brand)]"
+                            >
+                              Copy formula
+                            </button>
+                          </div>
+                        )}
+
+                        {outlookIcsUrl && (
+                          <div>
+                            <a
+                              href={outlookIcsUrl}
+                              className="inline-flex items-center gap-1.5 rounded-full border border-[var(--line)] bg-[var(--surface)] px-3 py-1 text-[11.5px] font-medium text-[var(--brand)] hover:border-[var(--brand)]"
+                            >
+                              <Download className="h-3 w-3" />
+                              Download Outlook .ICS digest schedule
+                            </a>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </Panel>
+          </div>
+        </div>
+      </div>
+    </AppShell>
+  );
+}

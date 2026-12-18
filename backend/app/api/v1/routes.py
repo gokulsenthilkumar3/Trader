@@ -1,0 +1,1997 @@
+from datetime import datetime, timezone
+import hashlib
+import math
+import secrets
+import uuid
+from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import Response
+from sqlalchemy import func
+from sqlalchemy.orm import Session
+
+from app.core.config import settings
+from app.core.security import (
+    ActorContext,
+    assert_org_access,
+    create_access_token,
+    get_actor_context,
+    write_audit_log,
+)
+from app.db.database import get_db
+from app.db.models import (
+    AuditLog,
+    Company,
+    Country,
+    CountryNote,
+    DataSource,
+    HSCode,
+    IntegrationSetting,
+    MarketplaceListing,
+    PlatformRole,
+    Product,
+    Quotation,
+    RFQ,
+    RawIngestionSnapshot,
+    SavedReport,
+    TariffRate,
+    TradeAgreement,
+    TradeObservation,
+    TradeOrder,
+    TradeScheme,
+    UserPreference,
+)
+from app.schemas.trade import (
+    AdvisorQueryRequest,
+    AdvisorQueryResponse,
+    CompanyCreateRequest,
+    CompanyProfile,
+    CompetitorExporterRow,
+    CountriesPaginatedResponse,
+    CountrySummary,
+    ExportTableRequest,
+    FinancialPerspective,
+    FreightQuoteRequest,
+    HSCodeSummary,
+    IntegrationCreateRequest,
+    LandedCostRequest,
+    LandedCostResponse,
+    MarketplaceListingCreateRequest,
+    MarketplaceListingItem,
+    MatchCandidate,
+    NegotiationAnalysisRequest,
+    NegotiationAnalysisResponse,
+    OpportunitySearchRequest,
+    OpportunitySearchResponse,
+    OrderDocumentUpdateRequest,
+    OrderStatusUpdateRequest,
+    OrganizationSummary,
+    PerspectiveBriefResponse,
+    ProductIntelligenceResponse,
+    ProductsPaginatedResponse,
+    QuotationCreateRequest,
+    RFQCreateRequest,
+    RiskAssessRequest,
+    RoleSummary,
+    SavedReportCreateRequest,
+    TariffComparisonItem,
+    TradeFlowRecord,
+    TradeOrderCreateRequest,
+    UserPreferenceSchema,
+    YearlyTrendPoint,
+)
+from app.services.ai_advisor import answer_trade_question, get_advisor_suggested_prompts
+from app.services.export_service import (
+    generate_csv_bytes,
+    generate_ics_bytes,
+    generate_pdf_bytes,
+    generate_xlsx_bytes,
+)
+from app.services.external_data import (
+    ensure_trade_coverage_on_demand,
+    fetch_live_external_status,
+    get_fx_multiplier,
+    get_server_fx_rates,
+    ingest_comtrade_public_preview,
+    prefetch_portfolio_hs_codes,
+)
+from app.services.landed_cost import (
+    FREIGHT_USD_PER_KG_BY_DEST,
+    calculate_landed_cost,
+    resolve_effective_tariff_with_meta,
+)
+from app.services.matching_engine import analyze_negotiation, match_suppliers_for_rfq
+from app.services.opportunity_engine import find_export_opportunities
+from app.services.perspectives_service import build_perspective_brief
+from app.services.reports_service import build_report
+
+router = APIRouter()
+
+
+@router.get("/auth/me", tags=["Security & Auth"])
+def get_authenticated_actor(actor: ActorContext = Depends(get_actor_context)):
+    """Return resolved organization/role identity and active auth mode."""
+    return {
+        "user_id": actor.user_id,
+        "org_id": actor.org_id,
+        "role": actor.role,
+        "auth_method": actor.auth_method,
+        "auth_mode": settings.auth_mode,
+    }
+
+
+@router.post("/auth/token", tags=["Security & Auth"])
+def issue_dev_jwt_token(
+    user_id: str = Query(default="demo_user"),
+    org_id: str = Query(default="comp_in_kovai_motors"),
+    role: str = Query(default="exporter"),
+):
+    """Issue a signed dev/staging JWT (disabled in jwt_strict production mode)."""
+    if settings.auth_mode == "jwt_strict":
+        raise HTTPException(
+            status_code=403,
+            detail="Dev token issuance disabled when TRADEBRIDGE_AUTH_MODE=jwt_strict.",
+        )
+    token = create_access_token(user_id=user_id, org_id=org_id, role=role)
+    return {"access_token": token, "token_type": "bearer"}
+
+
+@router.get("/countries", response_model=CountriesPaginatedResponse, tags=["Reference"])
+def list_countries(
+    search: str = Query(default=""),
+    region: str = Query(default=""),
+    page: int = Query(default=1, ge=1),
+    pageSize: int = Query(default=300, ge=1, le=500),
+    db: Session = Depends(get_db),
+):
+    q = db.query(Country)
+    if search.strip():
+        term = f"%{search.strip()}%"
+        q = q.filter(
+            (Country.name.ilike(term)) | (Country.iso2.ilike(term)) | (Country.iso3.ilike(term))
+        )
+    if region.strip():
+        q = q.filter(Country.region == region.strip())
+
+    all_regions = sorted(
+        {r[0] for r in db.query(Country.region).distinct().all() if r[0]}
+    )
+    total = q.count()
+    total_pages = max(1, math.ceil(total / pageSize))
+    safe_page = min(page, total_pages)
+    rows = q.order_by(Country.name.asc()).offset((safe_page - 1) * pageSize).limit(pageSize).all()
+    items = [
+        CountrySummary(
+            iso2=c.iso2, iso3=c.iso3, name=c.name, flag_emoji=c.flag_emoji,
+            region=c.region, subregion=c.subregion, income_level=c.income_level,
+            capital_city=c.capital_city, latitude=c.latitude, longitude=c.longitude,
+            currency=c.currency, fx_to_usd=c.fx_to_usd, standard_vat_pct=c.standard_vat_pct,
+            applied_tariff_mean_pct=c.applied_tariff_mean_pct, import_gdp_pct=c.import_gdp_pct,
+            is_reexport_hub=c.is_reexport_hub,
+            customs_disclosure_policy=c.customs_disclosure_policy,
+            ease_of_entry_score=c.ease_of_entry_score,
+        )
+        for c in rows
+    ]
+    return CountriesPaginatedResponse(
+        items=items, page=safe_page, pageSize=pageSize, total=total, totalPages=total_pages, regions=all_regions
+    )
+
+
+@router.get("/countries/{iso2}", tags=["Reference"])
+def get_country_profile(iso2: str, db: Session = Depends(get_db)):
+    code = iso2.upper()
+    c = db.query(Country).filter(Country.iso2 == code).first()
+    if not c:
+        raise HTTPException(status_code=404, detail=f"Country {code} not found")
+
+    latest_period = (
+        db.query(func.max(TradeObservation.period))
+        .filter(TradeObservation.reporter_iso2 == code, TradeObservation.flow == "IMPORT", TradeObservation.is_active.is_(True))
+        .scalar()
+    )
+    imports = []
+    if latest_period:
+        imports = (
+            db.query(TradeObservation)
+            .filter(
+                TradeObservation.reporter_iso2 == code,
+                TradeObservation.flow == "IMPORT",
+                TradeObservation.period == latest_period,
+                TradeObservation.is_active.is_(True),
+            )
+            .order_by(TradeObservation.trade_value_usd.desc())
+            .all()
+        )
+    hs_map = {h.code: h for h in db.query(HSCode).filter(HSCode.code.in_([i.hs_code for i in imports])).all()} if imports else {}
+    top_products = [
+        {
+            "hs_code": i.hs_code,
+            "title": hs_map[i.hs_code].title if i.hs_code in hs_map else i.hs_code,
+            "sector": hs_map[i.hs_code].sector if i.hs_code in hs_map else "",
+            "trade_value_usd": i.trade_value_usd,
+            "yoy_growth_pct": i.yoy_growth_pct,
+            "unit_value_usd": round(i.trade_value_usd / i.quantity, 2) if i.quantity > 0 else None,
+            "period": i.period,
+        }
+        for i in imports[:10]
+    ]
+
+    tariffs = (
+        db.query(TariffRate)
+        .filter(TariffRate.importer_iso2 == code, TariffRate.is_active.is_(True))
+        .all()
+    )
+    ag_all = db.query(TradeAgreement).all()
+    ag_map = {a.id: a for a in ag_all}
+    partner_agreements = [
+        {
+            "id": a.id,
+            "name": a.name,
+            "exporter_iso2": a.exporter_iso2,
+            "status": a.status,
+            "effective_date": a.effective_date,
+            "summary": a.summary,
+        }
+        for a in ag_all
+        if code in (a.partner_iso2_list or []) or a.exporter_iso2 == code
+    ]
+
+    # Top trade partners (exporters in DB for top products)
+    exports = (
+        db.query(TradeObservation)
+        .filter(
+            TradeObservation.flow == "EXPORT",
+            TradeObservation.is_active.is_(True),
+            TradeObservation.hs_code.in_([i.hs_code for i in imports[:3]]) if imports else True,
+        )
+        .order_by(TradeObservation.trade_value_usd.desc())
+        .limit(8)
+        .all()
+    )
+    all_countries = {x.iso2: x for x in db.query(Country).all()}
+    trade_partners = []
+    seen_p: set[str] = set()
+    for e in exports:
+        if e.reporter_iso2 == code or e.reporter_iso2 in seen_p:
+            continue
+        seen_p.add(e.reporter_iso2)
+        pc = all_countries.get(e.reporter_iso2)
+        trade_partners.append(
+            {
+                "iso2": e.reporter_iso2,
+                "name": pc.name if pc else e.reporter_iso2,
+                "flag_emoji": pc.flag_emoji if pc else "",
+                "export_value_usd": e.trade_value_usd,
+                "hs_code": e.hs_code,
+            }
+        )
+
+    notes = db.query(CountryNote).filter(CountryNote.country_iso2 == code).all()
+    risks = [
+        {"id": n.id, "severity": n.severity, "title": n.title, "summary": n.summary, "source": n.source, "published_at": n.published_at}
+        for n in notes if n.kind in {"risk", "regulation"}
+    ]
+    news = [
+        {"id": n.id, "severity": n.severity, "title": n.title, "summary": n.summary, "source": n.source, "published_at": n.published_at}
+        for n in notes if n.kind == "news"
+    ]
+
+    return {
+        "country": CountrySummary(
+            iso2=c.iso2, iso3=c.iso3, name=c.name, flag_emoji=c.flag_emoji,
+            region=c.region, subregion=c.subregion, income_level=c.income_level,
+            capital_city=c.capital_city, latitude=c.latitude, longitude=c.longitude,
+            currency=c.currency, fx_to_usd=c.fx_to_usd, standard_vat_pct=c.standard_vat_pct,
+            applied_tariff_mean_pct=c.applied_tariff_mean_pct, import_gdp_pct=c.import_gdp_pct,
+            is_reexport_hub=c.is_reexport_hub,
+            customs_disclosure_policy=c.customs_disclosure_policy,
+            ease_of_entry_score=c.ease_of_entry_score,
+        ),
+        "total_imports_usd": sum(i.trade_value_usd for i in imports),
+        "period": latest_period,
+        "top_products": top_products,
+        "tariffs": [
+            {
+                "hs_code": t.hs_code,
+                "exporter_iso2": t.exporter_iso2,
+                "mfn_duty_pct": t.mfn_duty_pct,
+                "preferential_duty_pct": t.preferential_duty_pct,
+                "agreement_name": ag_map[t.agreement_id].name if t.agreement_id in ag_map else None,
+                "eligibility_status": t.eligibility_status,
+                "quota_note": t.quota_note,
+            }
+            for t in tariffs
+        ],
+        "agreements": partner_agreements,
+        "trade_partners": trade_partners,
+        "risks": risks,
+        "news": news,
+    }
+
+
+@router.get("/regions", tags=["Reference"])
+def list_regions(db: Session = Depends(get_db)):
+    countries = db.query(Country).all()
+    by_reg: dict[str, list[Country]] = {}
+    for c in countries:
+        by_reg.setdefault(c.region, []).append(c)
+    return [
+        {
+            "id": reg.lower().replace(" ", "-").replace("&", "and"),
+            "name": reg,
+            "country_count": len(c_list),
+            "avg_tariff_pct": round(sum(c.applied_tariff_mean_pct for c in c_list) / len(c_list), 2),
+        }
+        for reg, c_list in sorted(by_reg.items())
+    ]
+
+
+@router.get("/regions/{region_id}", tags=["Reference"])
+def get_region_profile(region_id: str, db: Session = Depends(get_db)):
+    slug = region_id.lower()
+    countries = db.query(Country).all()
+    matched = [
+        c for c in countries
+        if c.region.lower().replace(" ", "-").replace("&", "and") == slug or c.region.lower() == slug
+    ]
+    if not matched:
+        raise HTTPException(status_code=404, detail=f"Region '{region_id}' not found")
+
+    region_name = matched[0].region
+    iso_set = {c.iso2 for c in matched}
+    latest_period = db.query(func.max(TradeObservation.period)).filter(TradeObservation.is_active.is_(True)).scalar()
+    obs = (
+        db.query(TradeObservation)
+        .filter(
+            TradeObservation.reporter_iso2.in_(iso_set),
+            TradeObservation.flow == "IMPORT",
+            TradeObservation.period == latest_period,
+            TradeObservation.is_active.is_(True),
+        )
+        .order_by(TradeObservation.trade_value_usd.desc())
+        .all()
+        if latest_period
+        else []
+    )
+    by_hs: dict[str, float] = {}
+    for o in obs:
+        by_hs[o.hs_code] = by_hs.get(o.hs_code, 0.0) + o.trade_value_usd
+    hs_map = {h.code: h for h in db.query(HSCode).filter(HSCode.code.in_(list(by_hs.keys()))).all()} if by_hs else {}
+
+    ag_all = db.query(TradeAgreement).all()
+    ags = [
+        {
+            "id": a.id,
+            "name": a.name,
+            "status": a.status,
+            "effective_date": a.effective_date,
+            "summary": a.summary,
+        }
+        for a in ag_all
+        if iso_set.intersection(set(a.partner_iso2_list or []))
+    ]
+    return {
+        "region_id": region_id,
+        "name": region_name,
+        "country_count": len(matched),
+        "total_imports_usd": sum(o.trade_value_usd for o in obs),
+        "period": latest_period,
+        "countries": [
+            {
+                "iso2": c.iso2,
+                "name": c.name,
+                "flag_emoji": c.flag_emoji,
+                "currency": c.currency,
+                "applied_tariff_mean_pct": c.applied_tariff_mean_pct,
+                "ease_of_entry_score": c.ease_of_entry_score,
+            }
+            for c in sorted(matched, key=lambda x: x.name)
+        ],
+        "top_products": [
+            {
+                "hs_code": code,
+                "title": hs_map[code].title if code in hs_map else code,
+                "trade_value_usd": val,
+            }
+            for code, val in sorted(by_hs.items(), key=lambda kv: kv[1], reverse=True)[:10]
+        ],
+        "agreements": ags,
+    }
+
+
+@router.get("/products", response_model=ProductsPaginatedResponse, tags=["Products"])
+@router.get("/products/search", response_model=ProductsPaginatedResponse, tags=["Products"])
+def list_products(
+    search: str = Query(default="", description="Search HS code, title, or chapter"),
+    q: str = Query(default="", description="Alias for search"),
+    chapter: str = Query(default=""),
+    page: int = Query(default=1, ge=1),
+    pageSize: int = Query(default=100, ge=1, le=10000),
+    db: Session = Depends(get_db),
+):
+    term_raw = (search or q).strip()
+    query = db.query(HSCode)
+    if term_raw:
+        term = f"%{term_raw}%"
+        query = query.filter(
+            (HSCode.code.ilike(term))
+            | (HSCode.title.ilike(term))
+            | (HSCode.sector.ilike(term))
+            | (HSCode.chapter_title.ilike(term))
+        )
+    if chapter.strip():
+        query = query.filter(HSCode.chapter == chapter.strip().zfill(2))
+
+    # Order active trade-observed HS codes first, then numerically by code
+    active_codes = {
+        r[0] for r in db.query(TradeObservation.hs_code).filter(TradeObservation.is_active.is_(True)).distinct().all()
+    }
+    total = query.count()
+    total_pages = max(1, math.ceil(total / pageSize))
+    safe_page = min(page, total_pages)
+    rows = query.order_by(HSCode.code.asc()).offset((safe_page - 1) * pageSize).limit(pageSize).all()
+    # Prioritize active codes at the top of page 1 when unfiltered
+    if safe_page == 1 and not term_raw and not chapter.strip():
+        rows = sorted(rows, key=lambda h: (0 if h.code in active_codes else 1, h.code))
+
+    chap_rows = (
+        db.query(HSCode.chapter, HSCode.chapter_title, func.count(HSCode.code))
+        .group_by(HSCode.chapter, HSCode.chapter_title)
+        .order_by(HSCode.chapter.asc())
+        .all()
+    )
+    chapters = [
+        {"chapter": ch, "title": ch_t or f"Chapter {ch}", "count": cnt}
+        for ch, ch_t, cnt in chap_rows
+    ]
+
+    return ProductsPaginatedResponse(
+        items=[
+            HSCodeSummary(
+                code=h.code, revision=h.revision, chapter=h.chapter, chapter_title=h.chapter_title,
+                heading=h.heading, title=h.title, sector=h.sector, default_unit=h.default_unit,
+                cbam_covered=h.cbam_covered,
+                cbam_default_intensity_tco2_per_ton=h.cbam_default_intensity_tco2_per_ton,
+                india_export_strength_score=h.india_export_strength_score,
+            )
+            for h in rows
+        ],
+        page=safe_page,
+        pageSize=pageSize,
+        total=total,
+        totalPages=total_pages,
+        chapters=chapters,
+    )
+
+
+@router.get("/roles", response_model=list[RoleSummary], tags=["Reference"])
+def list_roles(db: Session = Depends(get_db)):
+    rows = db.query(PlatformRole).order_by(PlatformRole.label.asc()).all()
+    return [
+        RoleSummary(id=r.id, label=r.label, perspective_code=r.perspective_code, description=r.description)
+        for r in rows
+    ]
+
+
+@router.get("/organizations", response_model=list[OrganizationSummary], tags=["Reference"])
+def list_organizations(db: Session = Depends(get_db)):
+    c_map = {c.iso2: c.flag_emoji for c in db.query(Country).all()}
+    orgs = db.query(Company).order_by(Company.name.asc()).all()
+    res = [
+        OrganizationSummary(
+            id=o.id,
+            name=o.name,
+            country_iso2=o.country_iso2,
+            flag_emoji=c_map.get(o.country_iso2, ""),
+            role=o.role,
+            verification_status=o.verification_status,
+            default_hs_code=o.default_hs_code or (o.hs_codes[0] if o.hs_codes else "850152"),
+            default_destination_iso2=o.default_destination_iso2 or "US",
+            hs_portfolio=o.hs_codes or ["850152"],
+        )
+        for o in orgs
+    ]
+    res.append(
+        OrganizationSummary(
+            id="platform_admin",
+            name="Platform Admin",
+            country_iso2="IN",
+            flag_emoji=c_map.get("IN", ""),
+            role="admin",
+            verification_status="verified_kyb",
+            default_hs_code="850152",
+            default_destination_iso2="US",
+            hs_portfolio=["850152", "850440", "720851"],
+        )
+    )
+    return res
+
+
+@router.get("/reference/metadata", tags=["Reference"])
+def get_reference_metadata(
+    hs_code: str | None = Query(default=None),
+    origin: str = Query(default="IN"),
+    org_id: str | None = Query(default=None),
+    perspective: str = Query(default="exporter"),
+    db: Session = Depends(get_db),
+):
+    """Provide non-hardcoded UI dropdown choices from backend definitions & live DB."""
+    return {
+        "incoterms": [
+            {"code": "EXW", "label": "EXW — Ex Works"},
+            {"code": "FCA", "label": "FCA — Free Carrier"},
+            {"code": "FOB", "label": "FOB — Free On Board"},
+            {"code": "CFR", "label": "CFR — Cost and Freight"},
+            {"code": "CIF", "label": "CIF — Cost, Insurance & Freight"},
+            {"code": "DAP", "label": "DAP — Delivered at Place"},
+            {"code": "DDP", "label": "DDP — Delivered Duty Paid"},
+        ],
+        "freight_modes": [
+            {"code": "SEA_FCL", "label": "Sea FCL (Full Container)"},
+            {"code": "SEA_LCL", "label": "Sea LCL (Consolidated)"},
+            {"code": "AIR", "label": "Air Freight"},
+        ],
+        "payment_methods": [
+            {"code": "LC", "label": "Irrevocable L/C"},
+            {"code": "TT_ADVANCE", "label": "T/T Advance"},
+            {"code": "CAD", "label": "Cash Against Documents"},
+            {"code": "OPEN_ACCOUNT", "label": "Open Account"},
+        ],
+        "marketplace_categories": [
+            {"id": "physical_goods", "label": "Physical goods"},
+            {"id": "digital_exports", "label": "Digital exports"},
+            {"id": "services", "label": "Services"},
+            {"id": "other", "label": "Other"},
+        ],
+        "report_tabs": [
+            {"id": "overview", "label": "Overview"},
+            {"id": "markets", "label": "Markets & Heatmaps"},
+            {"id": "competitors", "label": "Competitors"},
+            {"id": "tariffs", "label": "Tariffs & FTA"},
+            {"id": "landed_cost", "label": "Landed cost"},
+            {"id": "marketplace", "label": "Marketplace"},
+            {"id": "orders", "label": "Orders"},
+        ],
+        "accent_options": [
+            {"id": "teal", "label": "Ocean Teal", "hex": "#0F766E"},
+            {"id": "indigo", "label": "Maritime Indigo", "hex": "#375A9E"},
+            {"id": "emerald", "label": "Harbor Emerald", "hex": "#217A5A"},
+            {"id": "amber", "label": "Saffron Amber", "hex": "#B86E18"},
+            {"id": "slate", "label": "Trade Slate", "hex": "#334E68"},
+        ],
+        "advisor_prompts": get_advisor_suggested_prompts(
+            db,
+            hs_code=hs_code,
+            origin_country=origin,
+            org_id=org_id,
+            perspective=perspective,
+        ),
+    }
+
+
+@router.get("/products/{hs_code}/intelligence", response_model=ProductIntelligenceResponse, tags=["Products"])
+def get_product_intelligence(hs_code: str, db: Session = Depends(get_db)):
+    hs = db.query(HSCode).filter(HSCode.code == hs_code).first()
+    if not hs:
+        raise HTTPException(status_code=404, detail=f"HS code {hs_code} not found")
+
+    country_map = {c.iso2: c for c in db.query(Country).all()}
+    imports = db.query(TradeObservation).filter(
+        TradeObservation.hs_code == hs_code,
+        TradeObservation.flow == "IMPORT",
+        TradeObservation.is_active.is_(True),
+    ).all()
+
+    by_period: dict[str, list[TradeObservation]] = {}
+    for row in imports:
+        by_period.setdefault(row.period, []).append(row)
+
+    trends: list[YearlyTrendPoint] = []
+    for period in sorted(by_period.keys()):
+        rows = by_period[period]
+        tot_val = sum(r.trade_value_usd for r in rows)
+        tot_qty = sum(r.quantity if r.quantity > 0 else r.net_weight_kg for r in rows)
+        avg_uv = round(tot_val / tot_qty, 2) if tot_qty > 0 else 0.0
+        avg_yoy = round(sum(r.yoy_growth_pct for r in rows) / len(rows), 1)
+        trends.append(
+            YearlyTrendPoint(
+                period=period,
+                total_import_value_usd=tot_val,
+                avg_unit_value_usd=avg_uv,
+                yoy_growth_pct=avg_yoy,
+            )
+        )
+
+    latest_period = max(by_period.keys(), default=None)
+    latest_imports = by_period.get(latest_period, []) if latest_period else []
+    global_import_val = sum(r.trade_value_usd for r in latest_imports)
+    global_qty = sum(r.quantity if r.quantity > 0 else r.net_weight_kg for r in latest_imports)
+    avg_global_uv = round(global_import_val / global_qty, 2) if global_qty > 0 else 0.0
+
+    exports = (
+        db.query(TradeObservation)
+        .filter(
+            TradeObservation.hs_code == hs_code,
+            TradeObservation.flow == "EXPORT",
+            TradeObservation.period == (latest_period or "2023"),
+            TradeObservation.is_active.is_(True),
+        )
+        .order_by(TradeObservation.trade_value_usd.desc())
+        .all()
+    )
+    tot_export_val = sum(e.trade_value_usd for e in exports) or 1.0
+    competitors = [
+        CompetitorExporterRow(
+            exporter_iso2=e.reporter_iso2,
+            exporter_name=country_map[e.reporter_iso2].name if e.reporter_iso2 in country_map else e.reporter_iso2,
+            flag_emoji=country_map[e.reporter_iso2].flag_emoji if e.reporter_iso2 in country_map else "",
+            export_value_usd=e.trade_value_usd,
+            avg_export_unit_value_usd=round(e.trade_value_usd / (e.quantity if e.quantity > 0 else e.net_weight_kg), 2)
+            if (e.quantity > 0 or e.net_weight_kg > 0)
+            else 0.0,
+            market_share_pct=round((e.trade_value_usd / tot_export_val) * 100.0, 1),
+            yoy_growth_pct=e.yoy_growth_pct,
+        )
+        for e in exports
+    ]
+
+    return ProductIntelligenceResponse(
+        hs_code=hs.code,
+        title=hs.title,
+        sector=hs.sector,
+        default_unit=hs.default_unit,
+        cbam_covered=hs.cbam_covered,
+        global_import_value_usd=global_import_val,
+        avg_global_unit_value_usd=avg_global_uv,
+        yearly_trends=trends,
+        top_competitor_exporters=competitors,
+    )
+
+
+@router.get("/hs-codes/{code}", response_model=HSCodeSummary, tags=["Products"])
+@router.get("/products/by-code/{code}", response_model=HSCodeSummary, tags=["Products"])
+def get_hs_code(code: str, db: Session = Depends(get_db)):
+    h = db.query(HSCode).filter(HSCode.code == code).first()
+    if not h:
+        raise HTTPException(status_code=404, detail=f"HS code {code} not found")
+    return HSCodeSummary(
+        code=h.code, revision=h.revision, chapter=h.chapter, chapter_title=h.chapter_title,
+        heading=h.heading, title=h.title, sector=h.sector, default_unit=h.default_unit,
+        cbam_covered=h.cbam_covered,
+        cbam_default_intensity_tco2_per_ton=h.cbam_default_intensity_tco2_per_ton,
+        india_export_strength_score=h.india_export_strength_score,
+    )
+
+
+@router.get("/trade/flows", response_model=list[TradeFlowRecord], tags=["Global Trade"])
+def get_trade_flows(
+    hs_code: str = Query(default="850152"),
+    reporter: str | None = Query(default=None),
+    flow: str = Query(default="IMPORT"),
+    period: str | None = Query(default=None),
+    db: Session = Depends(get_db),
+):
+    target_period = period or db.query(func.max(TradeObservation.period)).filter(
+        TradeObservation.hs_code == hs_code, TradeObservation.is_active.is_(True)
+    ).scalar() or "2023"
+    q = db.query(TradeObservation).filter(
+        TradeObservation.hs_code == hs_code,
+        TradeObservation.flow == flow.upper(),
+        TradeObservation.period == target_period,
+        TradeObservation.is_active.is_(True),
+    )
+    if reporter:
+        q = q.filter(TradeObservation.reporter_iso2 == reporter.upper())
+    obs_list = q.order_by(TradeObservation.trade_value_usd.desc()).all()
+
+    country_map = {c.iso2: c for c in db.query(Country).all()}
+    result: list[TradeFlowRecord] = []
+    for o in obs_list:
+        c = country_map.get(o.reporter_iso2)
+        denom = o.quantity if o.quantity > 0 else o.net_weight_kg
+        unit_val = round(o.trade_value_usd / denom, 2) if denom > 0 else None
+        result.append(
+            TradeFlowRecord(
+                reporter_iso2=o.reporter_iso2,
+                reporter_name=c.name if c else o.reporter_iso2,
+                partner_iso2=o.partner_iso2,
+                flow=o.flow,
+                hs_code=o.hs_code,
+                classification_version=o.classification_version,
+                period=o.period,
+                trade_value_usd=o.trade_value_usd,
+                net_weight_kg=o.net_weight_kg,
+                quantity=o.quantity,
+                quantity_unit=o.quantity_unit,
+                unit_value_usd=unit_val,
+                yoy_growth_pct=o.yoy_growth_pct,
+                import_dependency_pct=o.import_dependency_pct,
+                supplier_concentration_hhi=o.supplier_concentration_hhi,
+                is_reexport_hub=c.is_reexport_hub if c else False,
+                source=o.source,
+                source_updated_at=o.source_updated_at,
+            )
+        )
+    return result
+
+
+@router.post("/opportunities/search", response_model=OpportunitySearchResponse, tags=["Opportunities"])
+def search_opportunities(req: OpportunitySearchRequest, db: Session = Depends(get_db)):
+    return find_export_opportunities(db, req)
+
+
+@router.get("/opportunities/verdict", tags=["Opportunities"])
+def get_country_opportunity_verdict(
+    hs_code: str = Query(default="850152"),
+    origin: str = Query(default="IN"),
+    destination: str = Query(default="US"),
+    perspective: FinancialPerspective = Query(default="exporter"),
+    db: Session = Depends(get_db),
+):
+    """Return a rich Sell-to-Country verdict & step-by-step playbook for ANY origin -> destination."""
+    origin_u = origin.upper()
+    dest_u = destination.upper()
+    res = find_export_opportunities(
+        db,
+        OpportunitySearchRequest(
+            origin_country=origin_u,
+            hs_code=hs_code,
+            target_markets=[dest_u],
+            perspective=perspective,
+            page=1,
+            pageSize=5,
+        ),
+    )
+    if res.items:
+        item = res.items[0]
+        return {
+            "has_comtrade_flow": True,
+            "market": item,
+            "verdict": item.verdict,
+        }
+
+    # Fallback directly from Country + Tariff metadata when no Comtrade flow ingested yet for destination
+    dest_c = db.query(Country).filter(Country.iso2 == dest_u).first()
+    if not dest_c:
+        raise HTTPException(status_code=404, detail=f"Destination country {dest_u} not found")
+    lc = calculate_landed_cost(
+        db,
+        LandedCostRequest(
+            origin_country=origin_u,
+            destination_country=dest_u,
+            hs_code=hs_code,
+            quantity=1000,
+            unit_factory_cost_usd=120.0,
+            unit_weight_kg=15.0,
+            incoterm="CIF",
+            perspective=perspective,
+        ),
+    )
+    mfn, eff, ag_name, ag_status, *_ = resolve_effective_tariff_with_meta(
+        db, origin_u, dest_u, hs_code, True
+    )
+    score_est = round(max(25.0, min(88.0, (dest_c.ease_of_entry_score * 0.65) + max(0.0, 25.0 - eff * 2.0))), 1)
+    verdict_label = "Strong" if (score_est >= 68 and eff <= 6) else ("Watch" if score_est >= 48 else "Avoid")
+    return {
+        "has_comtrade_flow": False,
+        "country": {
+            "iso2": dest_c.iso2,
+            "name": dest_c.name,
+            "flag_emoji": dest_c.flag_emoji,
+            "region": dest_c.region,
+            "currency": dest_c.currency,
+            "applied_tariff_mean_pct": dest_c.applied_tariff_mean_pct,
+            "standard_vat_pct": dest_c.standard_vat_pct,
+            "ease_of_entry_score": dest_c.ease_of_entry_score,
+        },
+        "landed_cost_preview": lc,
+        "verdict": {
+            "verdict": verdict_label,
+            "headline": f"{verdict_label} entry profile for HS {hs_code} into {dest_c.name} (awaiting Comtrade refresh)",
+            "reasons": [
+                f"Applied tariff duty is {eff}% ({ag_name or 'WDI MFN mean tariff'}).",
+                f"Ease of entry score: {dest_c.ease_of_entry_score}/100 · Standard VAT/GST: {dest_c.standard_vat_pct}%.",
+                "Click 'Fetch Live UN Comtrade' to pull real bilateral volume and growth figures.",
+            ],
+            "best_incoterm": "CIF" if eff <= 8 else "FOB",
+            "required_documents": [
+                "Commercial Invoice",
+                "Packing List",
+                "Certificate of Origin",
+                "Bill of Lading / Air Waybill",
+            ],
+            "top_competitors": [],
+            "buyer_segments": [f"{dest_c.name} Industrial Wholesalers", f"{dest_c.region} Regional Importers"],
+            "step_by_step_guide": [
+                f"1. Fetch live UN Comtrade & WDI data for HS {hs_code} in {dest_c.name}.",
+                f"2. Quote FOB/CIF targeting {eff}% effective duty and {dest_c.standard_vat_pct}% VAT clearance.",
+                "3. Verify counterparty KYB & request Irrevocable L/C at sight.",
+            ],
+        },
+    }
+
+
+@router.get("/perspectives/{perspective}/brief", response_model=PerspectiveBriefResponse, tags=["Opportunities"])
+def get_perspective_brief(
+    perspective: FinancialPerspective,
+    hs_code: str = Query(default="850152"),
+    origin: str = Query(default="IN"),
+    destination: str | None = Query(default=None),
+    db: Session = Depends(get_db),
+):
+    return build_perspective_brief(db, perspective, hs_code, origin, destination)
+
+
+@router.get("/reports/saved", tags=["Reports"])
+def list_saved_reports(
+    db: Session = Depends(get_db),
+    actor: ActorContext = Depends(get_actor_context),
+):
+    rows = db.query(SavedReport).order_by(SavedReport.created_at.desc()).all()
+    if actor.role != "admin":
+        rows = [r for r in rows if r.tenant_id == actor.org_id or r.is_shared]
+    return [
+        {
+            "id": r.id,
+            "tenant_id": r.tenant_id,
+            "name": r.name,
+            "description": r.description,
+            "config_json": r.config_json,
+            "share_token": r.share_token,
+            "is_shared": r.is_shared,
+            "created_at": r.created_at.isoformat(),
+        }
+        for r in rows
+    ]
+
+
+@router.post("/reports/saved", tags=["Reports"])
+def create_saved_report(
+    req: SavedReportCreateRequest,
+    db: Session = Depends(get_db),
+    actor: ActorContext = Depends(get_actor_context),
+):
+    rep = SavedReport(
+        id=f"rep_{uuid.uuid4().hex[:8]}",
+        tenant_id=actor.org_id,
+        name=req.name,
+        description=req.description,
+        config_json=req.config_json,
+        share_token=secrets.token_urlsafe(8),
+        is_shared=req.is_shared,
+    )
+    db.add(rep)
+    write_audit_log(db, actor, "SAVE_REPORT_DASHBOARD", "saved_report", rep.id, {"name": rep.name})
+    db.commit()
+    return {
+        "id": rep.id,
+        "name": rep.name,
+        "share_token": rep.share_token,
+        "config_json": rep.config_json,
+    }
+
+
+@router.put("/reports/saved/{report_id}", tags=["Reports"])
+def update_saved_report(
+    report_id: str,
+    req: SavedReportCreateRequest,
+    db: Session = Depends(get_db),
+    actor: ActorContext = Depends(get_actor_context),
+):
+    rep = db.query(SavedReport).filter(SavedReport.id == report_id).first()
+    if not rep:
+        raise HTTPException(status_code=404, detail="Saved report not found")
+    assert_org_access(actor, {rep.tenant_id}, "update another organization's saved report")
+    rep.name = req.name
+    rep.description = req.description
+    rep.config_json = req.config_json
+    rep.is_shared = req.is_shared
+    write_audit_log(db, actor, "UPDATE_REPORT_DASHBOARD", "saved_report", rep.id, {})
+    db.commit()
+    return {"id": rep.id, "name": rep.name, "share_token": rep.share_token}
+
+
+@router.delete("/reports/saved/{report_id}", tags=["Reports"])
+def delete_saved_report(
+    report_id: str,
+    db: Session = Depends(get_db),
+    actor: ActorContext = Depends(get_actor_context),
+):
+    rep = db.query(SavedReport).filter(SavedReport.id == report_id).first()
+    if not rep:
+        raise HTTPException(status_code=404, detail="Saved report not found")
+    assert_org_access(actor, {rep.tenant_id}, "delete another organization's saved report")
+    db.delete(rep)
+    write_audit_log(db, actor, "DELETE_REPORT_DASHBOARD", "saved_report", report_id, {})
+    db.commit()
+    return {"deleted": report_id}
+
+
+@router.get("/reports/shared/{share_token}", tags=["Reports"])
+def get_shared_report(share_token: str, db: Session = Depends(get_db)):
+    rep = db.query(SavedReport).filter(SavedReport.share_token == share_token, SavedReport.is_shared.is_(True)).first()
+    if not rep:
+        raise HTTPException(status_code=404, detail="Shared report link not found")
+    return {
+        "id": rep.id,
+        "name": rep.name,
+        "description": rep.description,
+        "config_json": rep.config_json,
+        "share_token": rep.share_token,
+        "created_at": rep.created_at.isoformat(),
+    }
+
+
+@router.get("/reports/{report_type}", tags=["Reports"])
+def get_report(
+    report_type: str,
+    hs: str = Query(default="850152"),
+    origin: str = Query(default="IN"),
+    destination: str = Query(default=""),
+    from_year: str = Query(default="2020", alias="from"),
+    to_year: str = Query(default="2026", alias="to"),
+    currency: str = Query(default="USD"),
+    db: Session = Depends(get_db),
+):
+    return build_report(db, report_type, hs, origin, from_year, to_year, currency, destination=destination)
+
+
+@router.post("/landed-cost", response_model=LandedCostResponse, tags=["Financials"])
+@router.post("/landed-cost/calculate", response_model=LandedCostResponse, tags=["Financials"])
+def compute_landed_cost(req: LandedCostRequest, db: Session = Depends(get_db)):
+    return calculate_landed_cost(db, req)
+
+
+@router.post("/landed-cost/scenarios", tags=["Financials"])
+def compare_landed_cost_scenarios(req: LandedCostRequest, db: Session = Depends(get_db)):
+    """Compare EXW / FOB / CIF / DDP side-by-side plus multi-destination comparison for active HS."""
+    incoterms_to_compare: list[str] = ["EXW", "FOB", "CIF", "DDP"]
+    incoterm_scenarios = []
+    for term in incoterms_to_compare:
+        sub_req = req.model_copy(update={"incoterm": term})
+        res = calculate_landed_cost(db, sub_req)
+        incoterm_scenarios.append(
+            {
+                "incoterm": term,
+                "quoted_total_usd": res.quoted_price_total_usd,
+                "quoted_per_unit_usd": res.quoted_price_per_unit_usd,
+                "landed_total_usd": res.total_landed_cost_usd,
+                "landed_per_unit_usd": res.landed_cost_per_unit_usd,
+                "duty_usd": round(res.total_landed_cost_usd - (req.quantity * req.unit_factory_cost_usd), 2),
+                "recoverable_vat_usd": res.recoverable_vat_total_usd,
+            }
+        )
+
+    dest_candidates = ["US", "GB", "DE", "AE", "JP", "AU"]
+    if req.destination_country.upper() not in dest_candidates:
+        dest_candidates = [req.destination_country.upper()] + dest_candidates[:5]
+    country_map = {c.iso2: c for c in db.query(Country).all()}
+    dest_comparison = []
+    for iso in dest_candidates:
+        if iso == req.origin_country.upper():
+            continue
+        sub_req = req.model_copy(update={"destination_country": iso})
+        res = calculate_landed_cost(db, sub_req)
+        c_obj = country_map.get(iso)
+        dest_comparison.append(
+            {
+                "iso2": iso,
+                "name": c_obj.name if c_obj else iso,
+                "flag": c_obj.flag_emoji if c_obj else "",
+                "landed_total_usd": res.total_landed_cost_usd,
+                "landed_per_unit_usd": res.landed_cost_per_unit_usd,
+                "duty_pct": res.applicable_duty_pct,
+                "recoverable_vat_usd": res.recoverable_vat_total_usd,
+                "spread_pct": res.estimated_gross_spread_pct,
+                "agreement": res.agreement_used or "MFN",
+            }
+        )
+    dest_comparison.sort(key=lambda d: d["landed_per_unit_usd"])
+    return {
+        "incoterm_scenarios": incoterm_scenarios,
+        "destination_ranking": dest_comparison,
+    }
+
+
+@router.get("/data-sources", tags=["Data Provenance"])
+def list_data_sources(db: Session = Depends(get_db)):
+    rows = db.query(DataSource).all()
+    return [
+        {
+            "id": r.id,
+            "name": r.name,
+            "source_type": r.source_type,
+            "license": r.license,
+            "retrieved_at": r.retrieved_at,
+            "status": r.status,
+        }
+        for r in rows
+    ]
+
+
+@router.get("/tariffs/compare", response_model=list[TariffComparisonItem], tags=["FTA & Tariffs"])
+def compare_tariffs(
+    hs_code: str = Query(default="850152"),
+    origin: str = Query(default="IN"),
+    apply_preferential_fta: bool = Query(default=True),
+    db: Session = Depends(get_db),
+):
+    rows = (
+        db.query(TariffRate)
+        .filter(
+            TariffRate.hs_code == hs_code,
+            TariffRate.exporter_iso2 == origin.upper(),
+            TariffRate.is_active.is_(True),
+        )
+        .all()
+    )
+    hs = db.query(HSCode).filter(HSCode.code == hs_code).first()
+    country_map = {c.iso2: c for c in db.query(Country).all()}
+    ag_map = {a.id: a for a in db.query(TradeAgreement).all()}
+
+    items: list[TariffComparisonItem] = []
+    for t in rows:
+        mfn, eff, ag_name, ag_status, elig, d_status, d_source, d_label, d_ret, eff_from = resolve_effective_tariff_with_meta(
+            db, origin, t.importer_iso2, hs_code, apply_preferential_fta
+        )
+        imp = country_map.get(t.importer_iso2)
+        ag = ag_map.get(t.agreement_id) if t.agreement_id else None
+        is_eu_cbam = bool(hs and hs.cbam_covered and t.importer_iso2 in {"DE", "FR", "IT", "ES", "NL", "BE"})
+        items.append(
+            TariffComparisonItem(
+                exporter_iso2=t.exporter_iso2,
+                importer_iso2=t.importer_iso2,
+                importer_name=imp.name if imp else t.importer_iso2,
+                flag_emoji=imp.flag_emoji if imp else "",
+                region=imp.region if imp else "",
+                hs_code=t.hs_code,
+                mfn_duty_pct=mfn,
+                preferential_duty_pct=t.preferential_duty_pct,
+                effective_duty_pct=eff,
+                duty_saving_pct_points=round(max(0.0, mfn - eff), 2),
+                agreement_id=t.agreement_id,
+                agreement_name=ag.name if ag else ag_name,
+                agreement_status=ag.status if ag else ag_status,
+                effective_from=eff_from,
+                eligibility_status=elig,
+                rule_of_origin=t.rule_of_origin,
+                required_certificates=t.required_certificates or [],
+                ntm_requirements=t.ntm_requirements or [],
+                quota_note=t.quota_note,
+                cbam_covered=is_eu_cbam,
+                data_status=d_status,
+                source=d_source,
+                source_label=d_label,
+                retrieved_at=d_ret,
+            )
+        )
+    return items
+
+
+@router.get("/agreements", tags=["FTA & Tariffs"])
+def list_agreements(db: Session = Depends(get_db)):
+    ags = db.query(TradeAgreement).all()
+    return [
+        {
+            "id": a.id,
+            "name": a.name,
+            "exporter_iso2": a.exporter_iso2,
+            "partner_iso2_list": a.partner_iso2_list,
+            "status": a.status,
+            "effective_date": a.effective_date,
+            "summary": a.summary,
+            "official_reference": a.official_reference,
+        }
+        for a in ags
+    ]
+
+
+@router.get("/marketplace/facets", tags=["Marketplace"])
+def get_marketplace_facets(db: Session = Depends(get_db)):
+    rows = db.query(MarketplaceListing).filter(MarketplaceListing.status == "active").all()
+    cat_counts: dict[str, int] = {"physical_goods": 0, "digital_exports": 0, "services": 0, "other": 0}
+    sub_counts: dict[str, int] = {}
+    type_counts: dict[str, int] = {"offer": 0, "demand": 0}
+    country_counts: dict[str, int] = {}
+    for r in rows:
+        cat_counts[r.category] = cat_counts.get(r.category, 0) + 1
+        sub_counts[r.subcategory] = sub_counts.get(r.subcategory, 0) + 1
+        type_counts[r.listing_type] = type_counts.get(r.listing_type, 0) + 1
+        country_counts[r.origin_iso2] = country_counts.get(r.origin_iso2, 0) + 1
+    return {
+        "total": len(rows),
+        "categories": [
+            {"id": "physical_goods", "label": "Physical goods", "count": cat_counts["physical_goods"]},
+            {"id": "digital_exports", "label": "Digital exports", "count": cat_counts["digital_exports"]},
+            {"id": "services", "label": "Services", "count": cat_counts["services"]},
+            {"id": "other", "label": "Other", "count": cat_counts["other"]},
+        ],
+        "types": [{"id": k, "count": v} for k, v in type_counts.items()],
+        "subcategories": [{"id": k, "count": v} for k, v in sorted(sub_counts.items())],
+        "countries": [{"iso2": k, "count": v} for k, v in sorted(country_counts.items())],
+    }
+
+
+@router.get("/marketplace/listings", tags=["Marketplace"])
+def list_marketplace_listings(
+    listing_type: str = Query(default="", alias="type"),
+    category: str = Query(default=""),
+    subcategory: str = Query(default=""),
+    country: str = Query(default=""),
+    search: str = Query(default=""),
+    page: int = Query(default=1, ge=1),
+    pageSize: int = Query(default=12, ge=1, le=100),
+    db: Session = Depends(get_db),
+):
+    q = db.query(MarketplaceListing).filter(MarketplaceListing.status == "active")
+    if listing_type.strip():
+        q = q.filter(MarketplaceListing.listing_type == listing_type.strip().lower())
+    if category.strip():
+        q = q.filter(MarketplaceListing.category == category.strip().lower())
+    if subcategory.strip():
+        q = q.filter(MarketplaceListing.subcategory == subcategory.strip().lower())
+    if country.strip():
+        iso = country.strip().upper()
+        q = q.filter(MarketplaceListing.origin_iso2 == iso)
+    if search.strip():
+        term = f"%{search.strip()}%"
+        q = q.filter(
+            (MarketplaceListing.title.ilike(term))
+            | (MarketplaceListing.description.ilike(term))
+            | (MarketplaceListing.subcategory.ilike(term))
+        )
+
+    total = q.count()
+    total_pages = max(1, math.ceil(total / pageSize))
+    safe_page = min(page, total_pages)
+    rows = (
+        q.order_by(MarketplaceListing.created_at.desc())
+        .offset((safe_page - 1) * pageSize)
+        .limit(pageSize)
+        .all()
+    )
+    comp_map = {c.id: c.name for c in db.query(Company).all()}
+    c_map = {c.iso2: c for c in db.query(Country).all()}
+    items = [
+        MarketplaceListingItem(
+            id=r.id,
+            company_id=r.company_id,
+            company_name=comp_map.get(r.company_id, r.company_id),
+            listing_type=r.listing_type,
+            category=r.category,
+            subcategory=r.subcategory,
+            title=r.title,
+            description=r.description,
+            hs_code=r.hs_code,
+            price_usd=r.price_usd,
+            currency=r.currency,
+            unit=r.unit,
+            origin_iso2=r.origin_iso2,
+            origin_name=c_map[r.origin_iso2].name if r.origin_iso2 in c_map else r.origin_iso2,
+            origin_flag=c_map[r.origin_iso2].flag_emoji if r.origin_iso2 in c_map else "",
+            buyer_countries=r.buyer_countries or [],
+            certifications=r.certifications or [],
+            status=r.status,
+        )
+        for r in rows
+    ]
+    return {
+        "items": items,
+        "page": safe_page,
+        "pageSize": pageSize,
+        "total": total,
+        "totalPages": total_pages,
+    }
+
+
+@router.post("/marketplace/listings", tags=["Marketplace"])
+def create_marketplace_listing(
+    req: MarketplaceListingCreateRequest,
+    db: Session = Depends(get_db),
+    actor: ActorContext = Depends(get_actor_context),
+):
+    comp = db.query(Company).filter(Company.id == req.company_id).first()
+    if not comp:
+        raise HTTPException(status_code=404, detail="Company not found")
+    assert_org_access(actor, {comp.tenant_id, comp.id}, "create listing for another organization")
+    listing = MarketplaceListing(
+        id=f"lst_{uuid.uuid4().hex[:8]}",
+        tenant_id=comp.tenant_id,
+        company_id=comp.id,
+        listing_type=req.listing_type,
+        category=req.category,
+        subcategory=req.subcategory.lower(),
+        title=req.title,
+        description=req.description,
+        hs_code=req.hs_code,
+        price_usd=req.price_usd,
+        currency=req.currency.upper(),
+        unit=req.unit,
+        origin_iso2=comp.country_iso2,
+        buyer_countries=[x.upper() for x in req.buyer_countries],
+        certifications=req.certifications,
+    )
+    db.add(listing)
+    write_audit_log(db, actor, "CREATE_LISTING", "marketplace_listing", listing.id, {"category": listing.category})
+    db.commit()
+    return {"id": listing.id, "status": listing.status}
+
+
+@router.get("/companies", response_model=list[CompanyProfile], tags=["Buyer & Seller"])
+def list_companies(
+    role: str | None = Query(default=None),
+    hs_code: str | None = Query(default=None),
+    db: Session = Depends(get_db),
+):
+    q = db.query(Company)
+    if role:
+        q = q.filter(Company.role == role.lower())
+    rows = q.all()
+    if hs_code:
+        rows = [c for c in rows if hs_code in (c.hs_codes or [])]
+    return [
+        CompanyProfile(
+            id=c.id, name=c.name, country_iso2=c.country_iso2, role=c.role,
+            business_type=c.business_type, hs_codes=c.hs_codes or [],
+            certifications=c.certifications or [], verification_status=c.verification_status,
+            registry_refs=c.registry_refs or {}, annual_capacity_units=c.annual_capacity_units,
+            estimated_annual_demand_usd=c.estimated_annual_demand_usd,
+            purchasing_contact=c.purchasing_contact, sanctions_status=c.sanctions_status,
+            moq_units=c.moq_units, lead_time_days=c.lead_time_days, risk_score=c.risk_score,
+            dpdp_consent_verified=c.dpdp_consent_verified, data_provenance=c.data_provenance,
+            last_updated=c.last_updated,
+        )
+        for c in rows
+    ]
+
+
+@router.post("/companies", response_model=CompanyProfile, tags=["Buyer & Seller"])
+def register_company(
+    req: CompanyCreateRequest,
+    db: Session = Depends(get_db),
+    actor: ActorContext = Depends(get_actor_context),
+):
+    reg_refs: dict[str, object] = {}
+    if req.country_iso2.upper() == "IN":
+        if req.iec_or_reg_id:
+            reg_refs["iec"] = req.iec_or_reg_id
+        if req.gstin_or_tax_id:
+            reg_refs["gstin"] = req.gstin_or_tax_id
+    elif req.iec_or_reg_id:
+        reg_refs["registry_id"] = req.iec_or_reg_id
+
+    verified = bool(req.iec_or_reg_id and req.dpdp_consent_verified)
+    comp_id = f"comp_{req.country_iso2.lower()}_{uuid.uuid4().hex[:6]}"
+    comp = Company(
+        id=comp_id,
+        tenant_id=comp_id,
+        name=req.name,
+        country_iso2=req.country_iso2.upper(),
+        role=req.role,
+        business_type=req.business_type,
+        hs_codes=req.hs_codes,
+        certifications=req.certifications,
+        verification_status="verified_kyb" if verified else "pending_kyb",
+        registry_refs=reg_refs,
+        annual_capacity_units=req.annual_capacity_units,
+        moq_units=req.moq_units,
+        lead_time_days=req.lead_time_days,
+        risk_score=14.0 if verified else 35.0,
+        dpdp_consent_verified=req.dpdp_consent_verified,
+        data_provenance="OPTED_IN_SELF_REGISTRATION",
+        last_updated=datetime.now(timezone.utc).strftime("%Y-%m-%d"),
+    )
+    db.add(comp)
+    write_audit_log(db, actor, "REGISTER_COMPANY", "company", comp.id, {"role": comp.role})
+    db.commit()
+    db.refresh(comp)
+    return CompanyProfile(
+        id=comp.id, name=comp.name, country_iso2=comp.country_iso2, role=comp.role,
+        business_type=comp.business_type, hs_codes=comp.hs_codes or [],
+        certifications=comp.certifications or [], verification_status=comp.verification_status,
+        registry_refs=comp.registry_refs or {}, annual_capacity_units=comp.annual_capacity_units,
+        estimated_annual_demand_usd=comp.estimated_annual_demand_usd,
+        purchasing_contact=comp.purchasing_contact, sanctions_status=comp.sanctions_status,
+        moq_units=comp.moq_units, lead_time_days=comp.lead_time_days, risk_score=comp.risk_score,
+        dpdp_consent_verified=comp.dpdp_consent_verified, data_provenance=comp.data_provenance,
+        last_updated=comp.last_updated,
+    )
+
+
+@router.post("/companies/{company_id}/verify", tags=["Buyer & Seller"])
+def verify_company_kyb(
+    company_id: str,
+    db: Session = Depends(get_db),
+    actor: ActorContext = Depends(get_actor_context),
+):
+    comp = db.query(Company).filter(Company.id == company_id).first()
+    if not comp:
+        raise HTTPException(status_code=404, detail="Company not found")
+    assert_org_access(actor, {comp.tenant_id, comp.id}, "verify KYB for another organization")
+    comp.verification_status = "verified_kyb"
+    comp.sanctions_status = "clear"
+    comp.risk_score = min(comp.risk_score, 15.0)
+    comp.last_updated = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    write_audit_log(db, actor, "VERIFY_KYB", "company", comp.id, {"status": "verified_kyb"})
+    db.commit()
+    return {
+        "company_id": comp.id,
+        "verification_status": comp.verification_status,
+        "sanctions_status": comp.sanctions_status,
+    }
+
+
+@router.get("/rfqs", tags=["Buyer & Seller"])
+def list_rfqs(hs_code: str | None = Query(default=None), db: Session = Depends(get_db)):
+    q = db.query(RFQ)
+    if hs_code:
+        q = q.filter(RFQ.hs_code == hs_code)
+    rows = q.all()
+    companies = {c.id: c.name for c in db.query(Company).all()}
+    return [
+        {
+            "id": r.id,
+            "buyer_company_id": r.buyer_company_id,
+            "buyer_name": companies.get(r.buyer_company_id, r.buyer_company_id),
+            "hs_code": r.hs_code,
+            "title": r.title,
+            "destination_iso2": r.destination_iso2,
+            "quantity": r.quantity,
+            "target_unit_price_usd": r.target_unit_price_usd,
+            "incoterm": r.incoterm,
+            "required_certifications": r.required_certifications or [],
+            "delivery_window_days": r.delivery_window_days,
+            "status": r.status,
+        }
+        for r in rows
+    ]
+
+
+@router.post("/rfqs", tags=["Buyer & Seller"])
+def create_rfq(
+    req: RFQCreateRequest,
+    db: Session = Depends(get_db),
+    actor: ActorContext = Depends(get_actor_context),
+):
+    buyer = db.query(Company).filter(Company.id == req.buyer_company_id).first()
+    if not buyer:
+        raise HTTPException(status_code=404, detail="Buyer company not found")
+    assert_org_access(actor, {buyer.tenant_id, buyer.id}, "create an RFQ on behalf of another organization")
+    rfq = RFQ(
+        id=f"rfq_{uuid.uuid4().hex[:8]}",
+        tenant_id=buyer.tenant_id,
+        buyer_company_id=req.buyer_company_id,
+        hs_code=req.hs_code,
+        title=req.title,
+        destination_iso2=req.destination_iso2.upper(),
+        quantity=req.quantity,
+        target_unit_price_usd=req.target_unit_price_usd,
+        incoterm=req.incoterm,
+        required_certifications=req.required_certifications,
+        delivery_window_days=req.delivery_window_days,
+        status="open",
+    )
+    db.add(rfq)
+    write_audit_log(db, actor, "CREATE_RFQ", "rfq", rfq.id, {"hs_code": rfq.hs_code})
+    db.commit()
+    db.refresh(rfq)
+    return {"id": rfq.id, "status": rfq.status, "title": rfq.title}
+
+
+@router.get("/rfqs/{rfq_id}/quotes", tags=["Buyer & Seller"])
+def list_rfq_quotes(
+    rfq_id: str,
+    db: Session = Depends(get_db),
+    actor: ActorContext = Depends(get_actor_context),
+):
+    rfq = db.query(RFQ).filter(RFQ.id == rfq_id).first()
+    if not rfq:
+        raise HTTPException(status_code=404, detail="RFQ not found")
+
+    quotes = db.query(Quotation).filter(Quotation.rfq_id == rfq_id).all()
+    if actor.role != "admin" and actor.org_id != rfq.buyer_company_id:
+        own_quotes = [q for q in quotes if q.supplier_company_id == actor.org_id]
+        if not own_quotes and actor.role == "importer":
+            raise HTTPException(
+                status_code=403,
+                detail="Forbidden (tenant isolation): buyer cannot access another buyer's RFQ quotations.",
+            )
+        quotes = own_quotes
+
+    companies = {c.id: c.name for c in db.query(Company).all()}
+    return [
+        {
+            "id": q.id,
+            "rfq_id": q.rfq_id,
+            "supplier_company_id": q.supplier_company_id,
+            "supplier_name": companies.get(q.supplier_company_id, q.supplier_company_id),
+            "quoted_unit_price_usd": q.quoted_unit_price_usd,
+            "incoterm": q.incoterm,
+            "lead_time_days": q.lead_time_days,
+            "notes": q.notes,
+            "status": q.status,
+        }
+        for q in quotes
+    ]
+
+
+@router.post("/quotes", tags=["Buyer & Seller"])
+def submit_quotation(
+    req: QuotationCreateRequest,
+    db: Session = Depends(get_db),
+    actor: ActorContext = Depends(get_actor_context),
+):
+    rfq = db.query(RFQ).filter(RFQ.id == req.rfq_id).first()
+    if not rfq:
+        raise HTTPException(status_code=404, detail="RFQ not found")
+    supplier = db.query(Company).filter(Company.id == req.supplier_company_id).first()
+    if not supplier:
+        raise HTTPException(status_code=404, detail="Supplier company not found")
+    assert_org_access(actor, {supplier.tenant_id, supplier.id}, "submit quotation for another supplier")
+    q = Quotation(
+        id=f"quote_{uuid.uuid4().hex[:8]}",
+        tenant_id=supplier.tenant_id,
+        rfq_id=req.rfq_id,
+        supplier_company_id=req.supplier_company_id,
+        quoted_unit_price_usd=req.quoted_unit_price_usd,
+        confidential_floor_price_usd=req.confidential_floor_price_usd,
+        incoterm=req.incoterm,
+        lead_time_days=req.lead_time_days,
+        notes=req.notes,
+    )
+    db.add(q)
+    write_audit_log(db, actor, "SUBMIT_QUOTATION", "quotation", q.id, {"rfq_id": rfq.id})
+    db.commit()
+    return {"id": q.id, "rfq_id": q.rfq_id, "status": q.status}
+
+
+@router.get("/rfqs/{rfq_id}/matches", response_model=list[MatchCandidate], tags=["Buyer & Seller"])
+def get_rfq_matches(rfq_id: str, db: Session = Depends(get_db)):
+    rfq = db.query(RFQ).filter(RFQ.id == rfq_id).first()
+    if not rfq:
+        raise HTTPException(status_code=404, detail="RFQ not found")
+    return match_suppliers_for_rfq(db, rfq)
+
+
+@router.post("/negotiation/analyze", response_model=NegotiationAnalysisResponse, tags=["Buyer & Seller"])
+def negotiation_analyze(req: NegotiationAnalysisRequest, db: Session = Depends(get_db)):
+    return analyze_negotiation(db, req)
+
+
+@router.get("/orders", tags=["Trade Execution"])
+def list_trade_orders(
+    page: int = Query(default=1, ge=1),
+    pageSize: int = Query(default=20, ge=1, le=100),
+    currency: str = Query(default="USD"),
+    db: Session = Depends(get_db),
+    actor: ActorContext = Depends(get_actor_context),
+):
+    orders = db.query(TradeOrder).order_by(TradeOrder.created_at.desc()).all()
+    if actor.role != "admin":
+        orders = [
+            o for o in orders if actor.org_id in {o.buyer_company_id, o.supplier_company_id, o.tenant_id}
+        ]
+    companies = {c.id: c.name for c in db.query(Company).all()}
+    fx = get_fx_multiplier(db, currency)
+
+    total = len(orders)
+    total_pages = max(1, math.ceil(total / pageSize))
+    safe_page = min(page, total_pages)
+    paged = orders[(safe_page - 1) * pageSize : safe_page * pageSize]
+
+    month_map: dict[str, dict] = {}
+    status_counts: dict[str, int] = {}
+    for o in orders:
+        status_counts[o.status] = status_counts.get(o.status, 0) + 1
+        m_key = o.order_month or "2026-12"
+        entry = month_map.setdefault(m_key, {"month": m_key, "value": 0.0, "count": 0})
+        entry["value"] = round(entry["value"] + o.total_contract_value_usd * fx, 2)
+        entry["count"] += 1
+
+    return {
+        "items": [
+            {
+                "id": o.id,
+                "rfq_id": o.rfq_id,
+                "buyer_company_id": o.buyer_company_id,
+                "buyer_name": companies.get(o.buyer_company_id, o.buyer_company_id),
+                "supplier_company_id": o.supplier_company_id,
+                "supplier_name": companies.get(o.supplier_company_id, o.supplier_company_id),
+                "hs_code": o.hs_code,
+                "destination_iso2": o.destination_iso2,
+                "quantity": o.quantity,
+                "agreed_unit_price_usd": o.agreed_unit_price_usd,
+                "incoterm": o.incoterm,
+                "total_contract_value_usd": o.total_contract_value_usd,
+                "payment_terms": o.payment_terms,
+                "documents_checklist": o.documents_checklist,
+                "status": o.status,
+                "order_month": o.order_month,
+            }
+            for o in paged
+        ],
+        "page": safe_page,
+        "pageSize": pageSize,
+        "total": total,
+        "totalPages": total_pages,
+        "funnel": [
+            {"stage": "PO issued", "count": status_counts.get("po_issued", 0)},
+            {"stage": "CoO & customs", "count": status_counts.get("coo_in_progress", 0)},
+            {"stage": "In transit", "count": status_counts.get("shipped", 0)},
+            {"stage": "Delivered", "count": status_counts.get("completed", 0)},
+        ],
+        "value_by_month": sorted(month_map.values(), key=lambda x: x["month"]),
+    }
+
+
+@router.post("/orders", tags=["Trade Execution"])
+def create_trade_order(
+    req: TradeOrderCreateRequest,
+    db: Session = Depends(get_db),
+    actor: ActorContext = Depends(get_actor_context),
+):
+    assert_org_access(
+        actor,
+        {req.buyer_company_id, req.supplier_company_id},
+        "create a purchase order for unrelated organizations",
+    )
+    order = TradeOrder(
+        id=f"po_tb_{uuid.uuid4().hex[:6]}",
+        tenant_id=req.buyer_company_id,
+        rfq_id=req.rfq_id,
+        buyer_company_id=req.buyer_company_id,
+        supplier_company_id=req.supplier_company_id,
+        hs_code=req.hs_code,
+        destination_iso2=req.destination_iso2.upper(),
+        quantity=req.quantity,
+        agreed_unit_price_usd=req.agreed_unit_price_usd,
+        incoterm=req.incoterm,
+        total_contract_value_usd=round(req.quantity * req.agreed_unit_price_usd, 2),
+        payment_terms=req.payment_terms,
+        documents_checklist={
+            "commercial_invoice": "draft",
+            "packing_list": "draft",
+            "certificate_of_origin": "pending",
+            "bill_of_lading": "pending",
+        },
+        status="po_issued",
+        order_month=datetime.now(timezone.utc).strftime("%Y-%m"),
+    )
+    db.add(order)
+    write_audit_log(db, actor, "CREATE_ORDER", "trade_order", order.id, {"value_usd": order.total_contract_value_usd})
+    db.commit()
+    return {"id": order.id, "total_contract_value_usd": order.total_contract_value_usd, "status": order.status}
+
+
+@router.patch("/orders/{order_id}/status", tags=["Trade Execution"])
+def update_order_status(
+    order_id: str,
+    req: OrderStatusUpdateRequest,
+    db: Session = Depends(get_db),
+    actor: ActorContext = Depends(get_actor_context),
+):
+    order = db.query(TradeOrder).filter(TradeOrder.id == order_id).first()
+    if not order:
+        raise HTTPException(status_code=404, detail="Order not found")
+    assert_org_access(
+        actor,
+        {order.buyer_company_id, order.supplier_company_id, order.tenant_id},
+        "update purchase order status for another organization",
+    )
+    prev = order.status
+    order.status = req.status
+    write_audit_log(
+        db, actor, "UPDATE_ORDER_STATUS", "trade_order", order.id, {"from": prev, "to": req.status}
+    )
+    db.commit()
+    return {"id": order.id, "status": order.status}
+
+
+@router.post("/orders/{order_id}/documents", tags=["Trade Execution"])
+def update_order_document_checklist(
+    order_id: str,
+    req: OrderDocumentUpdateRequest,
+    db: Session = Depends(get_db),
+    actor: ActorContext = Depends(get_actor_context),
+):
+    order = db.query(TradeOrder).filter(TradeOrder.id == order_id).first()
+    if not order:
+        raise HTTPException(status_code=404, detail="Order not found")
+    assert_org_access(
+        actor,
+        {order.buyer_company_id, order.supplier_company_id, order.tenant_id},
+        "update documents on another organization's order",
+    )
+    docs = dict(order.documents_checklist or {})
+    docs[req.document_name] = req.status
+    order.documents_checklist = docs
+    write_audit_log(
+        db, actor, "UPDATE_ORDER_DOC", "trade_order", order.id, {"doc": req.document_name, "status": req.status}
+    )
+    db.commit()
+    return {"id": order.id, "documents_checklist": order.documents_checklist}
+
+
+@router.post("/freight/quotes", tags=["Financials"])
+def estimate_freight_quote(req: FreightQuoteRequest):
+    base_rate = FREIGHT_USD_PER_KG_BY_DEST.get(req.destination_country.upper(), 0.45)
+    mode_mult = {"SEA_FCL": 1.0, "SEA_LCL": 1.25, "AIR": 4.8}[req.mode]
+    transit_days = {"SEA_FCL": "18-26 days", "SEA_LCL": "22-32 days", "AIR": "3-6 days"}[req.mode]
+    est_usd = round(max(350.0, req.total_weight_kg * base_rate * mode_mult), 2)
+    return {
+        "origin_country": req.origin_country.upper(),
+        "destination_country": req.destination_country.upper(),
+        "mode": req.mode,
+        "total_weight_kg": req.total_weight_kg,
+        "estimated_freight_usd": est_usd,
+        "estimated_transit_time": transit_days,
+        "quote_type": "indicative_lane_benchmark",
+        "source": "TradeBridge Lane Model",
+        "valid_until_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT23:59:59Z"),
+    }
+
+
+@router.get("/fx/rates", tags=["Financials"])
+async def get_fx_rates(
+    refresh: bool = Query(default=False),
+    db: Session = Depends(get_db),
+):
+    return await get_server_fx_rates(db, force_refresh=refresh)
+
+
+@router.post("/risk/assess", tags=["Financials"])
+def assess_trade_risk(req: RiskAssessRequest, db: Session = Depends(get_db)):
+    comp = db.query(Company).filter(Company.id == req.company_id).first() if req.company_id else None
+    country = db.query(Country).filter(Country.iso2 == req.destination_country.upper()).first()
+    payment_risk = {"TT_ADVANCE": 8.0, "LC": 15.0, "CAD": 28.0, "OPEN_ACCOUNT": 52.0}[req.payment_method]
+    country_risk = round(100.0 - (country.ease_of_entry_score if country else 75.0), 1)
+    counterparty_risk = comp.risk_score if comp else 25.0
+    composite = round(0.4 * counterparty_risk + 0.35 * payment_risk + 0.25 * country_risk, 1)
+    return {
+        "composite_risk_score": composite,
+        "risk_band": "low" if composite < 25 else ("medium" if composite < 45 else "high"),
+        "counterparty_risk": counterparty_risk,
+        "payment_method_risk": payment_risk,
+        "country_entry_risk": country_risk,
+        "recommendation": (
+            "Proceed with standard L/C or ECGC export credit cover."
+            if composite < 35
+            else "Require confirmed irrevocable L/C or advance deposit before shipment."
+        ),
+    }
+
+
+@router.post("/advisor/ask", response_model=AdvisorQueryResponse, tags=["AI Advisor"])
+def advisor_ask(req: AdvisorQueryRequest, db: Session = Depends(get_db)):
+    return answer_trade_question(db, req)
+
+
+@router.get("/external/providers-status", tags=["Data Provenance"])
+async def external_providers_status():
+    return await fetch_live_external_status()
+
+
+@router.post("/ingestion/comtrade-preview", tags=["Data Provenance"])
+async def trigger_comtrade_preview_ingestion(
+    reporter_iso2: str = Query(default="IN"),
+    hs_code: str = Query(default="850152"),
+    period: str = Query(default="2023"),
+    db: Session = Depends(get_db),
+    actor: ActorContext = Depends(get_actor_context),
+):
+    res = await ingest_comtrade_public_preview(db, reporter_iso2, hs_code, period)
+    write_audit_log(
+        db,
+        actor,
+        "INGEST_EXTERNAL_DATA",
+        "trade_observation",
+        f"{reporter_iso2}:{hs_code}:{period}",
+        res,
+    )
+    db.commit()
+    return res
+
+
+@router.get("/ingestion/snapshots", tags=["Data Provenance"])
+def list_ingestion_snapshots(db: Session = Depends(get_db)):
+    snaps = db.query(RawIngestionSnapshot).order_by(RawIngestionSnapshot.retrieved_at.desc()).limit(20).all()
+    return [
+        {
+            "id": s.id,
+            "provider": s.provider,
+            "query_params": s.query_params,
+            "http_status": s.http_status,
+            "records_ingested": s.records_ingested,
+            "retrieved_at": s.retrieved_at.isoformat(),
+        }
+        for s in snaps
+    ]
+
+
+@router.post("/ingestion/on-demand", tags=["Data Provenance"])
+async def trigger_on_demand_ingestion(
+    hs_code: str = Query(default="850152"),
+    origin: str = Query(default="IN"),
+    destination: str | None = Query(default=None),
+    force_refresh: bool = Query(default=False),
+    db: Session = Depends(get_db),
+    actor: ActorContext = Depends(get_actor_context),
+):
+    res = await ensure_trade_coverage_on_demand(
+        db, hs_code=hs_code, origin_iso2=origin, dest_iso2=destination, force_refresh=force_refresh
+    )
+    write_audit_log(
+        db, actor, "ON_DEMAND_INGESTION", "trade_observation", hs_code, res
+    )
+    db.commit()
+    return res
+
+
+@router.post("/ingestion/prefetch", tags=["Data Provenance"])
+async def trigger_portfolio_prefetch(
+    limit_hs: int = Query(default=4, ge=1, le=10),
+    db: Session = Depends(get_db),
+):
+    return await prefetch_portfolio_hs_codes(db, limit_hs=limit_hs)
+
+
+@router.get("/preferences", response_model=UserPreferenceSchema, tags=["Settings & Integrations"])
+def get_preferences(
+    db: Session = Depends(get_db),
+    actor: ActorContext = Depends(get_actor_context),
+):
+    pref = db.query(UserPreference).filter(UserPreference.tenant_id == actor.org_id).first()
+    if not pref:
+        pref = db.query(UserPreference).filter(UserPreference.tenant_id == "default").first()
+    if not pref:
+        return UserPreferenceSchema(tenant_id=actor.org_id)
+    return UserPreferenceSchema(
+        tenant_id=actor.org_id,
+        theme=pref.theme if pref.theme in {"light", "dark"} else "light",
+        accent=pref.accent if pref.accent in {"teal", "indigo", "emerald", "amber", "slate"} else "teal",
+        density=pref.density if pref.density in {"comfortable", "compact"} else "comfortable",
+        default_hs_code=pref.default_hs_code,
+        default_currency=pref.default_currency,
+    )
+
+
+@router.put("/preferences", response_model=UserPreferenceSchema, tags=["Settings & Integrations"])
+def update_preferences(
+    req: UserPreferenceSchema,
+    db: Session = Depends(get_db),
+    actor: ActorContext = Depends(get_actor_context),
+):
+    tid = actor.org_id
+    pref = db.query(UserPreference).filter(UserPreference.tenant_id == tid).first()
+    if not pref:
+        pref = UserPreference(tenant_id=tid)
+        db.add(pref)
+    pref.theme = req.theme
+    pref.accent = req.accent
+    pref.density = req.density
+    pref.default_hs_code = req.default_hs_code
+    pref.default_currency = req.default_currency
+    pref.updated_at = datetime.now(timezone.utc)
+    db.commit()
+    return UserPreferenceSchema(
+        tenant_id=tid,
+        theme=pref.theme,
+        accent=pref.accent,
+        density=pref.density,
+        default_hs_code=pref.default_hs_code,
+        default_currency=pref.default_currency,
+    )
+
+
+@router.get("/integrations", tags=["Settings & Integrations"])
+def list_integrations(
+    db: Session = Depends(get_db),
+    actor: ActorContext = Depends(get_actor_context),
+):
+    q = db.query(IntegrationSetting).order_by(IntegrationSetting.created_at.desc()).all()
+    if actor.role != "admin":
+        q = [i for i in q if i.tenant_id == actor.org_id]
+    return [
+        {
+            "id": i.id,
+            "kind": i.kind,
+            "name": i.name,
+            "target": i.target,
+            "schedule_cron": i.schedule_cron,
+            "secret_prefix": i.secret_prefix,
+            "enabled": i.enabled,
+            "config_json": i.config_json,
+            "created_at": i.created_at.isoformat(),
+            "last_triggered_at": i.last_triggered_at.isoformat() if i.last_triggered_at else None,
+        }
+        for i in q
+    ]
+
+
+@router.post("/integrations", tags=["Settings & Integrations"])
+def create_integration(
+    req: IntegrationCreateRequest,
+    db: Session = Depends(get_db),
+    actor: ActorContext = Depends(get_actor_context),
+):
+    raw_secret = f"tb_live_{secrets.token_hex(16)}" if req.kind in {"api_key", "google_sheets"} else secrets.token_urlsafe(12)
+    secret_prefix = raw_secret[:14] + "…"
+    cfg = dict(req.config_json)
+    cfg["token_hash"] = hashlib.sha256(raw_secret.encode("utf-8")).hexdigest()[:16]
+    if req.kind == "google_sheets":
+        feed_token = secrets.token_urlsafe(8)
+        cfg["feed_token"] = feed_token
+    if req.kind == "outlook":
+        cfg["feed_token"] = secrets.token_urlsafe(8)
+
+    item = IntegrationSetting(
+        id=f"int_{uuid.uuid4().hex[:8]}",
+        tenant_id=actor.org_id,
+        kind=req.kind,
+        name=req.name,
+        target=req.target,
+        schedule_cron=req.schedule_cron,
+        secret_prefix=secret_prefix,
+        enabled=True,
+        config_json=cfg,
+    )
+    db.add(item)
+    write_audit_log(db, actor, "CREATE_INTEGRATION", "integration", item.id, {"kind": req.kind})
+    db.commit()
+    return {
+        "id": item.id,
+        "kind": item.kind,
+        "name": item.name,
+        "secret_once": raw_secret if req.kind == "api_key" else None,
+        "secret_prefix": secret_prefix,
+        "config_json": cfg,
+    }
+
+
+@router.delete("/integrations/{integration_id}", tags=["Settings & Integrations"])
+def delete_integration(
+    integration_id: str,
+    db: Session = Depends(get_db),
+    actor: ActorContext = Depends(get_actor_context),
+):
+    item = db.query(IntegrationSetting).filter(IntegrationSetting.id == integration_id).first()
+    if not item:
+        raise HTTPException(status_code=404, detail="Integration not found")
+    assert_org_access(actor, {item.tenant_id}, "delete another organization's integration")
+    db.delete(item)
+    write_audit_log(db, actor, "DELETE_INTEGRATION", "integration", integration_id, {})
+    db.commit()
+    return {"deleted": integration_id}
+
+
+@router.post("/integrations/{integration_id}/test", tags=["Settings & Integrations"])
+def test_integration_delivery(
+    integration_id: str,
+    db: Session = Depends(get_db),
+    actor: ActorContext = Depends(get_actor_context),
+):
+    item = db.query(IntegrationSetting).filter(IntegrationSetting.id == integration_id).first()
+    if not item:
+        raise HTTPException(status_code=404, detail="Integration not found")
+    item.last_triggered_at = datetime.now(timezone.utc)
+    db.commit()
+    return {
+        "id": item.id,
+        "kind": item.kind,
+        "status": "test_payload_dispatched_dry_run",
+        "triggered_at": item.last_triggered_at.isoformat(),
+        "preview": {
+            "event": "tradebridge.report.ready",
+            "tenant": actor.org_id,
+            "target": item.target,
+        },
+    }
+
+
+@router.get("/integrations/feeds/sheets/{feed_token}.csv", tags=["Settings & Integrations"])
+def google_sheets_live_csv_feed(
+    feed_token: str,
+    hs_code: str = Query(default="850152"),
+    origin: str = Query(default="IN"),
+    db: Session = Depends(get_db),
+):
+    """Live Google Sheets =IMPORTDATA(...) CSV feed of TradeBridge opportunities."""
+    opps = find_export_opportunities(
+        db,
+        OpportunitySearchRequest(origin_country=origin, hs_code=hs_code, page=1, pageSize=50),
+    )
+    rows = [
+        {
+            "iso2": m.country_iso2,
+            "country": m.country_name,
+            "region": m.region,
+            "import_value_usd": m.import_value_usd,
+            "import_quantity": m.import_quantity,
+            "quantity_unit": m.quantity_unit,
+            "yoy_growth_pct": m.yoy_growth_pct,
+            "effective_duty_pct": m.effective_duty_pct,
+            "margin_pct": m.scores.margin_pct,
+            "priority_score": m.scores.overall_priority_score,
+            "verdict": m.verdict.verdict if m.verdict else "Watch",
+        }
+        for m in opps.items
+    ]
+    csv_data = generate_csv_bytes(rows)
+    return Response(
+        content=csv_data,
+        media_type="text/csv",
+        headers={"Content-Disposition": f'inline; filename="tradebridge-{hs_code}-{feed_token}.csv"'},
+    )
+
+
+@router.get("/integrations/feeds/outlook/{feed_token}.ics", tags=["Settings & Integrations"])
+def outlook_calendar_feed(
+    feed_token: str,
+    hs_code: str = Query(default="850152"),
+):
+    ics = generate_ics_bytes(
+        f"TradeBridge Weekly Export Brief (HS {hs_code})",
+        f"Open TradeBridge dashboard & scheduled Outlook export digest (feed {feed_token})",
+        "Weekly Monday 09:00 UTC",
+    )
+    return Response(
+        content=ics,
+        media_type="text/calendar",
+        headers={"Content-Disposition": f'attachment; filename="tradebridge-schedule-{feed_token}.ics"'},
+    )
+
+
+@router.post("/export", tags=["Exports"])
+def export_report_file(req: ExportTableRequest):
+    """Export any TradeBridge table or report payload to CSV, XLSX, PDF, or Outlook ICS."""
+    if req.format == "csv":
+        data = generate_csv_bytes(req.rows)
+        return Response(
+            content=data,
+            media_type="text/csv",
+            headers={"Content-Disposition": 'attachment; filename="tradebridge-export.csv"'},
+        )
+    if req.format == "xlsx":
+        data = generate_xlsx_bytes(req.title, req.rows)
+        return Response(
+            content=data,
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={"Content-Disposition": 'attachment; filename="tradebridge-export.xlsx"'},
+        )
+    if req.format == "pdf":
+        data = generate_pdf_bytes(req.title, req.subtitle, req.summary_lines, req.rows)
+        return Response(
+            content=data,
+            media_type="application/pdf",
+            headers={"Content-Disposition": 'attachment; filename="tradebridge-report.pdf"'},
+        )
+    data = generate_ics_bytes(req.title, req.subtitle or "TradeBridge Report Digest", "Weekly")
+    return Response(
+        content=data,
+        media_type="text/calendar",
+        headers={"Content-Disposition": 'attachment; filename="tradebridge-digest.ics"'},
+    )
+
+
+@router.get("/audit-logs", tags=["Security & Audit"])
+def list_audit_logs(
+    db: Session = Depends(get_db),
+    actor: ActorContext = Depends(get_actor_context),
+):
+    q = db.query(AuditLog).order_by(AuditLog.created_at.desc())
+    rows = q.limit(50).all()
+    if actor.role != "admin":
+        rows = [r for r in rows if r.actor_org_id == actor.org_id]
+    return [
+        {
+            "id": r.id,
+            "actor_user_id": r.actor_user_id,
+            "actor_org_id": r.actor_org_id,
+            "actor_role": r.actor_role,
+            "action": r.action,
+            "resource_type": r.resource_type,
+            "resource_id": r.resource_id,
+            "details": r.details,
+            "created_at": r.created_at.isoformat(),
+        }
+        for r in rows
+    ]
