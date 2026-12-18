@@ -6,7 +6,7 @@ import { FtaMatrixTab } from "@/components/FtaMatrixTab";
 import { LandedCostTab } from "@/components/LandedCostTab";
 import { MarketplaceTab } from "@/components/MarketplaceTab";
 import { OpportunityTab } from "@/components/OpportunityTab";
-import { api } from "@/lib/api";
+import { api, setActorContext } from "@/lib/api";
 import type {
   CountrySummary,
   FinancialPerspective,
@@ -34,6 +34,7 @@ export default function HomePage() {
   const [originCountry, setOriginCountry] = useState("IN");
   const [hsCode, setHsCode] = useState("850152");
   const [perspective, setPerspective] = useState<FinancialPerspective>("exporter");
+  const [actorOrg, setActorOrg] = useState("comp_in_kovai_motors|exporter");
 
   const [countries, setCountries] = useState<CountrySummary[]>([]);
   const [hsCatalog, setHsCatalog] = useState<HSCodeSummary[]>([]);
@@ -95,6 +96,12 @@ export default function HomePage() {
     setActiveTab("landed-cost");
   };
 
+  const handleActorChange = (val: string) => {
+    setActorOrg(val);
+    const [orgId, role] = val.split("|");
+    setActorContext(orgId, role);
+  };
+
   const navItems: { id: ActiveTab; label: string; icon: React.ReactNode }[] = [
     { id: "opportunities", label: "Opportunity & Product Explorer", icon: <TrendingUp className="h-4 w-4" /> },
     { id: "landed-cost", label: "Landed Cost", icon: <Calculator className="h-4 w-4" /> },
@@ -115,7 +122,7 @@ export default function HomePage() {
               <div className="flex items-center gap-2">
                 <span className="text-base font-bold tracking-tight text-white">TradeBridge</span>
                 <span className="rounded bg-sky-500/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase text-sky-300">
-                  MVP v1.0
+                  v0.2 · Next 16 + PG18 Ready
                 </span>
               </div>
               <p className="text-[11px] text-slate-400">
@@ -167,6 +174,18 @@ export default function HomePage() {
               <option value="distributor">View: Distributor</option>
               <option value="retailer">View: Retailer</option>
               <option value="end_customer">View: End Customer</option>
+            </select>
+
+            <select
+              value={actorOrg}
+              onChange={(e) => handleActorChange(e.target.value)}
+              aria-label="Active Organization Tenant"
+              className="rounded-lg border border-amber-500/40 bg-slate-900 px-2.5 py-1.5 text-amber-200"
+            >
+              <option value="comp_in_kovai_motors|exporter">Org: Kovai Drives (Exporter)</option>
+              <option value="comp_gb_midlands_eng|importer">Org: Midlands Motion (GB Buyer)</option>
+              <option value="comp_de_rhein_ind|importer">Org: RheinWerk (DE Buyer)</option>
+              <option value="platform_admin|admin">Org: Platform Admin</option>
             </select>
           </div>
         </div>

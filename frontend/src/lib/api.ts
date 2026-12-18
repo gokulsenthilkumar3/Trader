@@ -22,11 +22,26 @@ import type {
 
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE ?? "/api/v1";
 
+let activeActorHeaders: Record<string, string> = {
+  "X-User-Id": "demo_user",
+  "X-Org-Id": "comp_in_kovai_motors",
+  "X-Role": "exporter",
+};
+
+export function setActorContext(orgId: string, role: string, userId = "demo_user") {
+  activeActorHeaders = {
+    "X-User-Id": userId,
+    "X-Org-Id": orgId,
+    "X-Role": role,
+  };
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${API_BASE}${path}`, {
     ...init,
     headers: {
       "Content-Type": "application/json",
+      ...activeActorHeaders,
       ...(init?.headers ?? {}),
     },
   });

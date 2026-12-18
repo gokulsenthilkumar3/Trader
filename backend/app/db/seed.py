@@ -193,9 +193,7 @@ def seed_database(db: Session) -> None:
     ]
     db.add_all(agreements)
 
-    # 2025 Global Market IMPORT observations + Historical 2023-2024 trend points + Competitor EXPORT rows
     observations_data = [
-        # 850152 Industrial AC Motors (2025 Imports)
         ("DE", "WLD", "IMPORT", "850152", "2025", 1420_000_000, 118_000_000, 6_450_000, "NUMBER", 11.4, 0.21, 58.0, "Q2-Q4"),
         ("GB", "WLD", "IMPORT", "850152", "2025", 495_000_000, 41_200_000, 2_100_000, "NUMBER", 9.8, 0.29, 76.0, "Q1-Q3"),
         ("US", "WLD", "IMPORT", "850152", "2025", 2_680_000_000, 215_000_000, 11_400_000, "NUMBER", 13.2, 0.34, 62.0, "Q2-Q4"),
@@ -206,21 +204,17 @@ def seed_database(db: Session) -> None:
         ("JP", "WLD", "IMPORT", "850152", "2025", 520_000_000, 38_000_000, 2_050_000, "NUMBER", 5.4, 0.44, 48.0, "Q2-Q4"),
         ("OM", "WLD", "IMPORT", "850152", "2025", 92_000_000, 8_400_000, 440_000, "NUMBER", 12.1, 0.33, 91.0, "Q4-Q1"),
         ("CH", "WLD", "IMPORT", "850152", "2025", 295_000_000, 20_500_000, 1_020_000, "NUMBER", 8.5, 0.30, 69.0, "Q2-Q4"),
-        # Historical 2023 & 2024 for 850152 (for Product Explorer Yearly Price Trend)
         ("DE", "WLD", "IMPORT", "850152", "2023", 1150_000_000, 101_000_000, 5_650_000, "NUMBER", 6.2, 0.22, 55.0, "Q2-Q4"),
         ("DE", "WLD", "IMPORT", "850152", "2024", 1275_000_000, 109_000_000, 6_020_000, "NUMBER", 10.8, 0.21, 57.0, "Q2-Q4"),
         ("GB", "WLD", "IMPORT", "850152", "2023", 412_000_000, 36_000_000, 1_900_000, "NUMBER", 5.1, 0.30, 74.0, "Q1-Q3"),
         ("GB", "WLD", "IMPORT", "850152", "2024", 451_000_000, 38_400_000, 1_980_000, "NUMBER", 9.5, 0.29, 75.0, "Q1-Q3"),
         ("US", "WLD", "IMPORT", "850152", "2023", 2_140_000_000, 180_000_000, 9_800_000, "NUMBER", 7.8, 0.35, 60.0, "Q2-Q4"),
         ("US", "WLD", "IMPORT", "850152", "2024", 2_367_000_000, 196_000_000, 10_450_000, "NUMBER", 10.6, 0.34, 61.0, "Q2-Q4"),
-        # Competitor Exporters for 850152 (2025)
         ("CN", "WLD", "EXPORT", "850152", "2025", 3_420_000_000, 310_000_000, 19_200_000, "NUMBER", 4.2, 0.25, 0.0, "Q1-Q4"),
         ("DE", "WLD", "EXPORT", "850152", "2025", 2_180_000_000, 145_000_000, 7_800_000, "NUMBER", 3.1, 0.22, 0.0, "Q2-Q4"),
         ("IN", "WLD", "EXPORT", "850152", "2025", 645_000_000, 56_000_000, 4_120_000, "NUMBER", 17.8, 0.18, 0.0, "Q2-Q4"),
         ("VN", "WLD", "EXPORT", "850152", "2025", 490_000_000, 44_000_000, 2_850_000, "NUMBER", 14.5, 0.29, 0.0, "Q1-Q4"),
         ("JP", "WLD", "EXPORT", "850152", "2025", 910_000_000, 55_000_000, 3_100_000, "NUMBER", 2.4, 0.24, 0.0, "Q2-Q4"),
-
-        # 850440 Static Converters
         ("DE", "WLD", "IMPORT", "850440", "2025", 4_120_000_000, 185_000_000, 18_500_000, "NUMBER", 12.8, 0.26, 61.0, "Q2-Q4"),
         ("GB", "WLD", "IMPORT", "850440", "2025", 1_650_000_000, 74_000_000, 7_200_000, "NUMBER", 10.2, 0.28, 79.0, "Q3-Q4"),
         ("US", "WLD", "IMPORT", "850440", "2025", 9_400_000_000, 420_000_000, 41_000_000, "NUMBER", 15.1, 0.36, 68.0, "Q2-Q4"),
@@ -229,8 +223,6 @@ def seed_database(db: Session) -> None:
         ("CN", "WLD", "EXPORT", "850440", "2025", 11_200_000_000, 520_000_000, 53_000_000, "NUMBER", 8.4, 0.28, 0.0, "Q1-Q4"),
         ("IN", "WLD", "EXPORT", "850440", "2025", 1_450_000_000, 62_000_000, 7_100_000, "NUMBER", 22.6, 0.19, 0.0, "Q2-Q4"),
         ("DE", "WLD", "EXPORT", "850440", "2025", 3_800_000_000, 140_000_000, 14_500_000, "NUMBER", 5.2, 0.21, 0.0, "Q2-Q4"),
-
-        # 300490 Generic Pharmaceuticals
         ("US", "WLD", "IMPORT", "300490", "2025", 48_500_000_000, 320_000_000, 320_000_000, "KG", 9.6, 0.19, 54.0, "Q1-Q4"),
         ("DE", "WLD", "IMPORT", "300490", "2025", 22_400_000_000, 175_000_000, 175_000_000, "KG", 8.2, 0.22, 49.0, "Q1-Q4"),
         ("GB", "WLD", "IMPORT", "300490", "2025", 11_800_000_000, 96_000_000, 96_000_000, "KG", 10.5, 0.25, 67.0, "Q1-Q4"),
@@ -238,8 +230,6 @@ def seed_database(db: Session) -> None:
         ("AU", "WLD", "IMPORT", "300490", "2025", 5_100_000_000, 44_000_000, 44_000_000, "KG", 11.2, 0.27, 81.0, "Q1-Q4"),
         ("IN", "WLD", "EXPORT", "300490", "2025", 18_900_000_000, 215_000_000, 215_000_000, "KG", 12.1, 0.17, 0.0, "Q1-Q4"),
         ("DE", "WLD", "EXPORT", "300490", "2025", 26_100_000_000, 195_000_000, 195_000_000, "KG", 6.4, 0.20, 0.0, "Q1-Q4"),
-
-        # 640399 Leather Footwear
         ("GB", "WLD", "IMPORT", "640399", "2025", 1_920_000_000, 58_000_000, 68_000_000, "PAIR", 7.4, 0.27, 89.0, "Q3-Q4"),
         ("DE", "WLD", "IMPORT", "640399", "2025", 3_150_000_000, 92_000_000, 108_000_000, "PAIR", 6.1, 0.24, 83.0, "Q3-Q4"),
         ("US", "WLD", "IMPORT", "640399", "2025", 6_800_000_000, 210_000_000, 245_000_000, "PAIR", 5.8, 0.39, 92.0, "Q3-Q4"),
@@ -248,16 +238,12 @@ def seed_database(db: Session) -> None:
         ("CN", "WLD", "EXPORT", "640399", "2025", 4_800_000_000, 180_000_000, 215_000_000, "PAIR", -2.3, 0.31, 0.0, "Q3-Q4"),
         ("VN", "WLD", "EXPORT", "640399", "2025", 3_950_000_000, 140_000_000, 162_000_000, "PAIR", 8.5, 0.28, 0.0, "Q3-Q4"),
         ("IN", "WLD", "EXPORT", "640399", "2025", 2_180_000_000, 82_000_000, 106_000_000, "PAIR", 13.7, 0.21, 0.0, "Q3-Q4"),
-
-        # 720851 Flat-Rolled Steel (CBAM-exposed)
         ("DE", "WLD", "IMPORT", "720851", "2025", 1_850_000_000, 2_180_000_000, 2_180_000, "TONNE", 4.5, 0.23, 52.0, "Q2-Q3"),
         ("GB", "WLD", "IMPORT", "720851", "2025", 620_000_000, 725_000_000, 725_000, "TONNE", 6.3, 0.29, 74.0, "Q2-Q3"),
         ("AE", "WLD", "IMPORT", "720851", "2025", 910_000_000, 1_160_000_000, 1_160_000, "TONNE", 12.6, 0.31, 86.0, "Q4-Q1"),
         ("VN", "WLD", "IMPORT", "720851", "2025", 1_450_000_000, 1_950_000_000, 1_950_000, "TONNE", 15.2, 0.44, 68.0, "Q1-Q4"),
         ("CN", "WLD", "EXPORT", "720851", "2025", 3_100_000_000, 4_200_000_000, 4_200_000, "TONNE", 5.1, 0.29, 0.0, "Q1-Q4"),
         ("IN", "WLD", "EXPORT", "720851", "2025", 1_120_000_000, 1_510_000_000, 1_510_000, "TONNE", 9.8, 0.22, 0.0, "Q2-Q3"),
-
-        # 843290 Agricultural Machinery Parts
         ("US", "WLD", "IMPORT", "843290", "2025", 1_640_000_000, 195_000_000, 195_000_000, "KG", 8.7, 0.26, 51.0, "Q1-Q2"),
         ("DE", "WLD", "IMPORT", "843290", "2025", 940_000_000, 112_000_000, 112_000_000, "KG", 7.1, 0.21, 47.0, "Q1-Q2"),
         ("BR", "WLD", "IMPORT", "843290", "2025", 420_000_000, 54_000_000, 54_000_000, "KG", 14.9, 0.33, 63.0, "Q3-Q4"),
@@ -274,11 +260,11 @@ def seed_database(db: Session) -> None:
                 period=per, trade_value_usd=val, net_weight_kg=kg, quantity=qty,
                 quantity_unit=unit, yoy_growth_pct=yoy, supplier_concentration_hhi=hhi,
                 import_dependency_pct=dep, seasonal_peak_quarter=peak,
+                version=1, is_active=True, data_status="SEEDED_ILLUSTRATIVE",
                 source="SEED_UN_COMTRADE_BENCHMARK", source_updated_at="2026-11-15",
             )
         )
 
-    # Tariff rates from India (IN) into major target markets
     tariff_rows = [
         ("IN", "GB", "850152", "IN_UK_CETA", 2.7, 0.0, "eligible_with_coo", "CTSH or >=40% Regional Value Content", ["UKCA/CE Marking", "Electronic Certificate of Origin (DGFT)"], ["UK Ecodesign motor efficiency (IE3/IE4)"], "No TRQ"),
         ("IN", "DE", "850152", "IN_EU_FTA", 2.7, 0.0, "pending_fta_ratification", "Signed 16 Dec 2026; verify ratification date before applying 0%", ["CE Declaration of Conformity", "EUR.1 / REX Statement (post-ratification)"], ["EU Ecodesign Reg (EU) 2019/1781 IE3/IE4"], "No TRQ"),
@@ -322,13 +308,15 @@ def seed_database(db: Session) -> None:
                 exporter_iso2=exp, importer_iso2=imp, hs_code=hs, agreement_id=ag_id,
                 mfn_duty_pct=mfn, preferential_duty_pct=pref, eligibility_status=elig,
                 rule_of_origin=roo, required_certificates=certs, ntm_requirements=ntms,
-                quota_note=quota,
+                quota_note=quota, version=1, is_active=True, data_status="SEEDED_ILLUSTRATIVE",
+                source="SEED_WTO_WITS_BENCHMARK", retrieved_at="2026-12-18",
             )
         )
 
     companies = [
         Company(
-            id="comp_in_kovai_motors", name="Kovai Precision Drives Pvt Ltd", country_iso2="IN",
+            id="comp_in_kovai_motors", tenant_id="comp_in_kovai_motors",
+            name="Kovai Precision Drives Pvt Ltd", country_iso2="IN",
             role="exporter", business_type="Manufacturer", hs_codes=["850152", "850440"],
             certifications=["ISO 9001", "CE", "IE3 Efficiency", "UL"],
             verification_status="verified_kyb",
@@ -340,7 +328,8 @@ def seed_database(db: Session) -> None:
             last_updated="2026-12-10",
         ),
         Company(
-            id="comp_in_bharat_power", name="BharatVolt Power Systems Ltd", country_iso2="IN",
+            id="comp_in_bharat_power", tenant_id="comp_in_bharat_power",
+            name="BharatVolt Power Systems Ltd", country_iso2="IN",
             role="exporter", business_type="Manufacturer", hs_codes=["850440", "850152"],
             certifications=["ISO 9001", "CE", "UL", "RoHS"],
             verification_status="verified_kyb",
@@ -352,7 +341,8 @@ def seed_database(db: Session) -> None:
             last_updated="2026-12-08",
         ),
         Company(
-            id="comp_in_agra_tannery", name="Yamuna Heritage Footwear Exports", country_iso2="IN",
+            id="comp_in_agra_tannery", tenant_id="comp_in_agra_tannery",
+            name="Yamuna Heritage Footwear Exports", country_iso2="IN",
             role="exporter", business_type="Manufacturer", hs_codes=["640399"],
             certifications=["ISO 9001", "LWG Gold", "REACH Compliant"],
             verification_status="verified_kyb",
@@ -364,7 +354,8 @@ def seed_database(db: Session) -> None:
             last_updated="2026-12-05",
         ),
         Company(
-            id="comp_in_deccan_steel", name="Deccan Low-Carbon Alloys Ltd", country_iso2="IN",
+            id="comp_in_deccan_steel", tenant_id="comp_in_deccan_steel",
+            name="Deccan Low-Carbon Alloys Ltd", country_iso2="IN",
             role="exporter", business_type="Manufacturer", hs_codes=["720851"],
             certifications=["ISO 9001", "CBAM MRV Verified", "EN 10025"],
             verification_status="verified_kyb",
@@ -376,7 +367,8 @@ def seed_database(db: Session) -> None:
             last_updated="2026-12-12",
         ),
         Company(
-            id="comp_de_rhein_ind", name="RheinWerk Industrieantriebe GmbH", country_iso2="DE",
+            id="comp_de_rhein_ind", tenant_id="comp_de_rhein_ind",
+            name="RheinWerk Industrieantriebe GmbH", country_iso2="DE",
             role="importer", business_type="OEM & Distributor", hs_codes=["850152", "850440"],
             certifications=["ISO 9001", "CE"],
             verification_status="verified_kyb",
@@ -388,7 +380,8 @@ def seed_database(db: Session) -> None:
             last_updated="2026-12-11",
         ),
         Company(
-            id="comp_gb_midlands_eng", name="Midlands Motion & Gear Ltd", country_iso2="GB",
+            id="comp_gb_midlands_eng", tenant_id="comp_gb_midlands_eng",
+            name="Midlands Motion & Gear Ltd", country_iso2="GB",
             role="importer", business_type="Wholesaler & Distributor", hs_codes=["850152", "640399"],
             certifications=["UKCA", "ISO 9001"],
             verification_status="verified_kyb",
@@ -400,7 +393,8 @@ def seed_database(db: Session) -> None:
             last_updated="2026-12-14",
         ),
         Company(
-            id="comp_us_heartland_mfg", name="Heartland Industrial Supply Inc.", country_iso2="US",
+            id="comp_us_heartland_mfg", tenant_id="comp_us_heartland_mfg",
+            name="Heartland Industrial Supply Inc.", country_iso2="US",
             role="importer", business_type="Distributor", hs_codes=["850152", "843290"],
             certifications=["UL", "ISO 9001"],
             verification_status="verified_kyb",
@@ -452,21 +446,24 @@ def seed_database(db: Session) -> None:
 
     rfqs = [
         RFQ(
-            id="rfq_gb_motors_01", buyer_company_id="comp_gb_midlands_eng",
+            id="rfq_gb_motors_01", tenant_id="comp_gb_midlands_eng",
+            buyer_company_id="comp_gb_midlands_eng",
             hs_code="850152", title="1,200 units IE3 Multi-Phase AC Motors (5.5–11 kW)",
             destination_iso2="GB", quantity=1200, target_unit_price_usd=162.0,
             incoterm="CIF", required_certifications=["CE", "ISO 9001"],
             delivery_window_days=40, status="open",
         ),
         RFQ(
-            id="rfq_de_drives_02", buyer_company_id="comp_de_rhein_ind",
+            id="rfq_de_drives_02", tenant_id="comp_de_rhein_ind",
+            buyer_company_id="comp_de_rhein_ind",
             hs_code="850152", title="2,000 units Industrial AC Motors 400V IE3",
             destination_iso2="DE", quantity=2000, target_unit_price_usd=155.0,
             incoterm="CIF", required_certifications=["CE", "IE3 Efficiency"],
             delivery_window_days=45, status="open",
         ),
         RFQ(
-            id="rfq_us_agri_03", buyer_company_id="comp_us_heartland_mfg",
+            id="rfq_us_agri_03", tenant_id="comp_us_heartland_mfg",
+            buyer_company_id="comp_us_heartland_mfg",
             hs_code="850152", title="800 units NEMA/UL Industrial Motors",
             destination_iso2="US", quantity=800, target_unit_price_usd=170.0,
             incoterm="FOB", required_certifications=["UL", "ISO 9001"],
@@ -477,7 +474,8 @@ def seed_database(db: Session) -> None:
 
     quotations = [
         Quotation(
-            id="quote_kovai_01", rfq_id="rfq_gb_motors_01",
+            id="quote_kovai_01", tenant_id="comp_in_kovai_motors",
+            rfq_id="rfq_gb_motors_01",
             supplier_company_id="comp_in_kovai_motors",
             quoted_unit_price_usd=172.0, confidential_floor_price_usd=151.0,
             incoterm="CIF", lead_time_days=22,
@@ -489,6 +487,7 @@ def seed_database(db: Session) -> None:
     orders = [
         TradeOrder(
             id="po_tb_2026_001",
+            tenant_id="comp_gb_midlands_eng",
             rfq_id="rfq_gb_motors_01",
             buyer_company_id="comp_gb_midlands_eng",
             supplier_company_id="comp_in_kovai_motors",

@@ -142,6 +142,10 @@ class MarketOpportunityResult(BaseModel):
     cbam_cost_per_unit_usd: float
     is_reexport_hub: bool
     customs_disclosure_policy: str
+    data_status: str
+    source: str
+    source_updated_at: str
+    classification_version: str
     scores: OpportunityScoreBreakdown
     signals: list[OpportunitySignal]
     rationale: str
@@ -206,6 +210,9 @@ class LandedCostResponse(BaseModel):
     cbam_per_unit_usd: float
     applicable_duty_pct: float
     agreement_used: str | None
+    tariff_data_status: str
+    tariff_source: str
+    tariff_retrieved_at: str
     benchmark_buyer_price_usd: float
     estimated_gross_spread_total_usd: float
     estimated_gross_spread_pct: float
@@ -231,6 +238,9 @@ class TariffComparisonItem(BaseModel):
     ntm_requirements: list[str]
     quota_note: str
     cbam_covered: bool
+    data_status: str
+    source: str
+    retrieved_at: str
 
 
 class CompanyProfile(BaseModel):

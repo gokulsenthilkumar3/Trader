@@ -3,14 +3,17 @@ import uuid
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
+from app.core.security import ActorContext, assert_org_access, get_actor_context, write_audit_log
 from app.db.database import get_db
 from app.db.models import (
+    AuditLog,
     Company,
     Country,
     HSCode,
     Product,
     Quotation,
     RFQ,
+    RawIngestionSnapshot,
     TariffRate,
     TradeAgreement,
     TradeObservation,
@@ -43,12 +46,12 @@ from app.schemas.trade import (
     YearlyTrendPoint,
 )
 from app.services.ai_advisor import answer_trade_question
-from app.services.external_data import fetch_live_external_status
+from app.services.external_data import fetch_live_external_status, ingest_comtrade_public_preview
 from app.services.landed_cost import (
     FREIGHT_USD_PER_KG_BY_DEST,
     USD_TO_DISPLAY_FX,
     calculate_landed_cost,
-    resolve_effective_tariff,
+    resolve_effective_tariff_with_meta,
 )
 from app.services.matching_engine import analyze_negotiation, match_suppliers_for_rfq
 from app.services.opportunity_engine import find_export_opportunities
@@ -117,10 +120,15 @@ def list_product_catalog(hs_code: str | None = Query(default=None), db: Session 
 
 
 @router.post("/products", tags=["Products"])
-def create_product(req: ProductCreateRequest, db: Session = Depends(get_db)):
+def create_product(
+    req: ProductCreateRequest,
+    db: Session = Depends(get_db),
+    actor: ActorContext = Depends(get_actor_context),
+):
     company = db.query(Company).filter(Company.id == req.company_id).first()
     if not company:
         raise HTTPException(status_code=404, detail="Company not found")
+    assert_org_access(actor, {company.tenant_id, company.id}, "add products for another organization")
     prod = Product(
         id=f"prod_{uuid.uuid4().hex[:8]}",
         company_id=req.company_id,
@@ -136,6 +144,7 @@ def create_product(req: ProductCreateRequest, db: Session = Depends(get_db)):
     if req.hs_code not in (company.hs_codes or []):
         company.hs_codes = [*(company.hs_codes or []), req.hs_code]
     db.add(prod)
+    write_audit_log(db, actor, "CREATE_PRODUCT", "product", prod.id, {"hs_code": req.hs_code})
     db.commit()
     return {"id": prod.id, "name": prod.name, "hs_code": prod.hs_code}
 
@@ -148,7 +157,9 @@ def get_product_intelligence(hs_code: str, db: Session = Depends(get_db)):
 
     country_map = {c.iso2: c.name for c in db.query(Country).all()}
     imports = db.query(TradeObservation).filter(
-        TradeObservation.hs_code == hs_code, TradeObservation.flow == "IMPORT"
+        TradeObservation.hs_code == hs_code,
+        TradeObservation.flow == "IMPORT",
+        TradeObservation.is_active.is_(True),
     ).all()
 
     by_period: dict[str, list[TradeObservation]] = {}
@@ -182,6 +193,7 @@ def get_product_intelligence(hs_code: str, db: Session = Depends(get_db)):
             TradeObservation.hs_code == hs_code,
             TradeObservation.flow == "EXPORT",
             TradeObservation.period == "2025",
+            TradeObservation.is_active.is_(True),
         )
         .order_by(TradeObservation.trade_value_usd.desc())
         .all()
@@ -237,6 +249,7 @@ def get_trade_flows(
         TradeObservation.hs_code == hs_code,
         TradeObservation.flow == flow.upper(),
         TradeObservation.period == period,
+        TradeObservation.is_active.is_(True),
     )
     if reporter:
         q = q.filter(TradeObservation.reporter_iso2 == reporter.upper())
@@ -265,7 +278,7 @@ def get_trade_flows(
                 import_dependency_pct=o.import_dependency_pct,
                 supplier_concentration_hhi=o.supplier_concentration_hhi,
                 is_reexport_hub=c.is_reexport_hub if c else False,
-                source=o.source,
+                source=f"{o.source} ({o.data_status})",
                 source_updated_at=o.source_updated_at,
             )
         )
@@ -291,7 +304,11 @@ def compare_tariffs(
 ):
     rows = (
         db.query(TariffRate)
-        .filter(TariffRate.hs_code == hs_code, TariffRate.exporter_iso2 == origin.upper())
+        .filter(
+            TariffRate.hs_code == hs_code,
+            TariffRate.exporter_iso2 == origin.upper(),
+            TariffRate.is_active.is_(True),
+        )
         .all()
     )
     hs = db.query(HSCode).filter(HSCode.code == hs_code).first()
@@ -300,7 +317,7 @@ def compare_tariffs(
 
     items: list[TariffComparisonItem] = []
     for t in rows:
-        mfn, eff, ag_name, ag_status, elig = resolve_effective_tariff(
+        mfn, eff, ag_name, ag_status, elig, d_status, d_source, d_ret = resolve_effective_tariff_with_meta(
             db, origin, t.importer_iso2, hs_code, apply_preferential_fta
         )
         imp = country_map.get(t.importer_iso2)
@@ -325,6 +342,9 @@ def compare_tariffs(
                 ntm_requirements=t.ntm_requirements or [],
                 quota_note=t.quota_note,
                 cbam_covered=is_eu_cbam,
+                data_status=d_status,
+                source=d_source,
+                retrieved_at=d_ret,
             )
         )
     return items
@@ -377,7 +397,11 @@ def list_companies(
 
 
 @router.post("/companies", response_model=CompanyProfile, tags=["Buyer & Seller"])
-def register_company(req: CompanyCreateRequest, db: Session = Depends(get_db)):
+def register_company(
+    req: CompanyCreateRequest,
+    db: Session = Depends(get_db),
+    actor: ActorContext = Depends(get_actor_context),
+):
     reg_refs: dict[str, object] = {}
     if req.country_iso2.upper() == "IN":
         if req.iec_or_reg_id:
@@ -388,8 +412,10 @@ def register_company(req: CompanyCreateRequest, db: Session = Depends(get_db)):
         reg_refs["registry_id"] = req.iec_or_reg_id
 
     verified = bool(req.iec_or_reg_id and req.dpdp_consent_verified)
+    comp_id = f"comp_{req.country_iso2.lower()}_{uuid.uuid4().hex[:6]}"
     comp = Company(
-        id=f"comp_{req.country_iso2.lower()}_{uuid.uuid4().hex[:6]}",
+        id=comp_id,
+        tenant_id=comp_id,
         name=req.name,
         country_iso2=req.country_iso2.upper(),
         role=req.role,
@@ -407,6 +433,7 @@ def register_company(req: CompanyCreateRequest, db: Session = Depends(get_db)):
         last_updated=datetime.now(timezone.utc).strftime("%Y-%m-%d"),
     )
     db.add(comp)
+    write_audit_log(db, actor, "REGISTER_COMPANY", "company", comp.id, {"role": comp.role})
     db.commit()
     db.refresh(comp)
     return CompanyProfile(
@@ -423,14 +450,20 @@ def register_company(req: CompanyCreateRequest, db: Session = Depends(get_db)):
 
 
 @router.post("/companies/{company_id}/verify", tags=["Buyer & Seller"])
-def verify_company_kyb(company_id: str, db: Session = Depends(get_db)):
+def verify_company_kyb(
+    company_id: str,
+    db: Session = Depends(get_db),
+    actor: ActorContext = Depends(get_actor_context),
+):
     comp = db.query(Company).filter(Company.id == company_id).first()
     if not comp:
         raise HTTPException(status_code=404, detail="Company not found")
+    assert_org_access(actor, {comp.tenant_id, comp.id}, "verify KYB for another organization")
     comp.verification_status = "verified_kyb"
     comp.sanctions_status = "clear"
     comp.risk_score = min(comp.risk_score, 15.0)
     comp.last_updated = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    write_audit_log(db, actor, "VERIFY_KYB", "company", comp.id, {"status": "verified_kyb"})
     db.commit()
     return {
         "company_id": comp.id,
@@ -467,12 +500,18 @@ def list_rfqs(hs_code: str | None = Query(default=None), db: Session = Depends(g
 
 
 @router.post("/rfqs", tags=["Buyer & Seller"])
-def create_rfq(req: RFQCreateRequest, db: Session = Depends(get_db)):
+def create_rfq(
+    req: RFQCreateRequest,
+    db: Session = Depends(get_db),
+    actor: ActorContext = Depends(get_actor_context),
+):
     buyer = db.query(Company).filter(Company.id == req.buyer_company_id).first()
     if not buyer:
         raise HTTPException(status_code=404, detail="Buyer company not found")
+    assert_org_access(actor, {buyer.tenant_id, buyer.id}, "create an RFQ on behalf of another organization")
     rfq = RFQ(
         id=f"rfq_{uuid.uuid4().hex[:8]}",
+        tenant_id=buyer.tenant_id,
         buyer_company_id=req.buyer_company_id,
         hs_code=req.hs_code,
         title=req.title,
@@ -485,16 +524,35 @@ def create_rfq(req: RFQCreateRequest, db: Session = Depends(get_db)):
         status="open",
     )
     db.add(rfq)
+    write_audit_log(db, actor, "CREATE_RFQ", "rfq", rfq.id, {"hs_code": rfq.hs_code})
     db.commit()
     db.refresh(rfq)
     return {"id": rfq.id, "status": rfq.status, "title": rfq.title}
 
 
 @router.get("/rfqs/{rfq_id}/quotes", tags=["Buyer & Seller"])
-def list_rfq_quotes(rfq_id: str, db: Session = Depends(get_db)):
+def list_rfq_quotes(
+    rfq_id: str,
+    db: Session = Depends(get_db),
+    actor: ActorContext = Depends(get_actor_context),
+):
+    rfq = db.query(RFQ).filter(RFQ.id == rfq_id).first()
+    if not rfq:
+        raise HTTPException(status_code=404, detail="RFQ not found")
+
     quotes = db.query(Quotation).filter(Quotation.rfq_id == rfq_id).all()
+    if actor.role != "admin" and actor.org_id != rfq.buyer_company_id:
+        # Supplier may only view quotes submitted by their own organization; other buyers are blocked (403)
+        own_quotes = [q for q in quotes if q.supplier_company_id == actor.org_id]
+        if not own_quotes and actor.role == "importer":
+            raise HTTPException(
+                status_code=403,
+                detail="Forbidden (tenant isolation): buyer cannot access another buyer's RFQ quotations.",
+            )
+        quotes = own_quotes
+
     companies = {c.id: c.name for c in db.query(Company).all()}
-    # Confidential seller floor is NEVER exposed in buyer-facing quote listings
+    # Confidential seller floor is NEVER exposed in any quote listing
     return [
         {
             "id": q.id,
@@ -512,15 +570,21 @@ def list_rfq_quotes(rfq_id: str, db: Session = Depends(get_db)):
 
 
 @router.post("/quotes", tags=["Buyer & Seller"])
-def submit_quotation(req: QuotationCreateRequest, db: Session = Depends(get_db)):
+def submit_quotation(
+    req: QuotationCreateRequest,
+    db: Session = Depends(get_db),
+    actor: ActorContext = Depends(get_actor_context),
+):
     rfq = db.query(RFQ).filter(RFQ.id == req.rfq_id).first()
     if not rfq:
         raise HTTPException(status_code=404, detail="RFQ not found")
     supplier = db.query(Company).filter(Company.id == req.supplier_company_id).first()
     if not supplier:
         raise HTTPException(status_code=404, detail="Supplier company not found")
+    assert_org_access(actor, {supplier.tenant_id, supplier.id}, "submit quotation for another supplier")
     q = Quotation(
         id=f"quote_{uuid.uuid4().hex[:8]}",
+        tenant_id=supplier.tenant_id,
         rfq_id=req.rfq_id,
         supplier_company_id=req.supplier_company_id,
         quoted_unit_price_usd=req.quoted_unit_price_usd,
@@ -530,6 +594,7 @@ def submit_quotation(req: QuotationCreateRequest, db: Session = Depends(get_db))
         notes=req.notes,
     )
     db.add(q)
+    write_audit_log(db, actor, "SUBMIT_QUOTATION", "quotation", q.id, {"rfq_id": rfq.id})
     db.commit()
     return {"id": q.id, "rfq_id": q.rfq_id, "status": q.status}
 
@@ -548,8 +613,16 @@ def negotiation_analyze(req: NegotiationAnalysisRequest, db: Session = Depends(g
 
 
 @router.get("/orders", tags=["Trade Execution"])
-def list_trade_orders(db: Session = Depends(get_db)):
-    orders = db.query(TradeOrder).order_by(TradeOrder.created_at.desc()).all()
+def list_trade_orders(
+    db: Session = Depends(get_db),
+    actor: ActorContext = Depends(get_actor_context),
+):
+    q = db.query(TradeOrder).order_by(TradeOrder.created_at.desc())
+    orders = q.all()
+    if actor.role != "admin":
+        orders = [
+            o for o in orders if actor.org_id in {o.buyer_company_id, o.supplier_company_id, o.tenant_id}
+        ]
     companies = {c.id: c.name for c in db.query(Company).all()}
     return [
         {
@@ -574,9 +647,19 @@ def list_trade_orders(db: Session = Depends(get_db)):
 
 
 @router.post("/orders", tags=["Trade Execution"])
-def create_trade_order(req: TradeOrderCreateRequest, db: Session = Depends(get_db)):
+def create_trade_order(
+    req: TradeOrderCreateRequest,
+    db: Session = Depends(get_db),
+    actor: ActorContext = Depends(get_actor_context),
+):
+    assert_org_access(
+        actor,
+        {req.buyer_company_id, req.supplier_company_id},
+        "create a purchase order for unrelated organizations",
+    )
     order = TradeOrder(
         id=f"po_tb_{uuid.uuid4().hex[:6]}",
+        tenant_id=req.buyer_company_id,
         rfq_id=req.rfq_id,
         buyer_company_id=req.buyer_company_id,
         supplier_company_id=req.supplier_company_id,
@@ -596,6 +679,7 @@ def create_trade_order(req: TradeOrderCreateRequest, db: Session = Depends(get_d
         status="po_issued",
     )
     db.add(order)
+    write_audit_log(db, actor, "CREATE_ORDER", "trade_order", order.id, {"value_usd": order.total_contract_value_usd})
     db.commit()
     return {"id": order.id, "total_contract_value_usd": order.total_contract_value_usd, "status": order.status}
 
@@ -659,3 +743,65 @@ def advisor_ask(req: AdvisorQueryRequest, db: Session = Depends(get_db)):
 @router.get("/external/providers-status", tags=["Data Provenance"])
 async def external_providers_status():
     return await fetch_live_external_status()
+
+
+@router.post("/ingestion/comtrade-preview", tags=["Data Provenance"])
+async def trigger_comtrade_preview_ingestion(
+    reporter_iso2: str = Query(default="IN"),
+    hs_code: str = Query(default="850152"),
+    period: str = Query(default="2024"),
+    db: Session = Depends(get_db),
+    actor: ActorContext = Depends(get_actor_context),
+):
+    res = await ingest_comtrade_public_preview(db, reporter_iso2, hs_code, period)
+    write_audit_log(
+        db,
+        actor,
+        "INGEST_EXTERNAL_DATA",
+        "trade_observation",
+        f"{reporter_iso2}:{hs_code}:{period}",
+        res,
+    )
+    db.commit()
+    return res
+
+
+@router.get("/ingestion/snapshots", tags=["Data Provenance"])
+def list_ingestion_snapshots(db: Session = Depends(get_db)):
+    snaps = db.query(RawIngestionSnapshot).order_by(RawIngestionSnapshot.retrieved_at.desc()).limit(20).all()
+    return [
+        {
+            "id": s.id,
+            "provider": s.provider,
+            "query_params": s.query_params,
+            "http_status": s.http_status,
+            "records_ingested": s.records_ingested,
+            "retrieved_at": s.retrieved_at.isoformat(),
+        }
+        for s in snaps
+    ]
+
+
+@router.get("/audit-logs", tags=["Security & Audit"])
+def list_audit_logs(
+    db: Session = Depends(get_db),
+    actor: ActorContext = Depends(get_actor_context),
+):
+    q = db.query(AuditLog).order_by(AuditLog.created_at.desc())
+    rows = q.limit(50).all()
+    if actor.role != "admin":
+        rows = [r for r in rows if r.actor_org_id == actor.org_id]
+    return [
+        {
+            "id": r.id,
+            "actor_user_id": r.actor_user_id,
+            "actor_org_id": r.actor_org_id,
+            "actor_role": r.actor_role,
+            "action": r.action,
+            "resource_type": r.resource_type,
+            "resource_id": r.resource_id,
+            "details": r.details,
+            "created_at": r.created_at.isoformat(),
+        }
+        for r in rows
+    ]

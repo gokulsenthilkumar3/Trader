@@ -241,6 +241,9 @@ export function OpportunityTab({
                       <div className="text-[11px] text-slate-400">
                         {r.agreement_name ?? "MFN Regime"}
                       </div>
+                      <div className="mt-0.5 font-mono text-[9px] text-amber-300/80">
+                        {r.data_status} · {r.classification_version} · {r.source_updated_at}
+                      </div>
                     </td>
                     <td className="px-4 py-3 text-right font-mono text-slate-200">
                       ${(r.import_value_usd / 1e6).toFixed(1)}M

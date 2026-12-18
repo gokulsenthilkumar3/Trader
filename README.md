@@ -1,27 +1,32 @@
- gi# TradeBridge — Global Trade Intelligence & Buyer–Seller Platform (MVP)
+# TradeBridge — Global Trade Intelligence & Buyer–Seller Platform (v0.2)
 
-Full-stack MVP scaffold derived from [Global Trade Intel.txt](./Global%20Trade%20Intel.txt), incorporating 2025–2026 India FTA updates, EU CBAM carbon costing, India Customs Act Section 135AA & DPDP Act compliance, and free trade-data API integration paths.
+Full-stack TradeBridge platform aligned to [Global Trade Intel.txt](./Global%20Trade%20Intel.txt), upgraded for **P0/P1/P2 production readiness**:
 
-## Project Structure
-
-- `backend/` — Python 3.10+ / FastAPI / Pydantic v2 / SQLAlchemy (SQLite for local MVP, Postgres-ready schema), managed with `uv` (`pyproject.toml`).
-  - `app/services/opportunity_engine.py`: 3-pillar scoring (`Market Attractiveness`, `Trade Feasibility`, `Commercial Profitability`) + hidden-opportunity signal detectors (`HIGH_IMPORT_DEPENDENCY`, `IMPORT_PRICE_GAP`, `SUPPLIER_CONCENTRATION`, `DEMAND_ACCELERATION`, `TARIFF_ADVANTAGE`, `FTA_PENDING_UPSIDE`, `RE_EXPORT_HUB_CAUTION`, `CBAM_EXPOSURE`, `BUYER_DEMAND_SIGNAL`).
-  - `app/services/landed_cost.py`: Incoterms 2020 (`EXW`–`DDP`) calculator without double-counting, separate recoverable VAT/GST tracking, preferential FTA validation, and EU CBAM (2026+ financial phase) carbon cost estimation.
-  - `app/services/matching_engine.py`: Weighted 7-factor Trade Match Engine with hard certification filters + neutral negotiation counteroffer assistant that protects confidential seller floors.
-  - `app/services/ai_advisor.py`: Grounded AI Trade Advisor backed by structured trade/tariff/RFQ queries.
-- `frontend/` — Next.js 15 + TypeScript + Tailwind CSS desktop-first trade intelligence console (`Opportunity Engine`, `Landed Cost`, `2026 FTA & CBAM`, `Buyers & Trade Match`, `AI Advisor & Execution`).
+- **Backend (`backend/`):** Python 3.13 + FastAPI + Pydantic v2 + SQLAlchemy 2.x + **Alembic** migrations + **PostgreSQL 18** (`psycopg`) support (with local SQLite fallback for zero-friction dev).
+- **Frontend (`frontend/`):** **Next.js 16** (Active LTS) + React 19 + TypeScript + Tailwind CSS 4 + Zod.
+- **Data Provenance & Versioning (P0/P2):** Every observation, tariff, and opportunity returns explicit `data_status` (`SEEDED_ILLUSTRATIVE` vs. `LIVE_INGESTED_OFFICIAL`), `source`, `source_updated_at`, and `HS2022` revision. Live ingestion (`POST /v1/ingestion/comtrade-preview`) stores raw payloads in `raw_ingestion_snapshots` and appends new `version` rows without overwriting historical data.
+- **Security, Tenant Isolation & Audit (P1):** Organization-level tenant isolation (`X-Org-Id`, `X-Role`, `X-User-Id` OIDC-ready context) protects buyer RFQs/quotations/orders against BOLA/IDOR, hides `confidential_floor_price_usd` from all buyer responses, applies security headers + rate limiting, and writes immutable `audit_logs`.
 
 ## Running Locally
 
-### 1. Backend (FastAPI)
+### Option A: PostgreSQL 18 + Redis (Production-Aligned)
+
+```powershell
+docker compose up -d
+cd backend
+$env:TRADEBRIDGE_DATABASE_URL="postgresql+psycopg://tradebridge:tradebridge_dev_password@localhost:5432/tradebridge"
+uv run alembic upgrade head
+uv run uvicorn app.main:app --reload --port 8000
+```
+
+### Option B: Quick Local Dev (SQLite)
 
 ```powershell
 cd backend
 uv sync
+uv run alembic upgrade head
 uv run uvicorn app.main:app --reload --port 8000
 ```
-
-API docs will be available at `http://127.0.0.1:8000/docs`.
 
 Run tests:
 
@@ -30,11 +35,12 @@ cd backend
 uv run pytest -v
 ```
 
-### 2. Frontend (Next.js)
+### Frontend (Next.js 16)
 
 ```powershell
 cd frontend
 pnpm install
+pnpm build
 pnpm dev
 ```
 

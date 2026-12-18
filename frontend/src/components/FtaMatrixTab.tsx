@@ -99,6 +99,9 @@ export function FtaMatrixTab({ hsCode, tariffs, agreements }: FtaMatrixTabProps)
                   <td className="px-4 py-3">
                     <div className="text-slate-200">{t.agreement_name ?? "No FTA (MFN)"}</div>
                     <div className="text-[11px] text-slate-400">{t.eligibility_status}</div>
+                    <div className="mt-0.5 font-mono text-[9px] text-amber-300/80">
+                      {t.data_status} · {t.retrieved_at}
+                    </div>
                   </td>
                   <td className="max-w-xs px-4 py-3">
                     <div className="text-slate-300">{t.rule_of_origin}</div>

@@ -40,6 +40,7 @@ def find_export_opportunities(
         TradeObservation.hs_code == req.hs_code,
         TradeObservation.flow == "IMPORT",
         TradeObservation.period == "2025",
+        TradeObservation.is_active.is_(True),
     )
     if req.target_markets:
         targets = [c.upper() for c in req.target_markets]
@@ -55,6 +56,7 @@ def find_export_opportunities(
             TradeObservation.hs_code == req.hs_code,
             TradeObservation.flow == "EXPORT",
             TradeObservation.period == "2025",
+            TradeObservation.is_active.is_(True),
         )
         .all()
     )
@@ -286,6 +288,10 @@ def find_export_opportunities(
                 cbam_cost_per_unit_usd=lc.cbam_per_unit_usd,
                 is_reexport_hub=country.is_reexport_hub,
                 customs_disclosure_policy=country.customs_disclosure_policy,
+                data_status=obs.data_status,
+                source=obs.source,
+                source_updated_at=obs.source_updated_at,
+                classification_version=obs.classification_version,
                 scores=OpportunityScoreBreakdown(
                     market_attractiveness=market_attractiveness,
                     trade_feasibility=trade_feasibility,
@@ -296,7 +302,7 @@ def find_export_opportunities(
                     estimated_unit_margin_usd=unit_margin,
                     estimated_total_profit_usd=total_profit,
                     margin_pct=margin_pct,
-                    confidence="medium" if obs.source.startswith("SEED") else "high",
+                    confidence="medium" if obs.data_status == "SEEDED_ILLUSTRATIVE" else "high",
                 ),
                 signals=signals,
                 rationale=rationale,

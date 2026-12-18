@@ -364,7 +364,8 @@ export function LandedCostTab({
                   Line-Item Cost Waterfall ({loading ? "Updating..." : `${displayCurrency} · FX ${fx}`})
                 </h3>
                 <span className="text-[11px] text-slate-400">
-                  Benchmark Buyer Price: {fmt(result.benchmark_buyer_price_usd)}/unit
+                  Tariff: {result.tariff_data_status} ({result.tariff_retrieved_at}) · Benchmark:{" "}
+                  {fmt(result.benchmark_buyer_price_usd)}/unit
                 </span>
               </div>
               <table className="w-full text-left text-xs">

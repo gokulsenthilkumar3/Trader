@@ -8,7 +8,6 @@ from app.schemas.trade import (
     LandedCostResponse,
 )
 
-# Approximate bilateral sea freight USD/kg baselines from India (illustrative logistics benchmark)
 FREIGHT_USD_PER_KG_BY_DEST: dict[str, float] = {
     "AE": 0.22,
     "OM": 0.24,
@@ -22,7 +21,6 @@ FREIGHT_USD_PER_KG_BY_DEST: dict[str, float] = {
     "BR": 0.58,
 }
 
-# Approximate FX multipliers from USD to display currency (illustrative benchmark)
 USD_TO_DISPLAY_FX: dict[DisplayCurrency, float] = {
     "USD": 1.0,
     "INR": 84.75,
@@ -32,25 +30,36 @@ USD_TO_DISPLAY_FX: dict[DisplayCurrency, float] = {
 }
 
 
-def resolve_effective_tariff(
+def resolve_effective_tariff_with_meta(
     db: Session,
     origin: str,
     dest: str,
     hs_code: str,
     apply_preferential_fta: bool,
-) -> tuple[float, float, str | None, str | None, str]:
-    """Return (mfn_pct, effective_duty_pct, agreement_name, agreement_status, eligibility_status)."""
+) -> tuple[float, float, str | None, str | None, str, str, str, str]:
+    """Return tariff rates + provenance: (mfn, eff, ag_name, ag_status, elig, data_status, source, retrieved_at)."""
     tariff = (
         db.query(TariffRate)
         .filter(
             TariffRate.exporter_iso2 == origin.upper(),
             TariffRate.importer_iso2 == dest.upper(),
             TariffRate.hs_code == hs_code,
+            TariffRate.is_active.is_(True),
         )
+        .order_by(TariffRate.version.desc())
         .first()
     )
     if not tariff:
-        return 5.0, 5.0, None, None, "mfn_fallback_estimate"
+        return (
+            5.0,
+            5.0,
+            None,
+            None,
+            "mfn_fallback_estimate",
+            "ESTIMATED_FALLBACK",
+            "TRADEBRIDGE_DEFAULT_MFN_ESTIMATE",
+            "2026-12-18",
+        )
 
     agreement_name = None
     agreement_status = None
@@ -75,7 +84,23 @@ def resolve_effective_tariff(
         agreement_name,
         agreement_status,
         tariff.eligibility_status,
+        tariff.data_status,
+        tariff.source,
+        tariff.retrieved_at,
     )
+
+
+def resolve_effective_tariff(
+    db: Session,
+    origin: str,
+    dest: str,
+    hs_code: str,
+    apply_preferential_fta: bool,
+) -> tuple[float, float, str | None, str | None, str]:
+    mfn, eff, ag_name, ag_status, elig, *_ = resolve_effective_tariff_with_meta(
+        db, origin, dest, hs_code, apply_preferential_fta
+    )
+    return mfn, eff, ag_name, ag_status, elig
 
 
 def calculate_landed_cost(db: Session, req: LandedCostRequest) -> LandedCostResponse:
@@ -91,6 +116,7 @@ def calculate_landed_cost(db: Session, req: LandedCostRequest) -> LandedCostResp
             TradeObservation.reporter_iso2 == dest,
             TradeObservation.hs_code == req.hs_code,
             TradeObservation.flow == "IMPORT",
+            TradeObservation.is_active.is_(True),
         )
         .order_by(TradeObservation.period.desc())
         .first()
@@ -101,7 +127,6 @@ def calculate_landed_cost(db: Session, req: LandedCostRequest) -> LandedCostResp
         warnings.append(f"Destination {dest} not in reference catalog; using 15% default VAT.")
     vat_pct = dest_country.standard_vat_pct if dest_country else 15.0
 
-    # Base costs (total USD)
     product_total = req.quantity * req.unit_factory_cost_usd
     total_weight_kg = req.quantity * req.unit_weight_kg
     packaging_total = (
@@ -114,9 +139,7 @@ def calculate_landed_cost(db: Session, req: LandedCostRequest) -> LandedCostResp
         if req.inland_freight_total_usd is not None
         else round(max(120.0, total_weight_kg * 0.08), 2)
     )
-    docs_total = (
-        req.export_docs_total_usd if req.export_docs_total_usd is not None else 180.0
-    )
+    docs_total = req.export_docs_total_usd if req.export_docs_total_usd is not None else 180.0
 
     freight_rate = FREIGHT_USD_PER_KG_BY_DEST.get(dest, 0.45)
     intl_freight_total = (
@@ -130,7 +153,16 @@ def calculate_landed_cost(db: Session, req: LandedCostRequest) -> LandedCostResp
     insurance_total = round(cfr_total * (req.insurance_pct_of_cif / 100.0), 2)
     cif_total = cfr_total + insurance_total
 
-    mfn_pct, effective_duty_pct, ag_name, ag_status, _ = resolve_effective_tariff(
+    (
+        mfn_pct,
+        effective_duty_pct,
+        ag_name,
+        ag_status,
+        _elig,
+        tariff_status,
+        tariff_source,
+        tariff_retrieved,
+    ) = resolve_effective_tariff_with_meta(
         db, origin, dest, req.hs_code, req.apply_preferential_fta
     )
 
@@ -281,6 +313,9 @@ def calculate_landed_cost(db: Session, req: LandedCostRequest) -> LandedCostResp
         cbam_per_unit_usd=round(cbam_total / req.quantity, 2),
         applicable_duty_pct=effective_duty_pct,
         agreement_used=ag_name,
+        tariff_data_status=tariff_status,
+        tariff_source=tariff_source,
+        tariff_retrieved_at=tariff_retrieved,
         benchmark_buyer_price_usd=round(benchmark_buyer_unit, 2),
         estimated_gross_spread_total_usd=gross_spread_total,
         estimated_gross_spread_pct=gross_spread_pct,

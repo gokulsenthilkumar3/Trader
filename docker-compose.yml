@@ -1,0 +1,26 @@
+services:
+  postgres:
+    image: postgres:18-alpine
+    container_name: tradebridge-postgres
+    environment:
+      POSTGRES_USER: tradebridge
+      POSTGRES_PASSWORD: tradebridge_dev_password
+      POSTGRES_DB: tradebridge
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tradebridge"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: tradebridge-redis
+    ports:
+      - "6379:6379"
+
+volumes:
+  pgdata:

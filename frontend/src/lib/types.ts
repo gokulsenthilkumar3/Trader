@@ -85,6 +85,10 @@ export interface MarketOpportunityResult {
   cbam_cost_per_unit_usd: number;
   is_reexport_hub: boolean;
   customs_disclosure_policy: string;
+  data_status: string;
+  source: string;
+  source_updated_at: string;
+  classification_version: string;
   scores: {
     market_attractiveness: number;
     trade_feasibility: number;
@@ -137,6 +141,9 @@ export interface LandedCostResponse {
   cbam_per_unit_usd: number;
   applicable_duty_pct: number;
   agreement_used: string | null;
+  tariff_data_status: string;
+  tariff_source: string;
+  tariff_retrieved_at: string;
   benchmark_buyer_price_usd: number;
   estimated_gross_spread_total_usd: number;
   estimated_gross_spread_pct: number;
@@ -162,6 +169,9 @@ export interface TariffComparisonItem {
   ntm_requirements: string[];
   quota_note: string;
   cbam_covered: boolean;
+  data_status: string;
+  source: string;
+  retrieved_at: string;
 }
 
 export interface TradeAgreementItem {
