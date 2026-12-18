@@ -1,7 +1,7 @@
 "use client";
 
+import { Panel, StatusBadge } from "@/components/ui";
 import type { TariffComparisonItem, TradeAgreementItem } from "@/lib/types";
-import { CheckCircle2, Clock, FileCheck2, ShieldAlert } from "lucide-react";
 
 interface FtaMatrixTabProps {
   hsCode: string;
@@ -11,130 +11,115 @@ interface FtaMatrixTabProps {
 
 export function FtaMatrixTab({ hsCode, tariffs, agreements }: FtaMatrixTabProps) {
   return (
-    <div className="space-y-6">
-      <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-5">
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 className="flex items-center gap-2 text-sm font-semibold text-slate-100">
-              <FileCheck2 className="h-4 w-4 text-sky-400" />
-              2025–2026 India Free Trade Agreement Status Tracker
-            </h2>
-            <p className="text-xs text-slate-400">
-              Live status distinction between agreements In Force vs Signed &amp; Pending Ratification
-            </p>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
-          {agreements.map((ag) => (
-            <div
-              key={ag.id}
-              className="rounded-lg border border-slate-800 bg-slate-950/70 p-4 text-xs"
-            >
-              <div className="flex items-start justify-between gap-2">
-                <div className="font-semibold text-slate-100">{ag.name}</div>
-                <span
-                  className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium ${
-                    ag.status === "in_force"
-                      ? "bg-emerald-500/15 text-emerald-300"
-                      : "bg-amber-500/15 text-amber-300"
-                  }`}
-                >
-                  {ag.status === "in_force" ? (
-                    <CheckCircle2 className="h-2.5 w-2.5" />
-                  ) : (
-                    <Clock className="h-2.5 w-2.5" />
-                  )}
-                  {ag.status === "in_force" ? "In Force" : "Signed / Pending"}
-                </span>
-              </div>
-              <div className="mt-1 font-mono text-[11px] text-sky-400">
-                {ag.effective_date} · Partners: {ag.partner_iso2_list.join(", ")}
-              </div>
-              <p className="mt-2 text-[11px] leading-relaxed text-slate-400">{ag.summary}</p>
-            </div>
-          ))}
-        </div>
-      </div>
-
-      <div className="overflow-hidden rounded-xl border border-slate-800 bg-slate-900/70">
-        <div className="border-b border-slate-800 px-5 py-3.5">
-          <h3 className="text-sm font-semibold text-slate-100">
-            HS {hsCode} — Country Tariff, Rules of Origin, Quotas &amp; NTM Compliance Matrix
-          </h3>
-        </div>
+    <div className="space-y-4">
+      <Panel
+        noPadding
+        title="2025–2026 India trade agreements"
+        subtitle="Effective agreements vs. signed pacts pending formal ratification"
+      >
         <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
-            <thead className="border-b border-slate-800 bg-slate-950/60 text-[11px] uppercase text-slate-400">
-              <tr>
-                <th className="px-4 py-3">Importer</th>
-                <th className="px-4 py-3 text-right">MFN Duty</th>
-                <th className="px-4 py-3 text-right">FTA Duty</th>
-                <th className="px-4 py-3 text-right">Applied Now</th>
-                <th className="px-4 py-3">Agreement &amp; Eligibility</th>
-                <th className="px-4 py-3">Rule of Origin &amp; Certificates</th>
-                <th className="px-4 py-3">Quotas, NTMs &amp; CBAM</th>
+          <table className="w-full border-collapse text-left text-[13px]">
+            <thead className="border-b border-[#E1E6E8] bg-[#F9FAFA] text-[11px] font-semibold uppercase tracking-wide text-[#687887]">
+              <tr className="h-10">
+                <th className="px-4">Agreement</th>
+                <th className="px-4">Partners</th>
+                <th className="px-4">Status</th>
+                <th className="px-4">Effective / Signed</th>
+                <th className="px-4">Scope summary</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-800/70">
+            <tbody className="divide-y divide-[#E1E6E8]">
+              {agreements.map((ag) => (
+                <tr key={ag.id} className="h-12 hover:bg-[#F4F5F3]/70">
+                  <td className="px-4 font-medium text-[#263746]">{ag.name}</td>
+                  <td className="px-4 tabular-nums text-[#687887]">
+                    {ag.partner_iso2_list.join(", ")}
+                  </td>
+                  <td className="px-4">
+                    <StatusBadge tone={ag.status === "in_force" ? "positive" : "warning"}>
+                      {ag.status === "in_force" ? "In force" : "Signed · Pending"}
+                    </StatusBadge>
+                  </td>
+                  <td className="px-4 tabular-nums text-[#263746]">{ag.effective_date}</td>
+                  <td className="max-w-md px-4 text-[12px] text-[#687887]">{ag.summary}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </Panel>
+
+      <Panel
+        noPadding
+        title={`HS ${hsCode} — Tariff, rules of origin & NTM matrix`}
+        subtitle="Spreadsheet comparison of MFN vs. preferential duties, required certificates, TRQs, and EU CBAM exposure"
+      >
+        <div className="overflow-x-auto">
+          <table className="w-full border-collapse text-left text-[13px]">
+            <thead className="border-b border-[#E1E6E8] bg-[#F9FAFA] text-[11px] font-semibold uppercase tracking-wide text-[#687887]">
+              <tr className="h-10">
+                <th className="px-4">Importer</th>
+                <th className="px-4 text-right">MFN duty</th>
+                <th className="px-4 text-right">FTA duty</th>
+                <th className="px-4 text-right">Applied</th>
+                <th className="px-4">Agreement &amp; status</th>
+                <th className="px-4">Rule of origin &amp; certificates</th>
+                <th className="px-4">Quotas, NTMs &amp; CBAM</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#E1E6E8]">
               {tariffs.map((t) => (
-                <tr key={`${t.exporter_iso2}-${t.importer_iso2}`} className="hover:bg-slate-800/30">
-                  <td className="px-4 py-3 font-semibold text-slate-100">
+                <tr key={`${t.exporter_iso2}-${t.importer_iso2}`} className="h-14 hover:bg-[#F4F5F3]/70">
+                  <td className="px-4 font-medium text-[#263746]">
                     {t.importer_name}{" "}
-                    <span className="ml-1 text-[10px] font-normal text-slate-400">
+                    <span className="text-[11px] font-normal text-[#687887]">
                       {t.importer_iso2}
                     </span>
                   </td>
-                  <td className="px-4 py-3 text-right font-mono text-slate-300">
+                  <td className="px-4 text-right tabular-nums text-[#687887]">
                     {t.mfn_duty_pct.toFixed(1)}%
                   </td>
-                  <td className="px-4 py-3 text-right font-mono text-emerald-400">
+                  <td className="px-4 text-right tabular-nums font-medium text-[#438675]">
                     {t.preferential_duty_pct !== null
                       ? `${t.preferential_duty_pct.toFixed(1)}%`
                       : "—"}
                   </td>
-                  <td className="px-4 py-3 text-right font-mono font-semibold text-sky-300">
+                  <td className="px-4 text-right tabular-nums font-semibold text-[#37688A]">
                     {t.effective_duty_pct.toFixed(1)}%
                   </td>
-                  <td className="px-4 py-3">
-                    <div className="text-slate-200">{t.agreement_name ?? "No FTA (MFN)"}</div>
-                    <div className="text-[11px] text-slate-400">{t.eligibility_status}</div>
-                    <div className="mt-0.5 font-mono text-[9px] text-amber-300/80">
-                      {t.data_status} · {t.retrieved_at}
+                  <td className="px-4">
+                    <div className="text-[#263746]">{t.agreement_name ?? "No FTA (MFN)"}</div>
+                    <div className="text-[11px] text-[#687887]">
+                      {t.eligibility_status} · {t.data_status}
                     </div>
                   </td>
-                  <td className="max-w-xs px-4 py-3">
-                    <div className="text-slate-300">{t.rule_of_origin}</div>
+                  <td className="max-w-xs px-4 py-2">
+                    <div className="text-[12px] text-[#263746]">{t.rule_of_origin}</div>
                     <div className="mt-1 flex flex-wrap gap-1">
                       {t.required_certificates.map((c) => (
-                        <span
-                          key={c}
-                          className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300"
-                        >
+                        <StatusBadge key={c} tone="neutral">
                           {c}
-                        </span>
+                        </StatusBadge>
                       ))}
                     </div>
                   </td>
-                  <td className="max-w-xs px-4 py-3">
+                  <td className="max-w-xs px-4 py-2">
                     {t.cbam_covered && (
-                      <span className="mb-1 inline-flex items-center gap-1 rounded bg-rose-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-rose-300">
-                        <ShieldAlert className="h-3 w-3" /> EU CBAM 2026+
-                      </span>
+                      <div className="mb-1">
+                        <StatusBadge tone="risk">EU CBAM 2026+</StatusBadge>
+                      </div>
                     )}
-                    <div className="text-[11px] font-medium text-amber-300/90">{t.quota_note}</div>
-                    <ul className="mt-0.5 list-inside list-disc text-[11px] text-slate-400">
-                      {t.ntm_requirements.map((n) => (
-                        <li key={n}>{n}</li>
-                      ))}
-                    </ul>
+                    <div className="text-[11px] font-medium text-[#94662B]">{t.quota_note}</div>
+                    <div className="text-[11px] text-[#687887]">
+                      {t.ntm_requirements.join(" · ")}
+                    </div>
                   </td>
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
-      </div>
+      </Panel>
     </div>
   );
 }

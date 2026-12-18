@@ -1,28 +1,42 @@
 @import "tailwindcss";
 
 :root {
-  --bg-canvas: #070b14;
-  --bg-panel: #0d1424;
-  --bg-elevated: #121c33;
-  --border-subtle: #1e293b;
-  --accent: #38bdf8;
+  --tb-canvas: #f4f5f3;
+  --tb-surface: #ffffff;
+  --tb-surface-muted: #f9fafa;
+  --tb-text-primary: #263746;
+  --tb-text-secondary: #687887;
+  --tb-primary: #37688a;
+  --tb-primary-hover: #2c5470;
+  --tb-positive: #438675;
+  --tb-warning: #c18a45;
+  --tb-risk: #b75f5b;
+  --tb-border: #e1e6e8;
 }
 
 body {
-  background-color: var(--bg-canvas);
-  color: #e2e8f0;
-  font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  background-color: var(--tb-canvas);
+  color: var(--tb-text-primary);
+  font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
 }
 
-/* Custom thin dark scrollbars for dense trade tables */
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle enterprise scrollbars */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
 ::-webkit-scrollbar-track {
-  background: #0b1120;
+  background: #f4f5f3;
 }
 ::-webkit-scrollbar-thumb {
-  background: #334155;
+  background: #cbd5dc;
   border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #9fb0bc;
 }
