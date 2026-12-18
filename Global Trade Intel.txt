@@ -1,0 +1,1344 @@
+# **Product concept: Global Trade Intelligence & Buyer–Seller Matching Platform**
+
+What you're describing is much bigger than a normal import-export marketplace.
+
+You're describing a platform that understands **where products are available, where they are needed, what they cost in different countries, which trade agreements apply, who is buying, who is selling, and how to make a profitable international trade connection.**
+
+I would approach this as a combination of:
+
+1. International trade intelligence.
+2. Global buyer and supplier discovery.
+3. Cross-country price comparison.
+4. Free Trade Agreement (FTA) and tariff intelligence.
+5. Import substitution and export opportunity discovery.
+6. B2B marketplace and buyer–seller communication.
+7. Trade transaction and logistics assistance.
+
+My suggested product name for now:
+
+# **TradeBridge**
+
+GLOBAL TRADE INTELLIGENCE
+
+Concept
+
+# **Find the right market. Make the right trade.**
+
+Discover global demand, compare landed costs, identify trade advantages, and connect verified buyers with suppliers.
+
+Market intelligence
+
+Buyer matching
+
+FTA intelligence
+
+Trade execution
+
+Working product name and visual direction, not a checked trademark.
+
+## **1. The problem your application solves**
+
+Let's use an example.
+
+Suppose you manufacture a product in India and sell it to another country.
+
+- Your Indian selling price is ₹100 per unit.
+- Your product reaches Country A at ₹130 after transport and other costs.
+- Country A sells a comparable product to Country B for ₹220.
+- Country B is importing the same product from Country A at a much higher price.
+- You might be able to export directly from India to Country B for ₹155 landed cost.
+
+The opportunity is to identify Country B as a potential direct export market, rather than automatically using Country A as your destination.
+
+**Illustrative trade opportunity**
+
+Current supplier
+
+**Country A**
+
+# **₹220**
+
+Buyer purchase price
+
+Potential supplier
+
+**India**
+
+# **₹155**
+
+Potential landed price
+
+**Potential buyer saving**
+
+# **29.5%**
+
+Illustrative numbers, not actual market quotations. Assumes comparable quality, specification and delivery terms.
+
+The application should identify these opportunities automatically.
+
+But there is one important distinction:
+
+**A low export price does not automatically mean a profitable trade.**
+
+You need to account for:
+
+- Product quality and specifications.
+- Tariffs and preferential tariff eligibility.
+- Rules of origin.
+- Freight and insurance.
+- Customs duties and taxes.
+- Certification and compliance.
+- Currency conversion.
+- Payment risk.
+- Delivery time.
+- Buyer creditworthiness.
+- Supplier capacity.
+
+This is where your application becomes valuable.
+
+## **2. The core product: eight major modules**
+
+[Global Trade Data, Import Export Data & Global Customs Data | ADAMftd](https://images.openai.com/static-rsc-4/2TMtGP6pJg4O8gdyi514d1APUDS8EM7INwEkCsC5nY8GPP9VF7X6VacUpe4IJdl6YJrAKzGAcsi-v10ExOvpAHetB0yRoAehADQNFKj8OAv8bimm05fl5WBwi0LQ_u7bf3DPzX8Tmawg1fsKWstUmyOu3p56WMR_MzdlpZTIx-E?purpose=inline)
+
+**01. Global Trade Intelligence**
+
+Show what every country imports and exports, product quantities, annual values, trade partners, growth and market share.
+
+[MosHome 2027: Home Decor Trade Show & Exhibition](https://images.openai.com/static-rsc-4/e4nvxjS8bHFpaWKterORspRJYekViKzyjHr1Cu7jtfa2K46Bw79OTPE-XrmLM5DhdGBhGCY-aP30bXqgZBOvIbmHr0N3UoY3TjQFEWYnRGm4E7-mHrBAJkyIQJYJ0hFYJRdfkPs1nfdLRQaHWTziLg_7lKoHGcM61_VTKQ-mz2E?purpose=inline)
+
+**02. Buyer–Seller Intelligence**
+
+Find manufacturers, exporters, importers, distributors, wholesalers, verified buyers and suppliers.
+
+[Ocean Freight Forwarding | FCL Shipping | Flexport Sea Freight](https://images.openai.com/static-rsc-4/AkX_sRJfoQFiciAMtdpi2h6KVZ3mCoUlk8vEu4YCHWDmPkAZDxznK2a-HJKRb9zAH66yQ9W9ikh6j40s8QzyRipB35MsuGtRhrWSaCEEyzB3mb-P6WbcawlD4BX9qrp4TMYFhbDOdiKdTLxXYDoCaUJM7XLzsuI-t_fRRsPAnrU?purpose=inline)
+
+**03. Global Price Comparison**
+
+Compare factory price, export price, import price, wholesale price, freight, duties and final landed cost.
+
+[KCS FTA PORTAL](https://images.openai.com/static-rsc-4/4o-oDIOSkPhVJMTN0F9_TEtRHdCtD_k_W6JoZBgj83uShbgxoABfkMpyg-zoUd6D_DmnAlhv1NEBccQ9xFTeqR9S0hCUj6XkCk_-RFwJ34KJKRJa8jmJp2ndoK7FgLkxmk3FLGQONnteDjtd8SIEnXYxxrFt_TTyy7EuA8TZaXc?purpose=inline)
+
+**04. FTA & Tariff Intelligence**
+
+Find trade agreements, preferential duty rates, rules of origin, quotas, restrictions and product-specific requirements.
+
+[India vs Vietnam vs China: Where Should Importers Source in 2026? | Taraka International](https://images.openai.com/static-rsc-4/H8H4cn3wzfOdhtWlzbB4XHhnD0Vwd5J_7YbyhgE5p6LKOtfsmpwoddbYhNlUYIStSmqQAieuL-sa1_8kIe3A-_a2xLnWRbm5jcBvibTaml14UJbKPDUmvaSeQ4hv5vsOSgyaNMRH2G6DVujiCNMIUk1TLGosWDc4q-MRY8qRbb8?purpose=inline)
+
+**05. Market Opportunity Finder**
+
+Find countries where demand is high, supply is low, prices are attractive and Indian suppliers can compete.
+
+[India Import Documentation and Compliance Guide | Taraka International](https://images.openai.com/static-rsc-4/nUQGtDMf0WY44INpjVR5P5WaftUHyldahIbZ2g6hShGZyoRoWx-gbZlgYmGEH2TR7NvxsMMrdPDP8G6HBHKxpa0vKtsX2IQzxhEvRe-1lLqc_6qzWiVcrIVEFC4cL8PIoVEg2SauaqoFoz5SGNS7sWufXC9LbVKe1YVtQlta1dQ?purpose=inline)
+
+**06. Trade Execution**
+
+RFQs, quotations, purchase orders, documentation, shipping, customs and payment workflows.
+
+[AI-Powered Payment Agent for Fintech Platforms](https://images.openai.com/static-rsc-4/MUeBnRF9WgVqtYU65ITQSkW_3cVMTZCUkaepBJpRqoOf-bmqbuVegiujuG0ZDMYdztTGz5gWYNHtThlZHO49OmaCq5SbVoMkrqm2wCLKR4lNZXks8ZTh2mQjNm4ApLBFhM-iQupbDOLbVo9KMeW9KYKBbpiaKm0A5LlG0YaXaJQ?purpose=inline)
+
+**07. Risk & Profit Intelligence**
+
+Buyer verification, supplier verification, payment risk, currency risk, estimated margins and trade feasibility.
+
+[AI and Analytics: Solving Business Challenges with Generative AI](https://images.openai.com/static-rsc-4/xvqHaufyR37GNSJc_OHKjKtHoHdpOZMU3QBwn5ovbp6ksmPsZ2x2UfI7rmzbtjyNsyfHxkfYco6gp9ZcoXfuvm3DO2GulrXZBeir1pC_FqGleBDUgAj5NzaGp3IxTOaPXJ49SUQfcx-KHYAcUVBBVH4uEGmSSG4tFEeC2ldu6sc?purpose=inline)
+
+**08. AI Trade Advisor**
+
+Explain where to export, whom to approach, what price to quote and what requirements must be met.
+
+## **3. The most important feature: Global Trade Opportunity Engine**
+
+This should be the heart of the application.
+
+It should answer one question:
+
+**"I manufacture or supply this product in India. Which country should I sell it to, and why?"**
+
+The user should not need to manually search 100 countries.
+
+### **How the opportunity engine works**
+
+**Indian manufacturer / exporter**
+
+Product: Industrial electrical motors
+
+**Step 1 — Product intelligence**
+
+- Identify HS code.
+- Identify product specifications.
+- Determine Indian export value.
+- Determine global demand.
+
+**Step 2 — Global market discovery**
+
+- Which countries import this product?
+- Who are their existing suppliers?
+- What prices do they pay?
+- Is their import demand growing?
+
+**Step 3 — Trade advantage**
+
+- India vs competitor supplier pricing.
+- FTA tariff advantage.
+- Freight and landed cost.
+- Rules of origin.
+- Product compliance.
+
+**Step 4 — Opportunity ranking**
+
+Core engine
+
+Market A
+
+**High potential**
+
+Market B
+
+**High potential**
+
+Market C
+
+**Medium potential**
+
+**Find actual buyers**
+
+Contact, RFQ, quotation and trade negotiation.
+
+### **What the system should compare**
+
+Imagine an Indian company exporting industrial motors.
+
+| Information           | India   | Country A | Country B |
+| --------------------- | ------- | --------- | --------- |
+| Product export price  | ₹10,000 | ₹12,000   | ₹15,000   |
+| Import demand         | —       | High      | Very high |
+| Import growth         | —       | 4%        | 18%       |
+| Import suppliers      | —       | Multiple  | Few       |
+| Import duty           | —       | 10%       | 2%        |
+| Estimated freight     | —       | ₹1,000    | ₹1,500    |
+| Estimated landed cost | —       | ₹14,300   | ₹16,800   |
+
+These are illustrative figures.
+
+The platform would discover that Country B might be the better opportunity even though shipping there costs more.
+
+### **Critical feature: identify hidden trade opportunities**
+
+You should implement these detection mechanisms:
+
+| Detection               | What it identifies                                                 |
+| ----------------------- | ------------------------------------------------------------------ |
+| High import dependency  | Countries relying heavily on imported products                     |
+| Import price gap        | Markets paying significantly more than comparable supplier markets |
+| Supplier concentration  | Markets depending on one or two suppliers                          |
+| Demand acceleration     | Products whose import demand is growing                            |
+| Tariff advantage        | Markets where Indian products receive preferential treatment       |
+| Competitor weakness     | Suppliers with expensive or unreliable supply                      |
+| Re-export opportunities | Products routed through intermediary countries                     |
+| Domestic production gap | Countries that lack enough local manufacturing                     |
+| Seasonal demand         | Products with predictable seasonal import demand                   |
+| Buyer demand signals    | RFQs, tenders and publicly available procurement requirements      |
+
+One important technical point: an import value divided by quantity gives a *unit value*, not necessarily the actual price paid by every buyer. The application must compare equivalent HS codes, specifications, grades, Incoterms, shipment dates and currencies. Re-export hubs must also be distinguished from actual final-consumption markets.
+
+## **4. The application UI: what should it look like?**
+
+I would build a desktop-first, enterprise-style application with a powerful global dashboard.
+
+Think of a combination of a Bloomberg-style data interface, a modern B2B marketplace and an international logistics platform.
+
+### **Screen 1 — Global trade dashboard**
+
+## **TradeBridge**
+
+LIVE CONCEPT
+
+# **Global Trade Overview**
+
+India market perspective · Illustrative dashboard data
+
+Export opportunities
+
+# **2,840**
+
++12.4%
+
+Potential buyers
+
+# **18,420**
+
+Across 82 markets
+
+Products tracked
+
+# **6,400**
+
+HS classifications
+
+Potential trade value
+
+# **$4.8B**
+
+Estimated pipeline
+
+**Global trade activity**
+
+[Mid Oceanic Ridge LLC - International Trade & Consulting](https://images.openai.com/static-rsc-4/l3WfGr7hRXUNl3W3bg_yP10OvzrkTExTP4LJpN4bl51x6Xgv9egu96jlHUpBmZ0w6muryriNxks9VRJDdX6gxgBhBfb7jieps9p30A6gJ0LgLF1i7oQAygYy6ITzSABjfhvdvpsLoypKHvaVcb4Dq6TT0qJXC9eRY4-uZWDMGnc?purpose=inline)
+
+[midoceanicllc.com](https://midoceanicllc.com/?utm_source=chatgpt.com)
+
+Illustrative map concept. Production map would display sourced trade flows, selected products and market filters.
+
+**Top export opportunities**
+
+**Industrial machinery**
+
+Germany · Low tariff scenario
+
+High demand
+
+**Pharmaceuticals**
+
+Brazil · Market entry review
+
+Growing demand
+
+**Electrical components**
+
+Vietnam · Supplier gap
+
+High demand
+
+### **Screen 2 — Product intelligence**
+
+This is where the user enters a product and gets its global trade profile.
+
+## **Product Explorer**
+
+Product name
+
+Exporting countryIndia
+
+Target marketAll countries
+
+HS code (editable)
+
+Analyse global market&#x20;
+
+This is a UI prototype; the search action generates an analysis request, not a live trade-data query.
+
+The result page should show:
+
+- Global export and import value.
+- Top 20 importing countries.
+- Top 20 exporting countries.
+- Average import unit value.
+- Monthly and yearly price trends.
+- Country-wise tariff rates.
+- Competitor supplier countries.
+- Buyer and supplier directories.
+- Potential export profit.
+- FTA benefits and product restrictions.
+
+### **Screen 3 — Compare countries**
+
+**Market Comparison**
+
+Illustrative comparison for a hypothetical Indian exporter.
+
+| Metric                | Germany | Brazil  | UAE     |
+| --------------------- | ------- | ------- | ------- |
+| Import demand         | High    | High    | Medium  |
+| Demand growth         | 8%      | 12%     | 6%      |
+| Estimated landed cost | ₹16,000 | ₹14,800 | ₹13,900 |
+| Tariff scenario       | 5%      | 10%     | 0%      |
+| Competition           | High    | Medium  | High    |
+| Buyer availability    | High    | Medium  | High    |
+
+**Suggested decision**
+
+Illustrative best match: UAE
+
+Lowest illustrative landed cost. Actual commercial attractiveness also depends on buyer price, demand, product requirements and payment risk.
+
+### **Screen 4 — Buyer intelligence**
+
+This is particularly important. Your application should not stop at showing country-level import statistics.
+
+It should help find the actual organizations purchasing those products.
+
+A buyer profile should contain:
+
+| Field                   | Information                                          |
+| ----------------------- | ---------------------------------------------------- |
+| Company name            | Legal business name                                  |
+| Country                 | Registered country                                   |
+| Business type           | Importer, distributor, wholesaler, manufacturer      |
+| Products purchased      | Product names and HS codes                           |
+| Historical imports      | Value, volume and frequency where lawfully available |
+| Current suppliers       | Publicly disclosed suppliers                         |
+| Buying requirements     | Specifications, grades, certifications               |
+| Estimated annual demand | Data-supported estimate                              |
+| Purchasing contact      | Public business contact                              |
+| Verification            | Registration and identity status                     |
+| Risk                    | Credit, sanctions and fraud indicators               |
+| Last updated            | Source and verification date                         |
+
+Do not promise that all customs records identify buyers. Many countries publish only aggregated statistics, while named shipment records may be restricted, incomplete or commercially licensed. Private buyer demand must be gathered through opted-in RFQs, directories, procurement portals and partnerships.
+
+### **Screen 5 — FTA and tariff intelligence**
+
+This can become a major competitive advantage.
+
+Suppose an Indian exporter wants to sell a product to Japan, Australia, UAE, the EU and the UK.
+
+The application should automatically calculate:
+
+| Market    | MFN duty         | Preferential duty | Agreement               | Eligibility             |
+| --------- | ---------------- | ----------------- | ----------------------- | ----------------------- |
+| Japan     | Product-specific | Product-specific  | India–Japan CEPA        | Verify origin rule      |
+| Australia | Product-specific | Product-specific  | ECTA                    | Verify origin rule      |
+| UAE       | Product-specific | Product-specific  | India–UAE CEPA          | Verify origin rule      |
+| EU        | Product-specific | Product-specific  | Applicable trade regime | Verify agreement status |
+| UK        | Product-specific | Product-specific  | Applicable trade regime | Verify agreement status |
+
+Never assume a product receives a lower tariff simply because an FTA exists. The exact HS tariff line, agreement's implementation status, rules of origin, origin documentation and product-specific conditions matter.
+
+The platform should show:
+
+- Standard MFN tariff.
+- Preferential FTA tariff.
+- Tariff reduction schedule.
+- Rules of origin.
+- Required certificates.
+- Quotas.
+- Safeguards and anti-dumping duties.
+- Sanitary and phytosanitary requirements.
+- Technical standards.
+- Import licences.
+- Country-specific compliance.
+
+## **5. The most important calculation: landed cost and actual profit**
+
+This is what makes the application more than a trade directory.
+
+A seller should be able to calculate how much money they actually make by exporting to a particular country.
+
+### **Landed cost calculator**
+
+The application should calculate:
+
+\\[ \text{Landed Cost} = \text{Product Cost}+ \text{Export Costs}+ \text{Freight}+ \text{Insurance}+ \text{Import Duties}+ \text{Taxes}+ \text{Destination Costs} \\]
+
+For example:
+
+**Example: Indian manufacturer exporting to Germany**
+
+Illustrative calculation · 1,000 units
+
+| Cost component        | Amount        |
+| --------------------- | ------------- |
+| Manufacturing cost    | ₹5,00,000     |
+| Export packaging      | ₹20,000       |
+| Inland transportation | ₹15,000       |
+| Export documentation  | ₹5,000        |
+| International freight | ₹60,000       |
+| Insurance             | ₹5,000        |
+| Customs duty          | ₹30,000       |
+| Destination handling  | ₹15,000       |
+| **Total landed cost** | **₹6,50,000** |
+
+Cost per unit
+
+# **₹650**
+
+Buyer selling price
+
+# **₹850**
+
+Potential gross spread
+
+# **₹2 lakh**
+
+Spread on cost
+
+# **30.77%**
+
+This is a simplified illustrative transaction. It excludes some possible expenses and taxes, and the gross spread is not necessarily the exporter's profit. The application must distinguish seller margin, buyer margin and total supply-chain margin.
+
+### **Make the calculation configurable**
+
+Different users need different financial perspectives.
+
+| Perspective       | What it calculates                    |
+| ----------------- | ------------------------------------- |
+| Manufacturer      | Production cost and factory margin    |
+| Exporter          | FOB price and export margin           |
+| Freight forwarder | Shipping and handling costs           |
+| Importer          | CIF cost, duty, tax and clearance     |
+| Distributor       | Wholesale and distribution margin     |
+| Retailer          | Final selling price and retail margin |
+| End customer      | Final landed purchase price           |
+
+Also support:
+
+- EXW (Ex Works).
+- FCA (Free Carrier).
+- FOB (Free on Board).
+- CFR (Cost and Freight).
+- CIF (Cost, Insurance and Freight).
+- DAP (Delivered at Place).
+- DDP (Delivered Duty Paid).
+
+Use Incoterms 2020 as the default reference, with configurable versions.
+
+**Important:** Avoid double-counting customs duties, VAT/GST and costs already included in CIF or other quoted prices. Show recoverable VAT separately from actual economic costs when applicable.
+
+## **6. Buyer–seller mediator: how to connect both sides**
+
+I would introduce a feature called **Trade Match Engine**.
+
+Instead of just letting a buyer search for sellers, the application should proactively match both parties.
+
+### **Seller workflow**
+
+1. Register company.
+2. Verify business identity.
+3. Upload product catalogue.
+4. Select HS codes.
+5. Provide production capacity.
+6. Enter minimum order quantity.
+7. Enter pricing and currency.
+8. Specify export-ready certifications.
+9. Specify available shipping destinations.
+10. Receive matching buyer enquiries.
+
+### **Buyer workflow**
+
+1. Register business.
+2. Verify company identity.
+3. Specify products required.
+4. Select technical specifications.
+5. Enter quantity and budget.
+6. Select preferred delivery countries.
+7. Specify delivery dates.
+8. Submit RFQ (Request for Quotation).
+9. Receive matching supplier proposals.
+10. Compare quotations.
+
+### **The matching algorithm**
+
+I would initially use a weighted ranking model.
+
+| Matching factor                       | Weight   |
+| ------------------------------------- | -------- |
+| Product and specification match       | 25%      |
+| Landed price competitiveness          | 20%      |
+| Quality and certifications            | 15%      |
+| Supplier capacity                     | 10%      |
+| Delivery timeline                     | 10%      |
+| Country and tariff advantage          | 10%      |
+| Business verification and reliability | 10%      |
+| **Total**                             | **100%** |
+
+These weights should be configurable and tested against real transaction outcomes. Hard requirements, such as mandatory certifications, should be filters rather than something a high score can override.
+
+### **What if the buyer wants to reduce the seller's profit?**
+
+This is a particularly interesting problem you mentioned.
+
+The platform could introduce a negotiation intelligence module.
+
+It would show:
+
+- Seller's quoted price.
+- Buyer's target price.
+- Comparable supplier quotations.
+- Market unit-price benchmarks.
+- Estimated seller production cost, only when voluntarily disclosed.
+- Freight and duty differences.
+- Negotiation history.
+- Suggested counteroffer ranges.
+
+For example:
+
+**Negotiation workspace**
+
+Seller quotation
+
+**$12,000**
+
+Buyer target
+
+**$10,000**
+
+Comparable market quotes
+
+**$11,400–$12,500**
+
+Negotiation suggestion
+
+# **$11,600**
+
+Illustrative counteroffer based on the market range. The system should not expose one party's confidential cost structure to the other.
+
+You could also offer a neutral negotiation assistant that finds a price both parties can accept without forcing the supplier to sell below its minimum acceptable margin.
+
+## **7. The AI Trade Advisor**
+
+I would make this the application's intelligence layer, not its entire foundation.
+
+Users should be able to ask questions in ordinary language:
+
+- "I manufacture leather shoes in India. Which countries offer the best opportunities?"
+- "Why does Germany import this product from China instead of India?"
+- "Which countries have preferential tariffs for Indian pharmaceutical exports?"
+- "Find markets where my competitors are selling at higher prices."
+- "Find importers of Indian agricultural machinery in Africa."
+- "Compare exporting this product to Japan and Australia."
+- "What certifications do I need to export food products to the EU?"
+- "What is my expected profit if I export 10,000 units?"
+
+The AI should retrieve structured trade records, tariff schedules, shipping quotes, buyer data and calculations.
+
+It should not invent buyers, prices, tariffs or demand.
+
+# **8. Technical architecture**
+
+Now let's get into how I would actually build this.
+
+My recommendation is a **data-centric modular platform with a dedicated trade intelligence engine**.
+
+Do not begin with dozens of microservices. Build a modular monolith with clear domain boundaries, then split out high-load services when justified.
+
+## **A. High-level system architecture**
+
+**Client applications**
+
+Web dashboard · Mobile app · Admin · API customers
+
+**API Gateway / Backend for Frontend**
+
+Authentication · Rate limits · Permissions · Request routing
+
+**Trade Intelligence**
+
+Imports, exports, trends
+
+**Market Discovery**
+
+Demand and opportunity
+
+**FTA Engine**
+
+Tariffs and origin rules
+
+**Landed Cost Engine**
+
+Duties, freight, taxes
+
+**Buyer–Seller Engine**
+
+Matching and RFQs
+
+**Risk Engine**
+
+Verification and screening
+
+**Trade Workflow**
+
+Quotes and orders
+
+**AI Advisor**
+
+Natural-language analysis
+
+**Data and infrastructure layer**
+
+**PostgreSQL**
+
+Core database
+
+**ClickHouse**
+
+Trade analytics
+
+**Redis**
+
+Cache and queues
+
+**OpenSearch**
+
+Product search
+
+**Object storage**
+
+Documents and datasets
+
+**Vector database**
+
+Semantic discovery
+
+**External data providers**
+
+UN Comtrade · WTO · ITC · DGFT · Customs · Logistics · FX · Company registries · Procurement portals
+
+## **B. Which programming language should you use?**
+
+My choice would be:
+
+**Python**
+
+Primary recommendation
+
+# **Python + Go + TypeScript**
+
+| Language   | Responsibility                                                  |
+| ---------- | --------------------------------------------------------------- |
+| Python     | Trade intelligence, ETL, data analysis, AI, matching algorithms |
+| Go         | High-throughput APIs, background workers, integrations          |
+| TypeScript | Frontend, dashboards and web application                        |
+| SQL        | Data modelling, analytical queries and calculations             |
+| Rust       | Optional high-performance components later                      |
+
+### **Python**
+
+Use it for:
+
+- Data ingestion.
+- HS code classification.
+- Product matching.
+- Market demand prediction.
+- Price comparison.
+- Tariff analysis.
+- AI and LLM integrations.
+- Profit calculations.
+- Recommendation algorithms.
+
+Libraries:
+
+- FastAPI.
+- Pydantic.
+- Polars.
+- Pandas.
+- NumPy.
+- scikit-learn.
+- SQLAlchemy.
+- Celery or Dramatiq.
+
+### **Go**
+
+Use it for:
+
+- Public APIs.
+- Authentication services.
+- High-concurrency integrations.
+- Buyer/seller messaging.
+- Event processing.
+- High-throughput services.
+
+### **Rust**
+
+Rust is useful for specialized components where profiling demonstrates that performance or memory efficiency is a bottleneck, such as large-scale classification, parsers and computation-heavy data processing.
+
+I would not start with Rust for the entire system. It increases development complexity without necessarily providing a meaningful advantage during the MVP stage.
+
+### **Frontend**
+
+Use:
+
+- Next.js.
+- React.
+- TypeScript.
+- Tailwind CSS.
+- TanStack Query.
+- MapLibre GL.
+- Apache ECharts.
+
+The interface should be desktop-first because exporters, procurement teams and trade analysts frequently work with large tables and complex filters.
+
+## **9. Database architecture**
+
+This part is extremely important.
+
+Your database must understand countries, companies, products, HS codes, trade flows, buyers, suppliers, tariffs, trade agreements, shipments and prices.
+
+I recommend PostgreSQL as the source of truth.
+
+### **Main database entities**
+
+| Table                  | Purpose                                    |
+| ---------------------- | ------------------------------------------ |
+| countries              | Country details and ISO codes              |
+| regions                | ASEAN, EU, Asia, LAC, etc.                 |
+| hs_codes               | HS classifications                         |
+| hs_code_versions       | HS revisions and mappings                  |
+| products               | Product catalogue                          |
+| product_specifications | Grades, material, size, quality            |
+| trade_flows            | Imports and exports                        |
+| trade_observations     | Value, quantity, unit and reporting period |
+| companies              | Buyer and seller businesses                |
+| company_verifications  | Identity and verification records          |
+| company_products       | Products each company trades               |
+| suppliers              | Supplier-specific information              |
+| buyers                 | Buyer-specific information                 |
+| buyer_requirements     | Product requirements and target volumes    |
+| rfqs                   | Requests for quotations                    |
+| quotations             | Supplier proposals                         |
+| tariff_rates           | Tariff rates by product and country        |
+| trade_agreements       | FTA and other agreements                   |
+| rules_of_origin        | Product-specific origin rules              |
+| non_tariff_measures    | Standards, licences and restrictions       |
+| freight_quotes         | Logistics quotes                           |
+| exchange_rates         | Historical currency rates                  |
+| landed_cost_estimates  | Calculated destination costs               |
+| trade_opportunities    | Ranked market opportunities                |
+| trade_transactions     | Actual commercial transactions             |
+| documents              | Certificates, invoices and other documents |
+| audit_logs             | Changes and sensitive actions              |
+| data_sources           | Provenance, licences and update history    |
+
+### **Suggested relationships**
+
+\#chatgpt-mermaid-\_r_oa\_{font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";font-size:16px;fill:rgb(237, 237, 237);}@keyframes edge-animation-frame{from{stroke-dashoffset:0;}}@keyframes dash{to{stroke-dashoffset:0;}}#chatgpt-mermaid-\_r_oa\_ .edge-animation-slow{stroke-dasharray:9,5!important;stroke-dashoffset:900;animation:dash 50s linear infinite;stroke-linecap:round;}#chatgpt-mermaid-\_r_oa\_ .edge-animation-fast{stroke-dasharray:9,5!important;stroke-dashoffset:900;animation:dash 20s linear infinite;stroke-linecap:round;}#chatgpt-mermaid-\_r_oa\_ .error-icon{fill:rgb(48, 48, 48);}#chatgpt-mermaid-\_r_oa\_ .error-text{fill:rgb(237, 237, 237);stroke:rgb(237, 237, 237);}#chatgpt-mermaid-\_r_oa\_ .edge-thickness-normal{stroke-width:1px;}#chatgpt-mermaid-\_r_oa\_ .edge-thickness-thick{stroke-width:3.5px;}#chatgpt-mermaid-\_r_oa\_ .edge-pattern-solid{stroke-dasharray:0;}#chatgpt-mermaid-\_r_oa\_ .edge-thickness-invisible{stroke-width:0;fill:none;}#chatgpt-mermaid-\_r_oa\_ .edge-pattern-dashed{stroke-dasharray:3;}#chatgpt-mermaid-\_r_oa\_ .edge-pattern-dotted{stroke-dasharray:2;}#chatgpt-mermaid-\_r_oa\_ .marker{fill:rgb(175, 175, 175);stroke:rgb(175, 175, 175);}#chatgpt-mermaid-\_r_oa\_ .marker.cross{stroke:rgb(175, 175, 175);}#chatgpt-mermaid-\_r_oa\_ svg{font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";font-size:16px;}#chatgpt-mermaid-\_r_oa\_ p{margin:0;}#chatgpt-mermaid-\_r_oa\_ .entityBox{fill:rgb(9, 23, 44);stroke:rgb(31, 78, 148);}#chatgpt-mermaid-\_r_oa\_ .relationshipLabelBox{fill:rgb(48, 48, 48);opacity:0.7;background-color:rgb(48, 48, 48);}#chatgpt-mermaid-\_r_oa\_ .relationshipLabelBox rect{opacity:0.5;}#chatgpt-mermaid-\_r_oa\_ .labelBkg{background-color:rgba(48, 48, 48, 0.5);}#chatgpt-mermaid-\_r_oa\_ .edgeLabel{background-color:rgb(0, 0, 0);}#chatgpt-mermaid-\_r_oa\_ .edgeLabel .label rect{fill:rgb(0, 0, 0);}#chatgpt-mermaid-\_r_oa\_ .edgeLabel .label text{fill:rgb(237, 237, 237);}#chatgpt-mermaid-\_r_oa\_ .edgeLabel .label{fill:rgb(31, 78, 148);font-size:14px;}#chatgpt-mermaid-\_r_oa\_ .label{font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";color:rgb(237, 237, 237);}#chatgpt-mermaid-\_r_oa\_ .edge-pattern-dashed{stroke-dasharray:8,8;}#chatgpt-mermaid-\_r_oa\_ .node rect,#chatgpt-mermaid-\_r_oa\_ .node circle,#chatgpt-mermaid-\_r_oa\_ .node ellipse,#chatgpt-mermaid-\_r_oa\_ .node polygon{fill:rgb(9, 23, 44);stroke:rgb(31, 78, 148);stroke-width:1px;}#chatgpt-mermaid-\_r_oa\_ .relationshipLine{stroke:rgb(175, 175, 175);stroke-width:1px;fill:none;}#chatgpt-mermaid-\_r_oa\_ .marker{fill:none!important;stroke:rgb(175, 175, 175)!important;stroke-width:1;}#chatgpt-mermaid-\_r_oa\_ [data-look=neo].labelBkg{background-color:rgba(48, 48, 48, 0.5);}#chatgpt-mermaid-\_r_oa\_ .node .neo-node{stroke:rgb(31, 78, 148);}#chatgpt-mermaid-\_r_oa\_ [data-look="neo"].node rect,#chatgpt-mermaid-\_r_oa\_ [data-look="neo"].cluster rect,#chatgpt-mermaid-\_r_oa\_ [data-look="neo"].node polygon{stroke:url(#chatgpt-mermaid-\_r_oa\_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-\_r_oa\_ [data-look="neo"].swimlane.cluster rect{filter:none;}#chatgpt-mermaid-\_r_oa\_ [data-look="neo"].node path{stroke:url(#chatgpt-mermaid-\_r_oa\_-gradient);stroke-width:1px;}#chatgpt-mermaid-\_r_oa\_ [data-look="neo"].node .outer-path{filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-\_r_oa\_ [data-look="neo"].node .neo-line path{stroke:rgb(31, 78, 148);filter:none;}#chatgpt-mermaid-\_r_oa\_ [data-look="neo"].node circle{stroke:url(#chatgpt-mermaid-\_r_oa\_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-\_r_oa\_ [data-look="neo"].node circle .state-start{fill:#000000;}#chatgpt-mermaid-\_r_oa\_ [data-look="neo"].icon-shape .icon{fill:url(#chatgpt-mermaid-\_r_oa\_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-\_r_oa\_ [data-look="neo"].icon-shape .icon-neo path{stroke:url(#chatgpt-mermaid-\_r_oa\_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-\_r_oa\_ :root{--mermaid-font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";}COUNTRIESTRADE_OBSERVATIONSHS_CODESDATA_SOURCESCOMPANIESCOMPANY_PRODUCTSPRODUCTSCOMPANY_VERIFICATIONSRFQSQUOTATIONSTARIFF_RATESTRADE_AGREEMENTSRULES_OF_ORIGINTRADE_OPPORTUNITIESLANDED_COST_ESTIMATESTRADE_TRANSACTIONSreportsclassifiessourced_fromoffersdescribesverified_bycreatesreceivessubmitsappliesclassifiesdefinesidentifiestargetscalculatesparticipates
+
+### **A critical database design decision**
+
+Never store an import/export number without storing its context.
+
+For example, this is insufficient:
+
+```
+{
+  "country": "India",
+  "product": "Electronics",
+  "value": 100000000
+}
+```
+
+You need something closer to:
+
+```
+{
+  "reporter_country": "IN",
+  "partner_country": "DE",
+  "flow": "EXPORT",
+  "hs_code": "850440",
+  "classification_version": "HS2022",
+  "period": "2025",
+  "trade_value_usd": 100000000,
+  "net_weight_kg": 1250000,
+  "quantity": 125000,
+  "quantity_unit": "NUMBER",
+  "trade_basis": "REPORTED",
+  "source": "UN_COMTRADE",
+  "source_updated_at": "2026-01-15"
+}
+```
+
+This allows your application to compare products, markets and years accurately.
+
+For the actual database, I would use normalized relational tables rather than putting everything into one JSON field. JSONB is useful for variable product specifications and source-specific metadata.
+
+## **10. Which external APIs should you integrate?**
+
+This is one of the most important decisions in the project.
+
+You do not need to build your own global trade database from scratch. You can combine existing government and international datasets, then create your own intelligence layer.
+
+### **A. Global trade data APIs**
+
+| Provider                                                                      | Data you can obtain                                                | Priority  |
+| ----------------------------------------------------------------------------- | ------------------------------------------------------------------ | --------- |
+| [UN Comtrade API](https://comtrade.un.org/en/api-docs?utm_source=chatgpt.com) | Imports, exports, product codes, country, partner, quantity, value | Essential |
+| [WTO API](https://apiportal.wto.org/?utm_source=chatgpt.com)                  | Trade statistics, tariffs, market access indicators                | Essential |
+| [ITC Market Access Map](https://www.macmap.org/?utm_source=chatgpt.com)       | Applied tariffs, preferential rates, NTMs, trade remedies          | Essential |
+| [ITC Trade Map](https://www.trademap.org/?utm_source=chatgpt.com)             | Country and product trade statistics                               | Essential |
+| [World Bank Data](https://data.worldbank.org/?utm_source=chatgpt.com)         | Economic indicators, GDP, population, exchange-rate context        | Useful    |
+| [UN Comtrade](https://comtrade.un.org/en/?utm_source=chatgpt.com)             | Historical trade data and product classifications                  | Essential |
+
+UN Comtrade is particularly useful because it provides annual and monthly merchandise trade data by reporting country, partner and product classification. Its free preview has a 500-record limit, while larger and bulk access requires appropriate subscriptions.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://comtrade.un.org\&sz=32)
+
+UN Comtrade+2
+
+### **B. Tariff, FTA and regulatory APIs/data**
+
+| Provider                                | Function                                                      |
+| --------------------------------------- | ------------------------------------------------------------- |
+| WTO Tariff & Trade Data                 | Tariff schedules, tariff actions and trade data               |
+| ITC Market Access Map                   | Applied tariffs, preferential tariffs and trade remedies      |
+| EU Access2Markets                       | EU tariffs, origin rules, procedures and product requirements |
+| DGFT India                              | Indian export/import policy and IEC-related information       |
+| Indian Customs / ICEGATE                | Customs-related workflows and information                     |
+| Government trade agreement publications | Agreement text, schedules and rules of origin                 |
+
+Useful references:
+
+- [WTO Tariff & Trade Data](https://ttd.wto.org/en?utm_source=chatgpt.com)
+- [EU Access2Markets](https://trade.ec.europa.eu/access-to-markets/en/home?utm_source=chatgpt.com)
+- [DGFT India](https://www.dgft.gov.in/?utm_source=chatgpt.com)
+- [ICEGATE](https://www.icegate.gov.in/?utm_source=chatgpt.com)
+- [ITC Market Access Map](https://www.macmap.org/?utm_source=chatgpt.com)
+
+The WTO has introduced an API for its Tariff & Trade Data platform, with access depending on the dataset and subscription eligibility.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://ttd.wto.org\&sz=32)
+
+ttd.wto.org+2
+
+One major commercial consideration: ITC and EU data cannot automatically be copied into your own commercial database. Some datasets have strict redistribution and commercial-use conditions. Obtain the appropriate licence or integration agreement before building a paid product on them.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://admin.macmap.org\&sz=32)
+
+admin.macmap.org+2
+
+### **C. Company verification APIs**
+
+| Provider                      | Purpose                             |
+| ----------------------------- | ----------------------------------- |
+| GST verification              | Indian business identity            |
+| MCA company master data       | Indian company registration         |
+| DGFT IEC                      | Importer Exporter Code verification |
+| Commercial KYB providers      | International company verification  |
+| Sanctions screening providers | Restricted parties and entities     |
+| Credit information providers  | Financial risk assessment           |
+
+References:
+
+- [GST taxpayer verification](https://tutorial.gst.gov.in/userguide/taxpayersdashboard/Search_Taxpayer_manual.htm?utm_source=chatgpt.com)
+- [MCA company information](https://mcacdm.nic.in/company-master-details?utm_source=chatgpt.com)
+- [DGFT](https://www.dgft.gov.in/?utm_source=chatgpt.com)
+
+GST's taxpayer search exposes basic registered-business information, while access to additional information and API-based verification depends on authorized access.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://tutorial.gst.gov.in\&sz=32)
+
+GST Tutorial+2
+
+### **D. Logistics, shipping and financial APIs**
+
+| Category            | Possible integration                                                |
+| ------------------- | ------------------------------------------------------------------- |
+| Freight rates       | [SeaRates API](https://docs.searates.com/?utm_source=chatgpt.com)   |
+| Freight rates       | [Shipwaves API](https://docs.shipwaves.com/?utm_source=chatgpt.com) |
+| Shipping schedules  | Carrier and logistics-provider APIs                                 |
+| Vessel tracking     | AIS data providers                                                  |
+| Currency conversion | FX market data providers                                            |
+| Payments            | Cross-border payment providers                                      |
+| Trade finance       | Banks and trade finance providers                                   |
+| Insurance           | Marine insurance providers                                          |
+
+SeaRates, for example, documents freight-rate and logistics APIs, while Shipwaves provides access to freight-rate inventory.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://docs.searates.com\&sz=32)
+
+SeaRates Docs+2
+
+Do not assume that an API providing indicative shipping prices provides a binding carrier quotation. Your interface should show quote validity, source, route and timestamp.
+
+## **11. Your application's own API design**
+
+I would create versioned REST APIs initially, with asynchronous jobs for large trade-data analysis.
+
+Base URL:
+
+`api.tradebridge.com/v1`
+
+### **Product APIs**
+
+| Endpoint                  | Method | Purpose                       |
+| ------------------------- | ------ | ----------------------------- |
+| `/products/search`        | GET    | Search products               |
+| `/products/{id}`          | GET    | Product details               |
+| `/products/{id}/hs-codes` | GET    | HS code suggestions           |
+| `/hs-codes/{code}`        | GET    | HS classification details     |
+| `/products/{id}/markets`  | GET    | Potential destination markets |
+
+### **Global trade APIs**
+
+| Endpoint             | Method | Purpose                                |
+| -------------------- | ------ | -------------------------------------- |
+| `/trade/flows`       | GET    | Import/export data                     |
+| `/trade/partners`    | GET    | Country trading partners               |
+| `/trade/products`    | GET    | Products traded                        |
+| `/trade/trends`      | GET    | Historical trade trends                |
+| `/trade/unit-values` | GET    | Calculated trade unit values           |
+| `/trade/re-exports`  | GET    | Re-export analysis, where data permits |
+
+### **Opportunity APIs**
+
+| Endpoint                 | Method | Purpose                       |
+| ------------------------ | ------ | ----------------------------- |
+| `/opportunities/search`  | POST   | Discover export markets       |
+| `/opportunities/{id}`    | GET    | Opportunity details           |
+| `/opportunities/compare` | POST   | Compare destination countries |
+| `/opportunities/rank`    | POST   | Rank market opportunities     |
+| `/opportunities/alerts`  | GET    | Opportunity alerts            |
+
+### **FTA and tariff APIs**
+
+| Endpoint                           | Method | Purpose                     |
+| ---------------------------------- | ------ | --------------------------- |
+| `/tariffs/lookup`                  | POST   | Find applicable tariff      |
+| `/tariffs/compare`                 | POST   | Compare country duties      |
+| `/agreements`                      | GET    | List trade agreements       |
+| `/agreements/{id}/rules-of-origin` | GET    | Origin requirements         |
+| `/compliance/requirements`         | POST   | Product-market requirements |
+
+### **Buyer and seller APIs**
+
+| Endpoint                 | Method | Purpose                  |
+| ------------------------ | ------ | ------------------------ |
+| `/companies`             | POST   | Register business        |
+| `/companies/{id}`        | GET    | Business profile         |
+| `/companies/{id}/verify` | POST   | Initiate verification    |
+| `/buyers/search`         | GET    | Find buyers              |
+| `/suppliers/search`      | GET    | Find suppliers           |
+| `/rfqs`                  | POST   | Submit RFQ               |
+| `/rfqs/{id}/quotes`      | GET    | View supplier quotations |
+| `/quotes`                | POST   | Submit quotation         |
+| `/messages`              | POST   | Buyer–seller messaging   |
+
+### **Financial APIs**
+
+| Endpoint                 | Method | Purpose                |
+| ------------------------ | ------ | ---------------------- |
+| `/landed-cost/calculate` | POST   | Calculate landed cost  |
+| `/freight/quotes`        | POST   | Get freight quotations |
+| `/fx/rates`              | GET    | Exchange rates         |
+| `/profit/calculate`      | POST   | Estimate trade margin  |
+| `/risk/assess`           | POST   | Risk assessment        |
+
+### **Example API request**
+
+A user wants to discover export markets for a product from India.
+
+```
+POST /v1/opportunities/search
+Content-Type: application/json
+Authorization: Bearer <TOKEN>
+```
+
+```
+{
+  "origin_country": "IN",
+  "hs_code": "850440",
+  "quantity": 10000,
+  "quantity_unit": "NUMBER",
+  "currency": "USD",
+  "target_markets": [
+    "DE",
+    "JP",
+    "AU",
+    "AE",
+    "BR"
+  ],
+  "include": [
+    "import_demand",
+    "competitor_suppliers",
+    "tariffs",
+    "fta_benefits",
+    "landed_cost",
+    "buyers"
+  ]
+}
+```
+
+Possible response:
+
+```
+{
+  "job_id": "opp_10294",
+  "status": "completed",
+  "results": [
+    {
+      "country": "DE",
+      "demand_level": "high",
+      "import_growth": 12.5,
+      "tariff_status": "requires_origin_check",
+      "landed_cost_estimate": 125000,
+      "currency": "USD",
+      "opportunity_score": 84,
+      "data_confidence": "medium"
+    },
+    {
+      "country": "AU",
+      "demand_level": "medium",
+      "import_growth": 8.2,
+      "tariff_status": "preferential_rate_check",
+      "landed_cost_estimate": 117000,
+      "currency": "USD",
+      "opportunity_score": 78,
+      "data_confidence": "medium"
+    }
+  ]
+}
+```
+
+These are mock response values, not real trade intelligence.
+
+## **12. How the application should ingest data**
+
+You will have multiple data providers with different update frequencies and formats.
+
+Create a data ingestion pipeline:
+
+### **Data processing requirements**
+
+1. Store original source data.
+2. Normalize country identifiers using ISO codes.
+3. Normalize product classifications and HS revisions.
+4. Convert currencies using documented exchange-rate conventions.
+5. Normalize quantities and units.
+6. Validate duplicate records.
+7. Handle missing and revised data.
+8. Calculate unit values.
+9. Maintain data provenance.
+10. Record the date each source was last updated.
+
+Do not overwrite old trade records when a government revises its statistics. Keep versions so historical analysis remains reproducible.
+
+# **13. How the opportunity scoring engine should work**
+
+I would build three different scores instead of one mysterious AI-generated number.
+
+| Score                    | What it measures                            |
+| ------------------------ | ------------------------------------------- |
+| Market attractiveness    | Is this a promising destination?            |
+| Trade feasibility        | Can the exporter actually serve it?         |
+| Commercial profitability | Is the transaction economically attractive? |
+
+For example:
+
+**Market attractiveness**
+
+\\[ S_m = f(D,G,P,C,R) \\]
+
+Where:
+
+- \\(D\\) = Import demand.
+- \\(G\\) = Demand growth.
+- \\(P\\) = Import price competitiveness.
+- \\(C\\) = Supplier concentration.
+- \\(R\\) = Market accessibility.
+
+**Trade feasibility**
+
+\\[ S_f = f(T,O,Q,L,V) \\]
+
+Where:
+
+- \\(T\\) = Tariff advantage.
+- \\(O\\) = Rules-of-origin eligibility.
+- \\(Q\\) = Quality and certification readiness.
+- \\(L\\) = Logistics feasibility.
+- \\(V\\) = Regulatory compliance.
+
+**Commercial profitability**
+
+\\[ \text{Profit} = \text{Expected Revenue} - \text{All Transaction Costs} \\]
+
+The engine should also show uncertainty ranges and explain why a country is recommended.
+
+For example:
+
+> Germany ranks highly because imports are growing, India has an established export base, and several potential buyers match your product. However, certification and product-specific duty eligibility need verification.
+
+This explanation is more valuable than simply showing an AI-generated score of 92.
+
+# **14. Security, compliance and trust**
+
+Because this application handles sensitive commercial information, security must be part of the architecture from the beginning.
+
+| Area                 | Requirement                                              |
+| -------------------- | -------------------------------------------------------- |
+| Authentication       | OAuth2/OIDC, MFA                                         |
+| Authorization        | Role-based and organization-based access                 |
+| Company verification | KYB, GST, IEC and registry checks                        |
+| Documents            | Encryption at rest and in transit                        |
+| Payments             | Licensed payment providers                               |
+| Communication        | Protected buyer–seller messaging                         |
+| Audit                | Immutable transaction and access logs                    |
+| Privacy              | Consent and purpose limitation                           |
+| Sanctions            | Screening against applicable official lists              |
+| Fraud                | Duplicate accounts, suspicious quotations, impersonation |
+| Data licensing       | Source-specific access and redistribution controls       |
+
+For India, consider the DPDP Act and applicable rules, foreign data protection laws, export-control rules, customs requirements and financial regulations.
+
+A particularly important rule: do not reveal confidential buyer requirements, seller prices or competitor-sensitive information without authorization.
+
+# **15. Development roadmap**
+
+I would not attempt to build all eight modules simultaneously.
+
+The application will be data-intensive. First establish that your data is reliable and that users find actual commercial value in the opportunities you discover.
+
+## **Phase 1 — Trade intelligence MVP**
+
+Start here
+
+**Build first**
+
+- India global import/export explorer.
+- Product and HS code search.
+- Country comparison.
+- Import demand and export supply analysis.
+- Unit-value comparison.
+- Basic landed-cost calculator.
+- Market opportunity ranking.
+
+Goal: Prove that your platform can identify useful export opportunities.
+
+## **Phase 2 — FTA and market access**
+
+- Tariff comparison.
+- Trade agreement database.
+- Rules of origin.
+- Regulatory requirements.
+- Competitor country comparisons.
+- Compliance alerts.
+
+## **Phase 3 — Buyer and seller marketplace**
+
+- Company registration and verification.
+- Supplier directories.
+- Buyer discovery.
+- RFQs.
+- Quotations.
+- Negotiation assistant.
+- Messaging.
+
+## **Phase 4 — Trade execution**
+
+- Freight integration.
+- Shipping quotes.
+- Trade documentation.
+- Purchase orders.
+- Customs workflow.
+- Payment and trade finance partnerships.
+
+## **Phase 5 — Global AI trade platform**
+
+- Predictive market demand.
+- Automated opportunity alerts.
+- AI trade advisor.
+- Advanced buyer matching.
+- Global market expansion.
+- API products for enterprises and governments.
+
+## **16. Business model**
+
+I would use a combination of subscriptions and transaction-related revenue.
+
+| Customer                      | Business model                     |
+| ----------------------------- | ---------------------------------- |
+| Small manufacturers           | Free basic plan                    |
+| Exporters                     | Monthly subscription               |
+| Importers                     | Monthly subscription               |
+| Large enterprises             | Enterprise licence                 |
+| Trade analysts                | Premium analytics                  |
+| Logistics companies           | API and integration fees           |
+| Banks and trade finance firms | Enterprise data services           |
+| Governments and trade bodies  | Institutional licences             |
+| Buyer–seller transactions     | Optional disclosed transaction fee |
+
+Potential subscription structure (initial hypotheses, not validated prices):
+
+| Plan         | Illustrative monthly price |
+| ------------ | -------------------------- |
+| Free         | ₹0                         |
+| Starter      | ₹999                       |
+| Professional | ₹4,999                     |
+| Business     | ₹14,999                    |
+| Enterprise   | Custom pricing             |
+
+Avoid charging users for basic public trade statistics that are already freely available. Charge for the intelligence, workflow, verified network, integrations and time savings you provide.
+
+# **17. What I would actually build first**
+
+My strongest recommendation is to make the first version an **India-first Global Export Opportunity Finder**, rather than trying to compete immediately with established international B2B marketplaces.
+
+The initial target customer should be Indian manufacturers and exporters, particularly MSMEs.
+
+# **TradeBridge — MVP product blueprint**
+
+Recommended starting scope
+
+**Core user journey**
+
+1. **Register as an Indian exporter**
+
+   Verify business identity and enter IEC information.
+2. **Add a product**
+
+   Product name, HS code, specifications, quantity and price.
+3. **Discover global markets**
+
+   Show the countries importing this product and their demand.
+4. **Compare commercial advantages**
+
+   Import prices, competition, tariffs, FTA eligibility and shipping.
+5. **Find actual buyers**
+
+   Discover available verified business leads and RFQs.
+6. **Generate a trade proposal**
+
+   Prepare a quotation with estimated landed costs and margins.
+7. **Connect and negotiate**
+
+   Communicate with the buyer and track the transaction.
+
+**Recommended starting technology**
+
+| Layer          | Technology                            |
+| -------------- | ------------------------------------- |
+| Frontend       | Next.js + TypeScript                  |
+| Backend        | Python + FastAPI                      |
+| Database       | PostgreSQL                            |
+| Analytics      | ClickHouse                            |
+| Cache          | Redis                                 |
+| Search         | OpenSearch                            |
+| AI             | LLM + retrieval system                |
+| Data           | UN Comtrade + WTO + licensed ITC data |
+| Infrastructure | Docker + cloud deployment             |
+
+## **18. Three things I want you to decide before designing the complete system**
+
+These decisions will change the database, architecture, user interface and business model significantly.
+
+**1. Who should use the platform?**
+
+Exporters only
+
+Importers only
+
+Both buyers and sellers
+
+Governments, enterprises and traders
+
+**2. What should be the geographical scope?**
+
+India first, then global
+
+Global from day one
+
+India + ASEAN initially
+
+**3. How much responsibility should the platform take?**
+
+Trade intelligence only
+
+Intelligence + buyer–seller marketplace
+
+Intelligence + marketplace + trade execution
+
+Complete international trade infrastructure, including finance and logistics partnerships
+
+Finalize product direction&#x20;
+
+**My vision:** A manufacturer should be able to enter one product and discover the best international markets, understand why those markets are attractive, identify potential buyers, calculate the actual economics, and initiate a trade—all from one application.
+
+That is the product worth building.
