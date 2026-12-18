@@ -94,6 +94,7 @@ class TariffRate(Base):
     required_certificates: Mapped[list[str]] = mapped_column(JSON, default=list)
     ntm_requirements: Mapped[list[str]] = mapped_column(JSON, default=list)
     anti_dumping_or_safeguard_pct: Mapped[float] = mapped_column(Float, default=0.0)
+    quota_note: Mapped[str] = mapped_column(String(200), default="No tariff-rate quota")
     source: Mapped[str] = mapped_column(String(64), default="WTO_WITS_UNCTAD_TRAINS")
 
 
@@ -112,11 +113,15 @@ class Company(Base):
     verification_status: Mapped[str] = mapped_column(String(32), default="verified_kyb")
     registry_refs: Mapped[dict] = mapped_column(JSON, default=dict)
     annual_capacity_units: Mapped[int] = mapped_column(Integer, default=50000)
+    estimated_annual_demand_usd: Mapped[float] = mapped_column(Float, default=0.0)
+    purchasing_contact: Mapped[str] = mapped_column(String(160), default="trade-desk@verified-opted-in.example")
+    sanctions_status: Mapped[str] = mapped_column(String(32), default="clear")
     moq_units: Mapped[int] = mapped_column(Integer, default=100)
     lead_time_days: Mapped[int] = mapped_column(Integer, default=21)
     risk_score: Mapped[float] = mapped_column(Float, default=15.0)  # 0=lowest risk, 100=highest
     dpdp_consent_verified: Mapped[bool] = mapped_column(Boolean, default=True)
     data_provenance: Mapped[str] = mapped_column(String(64), default="OPTED_IN_DIRECTORY")
+    last_updated: Mapped[str] = mapped_column(String(32), default="2026-12-01")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
     products: Mapped[list["Product"]] = relationship(back_populates="company")
@@ -169,4 +174,25 @@ class Quotation(Base):
     lead_time_days: Mapped[int] = mapped_column(Integer, default=25)
     notes: Mapped[str] = mapped_column(Text, default="")
     status: Mapped[str] = mapped_column(String(24), default="submitted")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
+class TradeOrder(Base):
+    """Trade Execution purchase order & pre-shipment documentation workflow."""
+
+    __tablename__ = "trade_orders"
+
+    id: Mapped[str] = mapped_column(String(48), primary_key=True)
+    rfq_id: Mapped[str | None] = mapped_column(ForeignKey("rfqs.id"), nullable=True)
+    buyer_company_id: Mapped[str] = mapped_column(ForeignKey("companies.id"), index=True)
+    supplier_company_id: Mapped[str] = mapped_column(ForeignKey("companies.id"), index=True)
+    hs_code: Mapped[str] = mapped_column(ForeignKey("hs_codes.code"), index=True)
+    destination_iso2: Mapped[str] = mapped_column(ForeignKey("countries.iso2"))
+    quantity: Mapped[int] = mapped_column(Integer, nullable=False)
+    agreed_unit_price_usd: Mapped[float] = mapped_column(Float, nullable=False)
+    incoterm: Mapped[str] = mapped_column(String(8), default="CIF")
+    total_contract_value_usd: Mapped[float] = mapped_column(Float, nullable=False)
+    payment_terms: Mapped[str] = mapped_column(String(64), default="30% Advance / 70% L/C at Sight")
+    documents_checklist: Mapped[dict] = mapped_column(JSON, default=dict)
+    status: Mapped[str] = mapped_column(String(32), default="po_issued")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)

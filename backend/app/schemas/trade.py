@@ -3,8 +3,15 @@ from pydantic import BaseModel, Field
 
 IncotermType = Literal["EXW", "FCA", "FOB", "CFR", "CIF", "DAP", "DDP"]
 FinancialPerspective = Literal[
-    "manufacturer", "exporter", "importer", "distributor", "retailer"
+    "manufacturer",
+    "exporter",
+    "freight_forwarder",
+    "importer",
+    "distributor",
+    "retailer",
+    "end_customer",
 ]
+DisplayCurrency = Literal["USD", "INR", "EUR", "GBP", "AED"]
 
 
 class HealthResponse(BaseModel):
@@ -60,6 +67,34 @@ class TradeFlowRecord(BaseModel):
     is_reexport_hub: bool
     source: str
     source_updated_at: str
+
+
+class YearlyTrendPoint(BaseModel):
+    period: str
+    total_import_value_usd: float
+    avg_unit_value_usd: float
+    yoy_growth_pct: float
+
+
+class CompetitorExporterRow(BaseModel):
+    exporter_iso2: str
+    exporter_name: str
+    export_value_usd: float
+    avg_export_unit_value_usd: float
+    market_share_pct: float
+    yoy_growth_pct: float
+
+
+class ProductIntelligenceResponse(BaseModel):
+    hs_code: str
+    title: str
+    sector: str
+    default_unit: str
+    cbam_covered: bool
+    global_import_value_usd: float
+    avg_global_unit_value_usd: float
+    yearly_trends: list[YearlyTrendPoint]
+    top_competitor_exporters: list[CompetitorExporterRow]
 
 
 class OpportunitySearchRequest(BaseModel):
@@ -131,6 +166,7 @@ class LandedCostRequest(BaseModel):
     incoterm: IncotermType = "CIF"
     apply_preferential_fta: bool = True
     include_recoverable_vat: bool = False
+    display_currency: DisplayCurrency = "USD"
     target_buyer_selling_price_usd: float | None = Field(default=None, gt=0)
     cbam_carbon_price_eur_per_ton: float = Field(default=75.0, ge=0)
     verified_emissions_tco2_per_ton: float | None = Field(default=None, ge=0)
@@ -157,6 +193,8 @@ class LandedCostResponse(BaseModel):
     hs_code: str
     incoterm: IncotermType
     perspective: FinancialPerspective
+    display_currency: DisplayCurrency
+    fx_rate_usd_to_display: float
     quantity: int
     quoted_price_total_usd: float
     quoted_price_per_unit_usd: float
@@ -191,6 +229,7 @@ class TariffComparisonItem(BaseModel):
     rule_of_origin: str
     required_certificates: list[str]
     ntm_requirements: list[str]
+    quota_note: str
     cbam_covered: bool
 
 
@@ -205,11 +244,41 @@ class CompanyProfile(BaseModel):
     verification_status: str
     registry_refs: dict
     annual_capacity_units: int
+    estimated_annual_demand_usd: float
+    purchasing_contact: str
+    sanctions_status: str
     moq_units: int
     lead_time_days: int
     risk_score: float
     dpdp_consent_verified: bool
     data_provenance: str
+    last_updated: str
+
+
+class CompanyCreateRequest(BaseModel):
+    name: str = Field(..., min_length=2)
+    country_iso2: str = Field(default="IN", min_length=2, max_length=2)
+    role: Literal["exporter", "importer", "distributor", "hybrid", "institutional"] = "exporter"
+    business_type: str = "Manufacturer"
+    hs_codes: list[str] = Field(default_factory=lambda: ["850152"])
+    certifications: list[str] = Field(default_factory=lambda: ["ISO 9001"])
+    iec_or_reg_id: str = Field(default="")
+    gstin_or_tax_id: str = Field(default="")
+    annual_capacity_units: int = Field(default=25000, ge=1)
+    moq_units: int = Field(default=100, ge=1)
+    lead_time_days: int = Field(default=21, ge=1)
+    dpdp_consent_verified: bool = True
+
+
+class ProductCreateRequest(BaseModel):
+    company_id: str
+    name: str = Field(..., min_length=2)
+    hs_code: str
+    unit_price_usd: float = Field(..., gt=0)
+    unit_weight_kg: float = Field(default=10.0, gt=0)
+    quantity_unit: str = "NUMBER"
+    moq_units: int = Field(default=100, ge=1)
+    certifications: list[str] = Field(default_factory=list)
 
 
 class RFQCreateRequest(BaseModel):
@@ -222,6 +291,42 @@ class RFQCreateRequest(BaseModel):
     incoterm: IncotermType = "CIF"
     required_certifications: list[str] = Field(default_factory=list)
     delivery_window_days: int = Field(default=45, gt=0)
+
+
+class QuotationCreateRequest(BaseModel):
+    rfq_id: str
+    supplier_company_id: str
+    quoted_unit_price_usd: float = Field(gt=0)
+    confidential_floor_price_usd: float | None = Field(default=None, gt=0)
+    incoterm: IncotermType = "CIF"
+    lead_time_days: int = Field(default=25, gt=0)
+    notes: str = ""
+
+
+class TradeOrderCreateRequest(BaseModel):
+    rfq_id: str | None = None
+    buyer_company_id: str
+    supplier_company_id: str
+    hs_code: str
+    destination_iso2: str
+    quantity: int = Field(gt=0)
+    agreed_unit_price_usd: float = Field(gt=0)
+    incoterm: IncotermType = "CIF"
+    payment_terms: str = "30% Advance / 70% Irrevocable L/C"
+
+
+class FreightQuoteRequest(BaseModel):
+    origin_country: str = Field(default="IN", min_length=2, max_length=2)
+    destination_country: str = Field(default="GB", min_length=2, max_length=2)
+    total_weight_kg: float = Field(default=10000.0, gt=0)
+    mode: Literal["SEA_FCL", "SEA_LCL", "AIR"] = "SEA_FCL"
+
+
+class RiskAssessRequest(BaseModel):
+    company_id: str | None = None
+    destination_country: str = Field(default="GB", min_length=2, max_length=2)
+    transaction_value_usd: float = Field(default=100000.0, gt=0)
+    payment_method: Literal["LC", "TT_ADVANCE", "OPEN_ACCOUNT", "CAD"] = "LC"
 
 
 class MatchCandidate(BaseModel):

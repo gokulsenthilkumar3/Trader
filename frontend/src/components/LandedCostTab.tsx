@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import type {
   CountrySummary,
+  DisplayCurrency,
   FinancialPerspective,
   HSCodeSummary,
   IncotermType,
@@ -20,13 +21,23 @@ interface LandedCostTabProps {
 }
 
 const INCOTERMS: IncotermType[] = ["EXW", "FCA", "FOB", "CFR", "CIF", "DAP", "DDP"];
-const PERSPECTIVES: FinancialPerspective[] = [
-  "manufacturer",
-  "exporter",
-  "importer",
-  "distributor",
-  "retailer",
+const PERSPECTIVES: { id: FinancialPerspective; label: string }[] = [
+  { id: "manufacturer", label: "Manufacturer" },
+  { id: "exporter", label: "Exporter" },
+  { id: "freight_forwarder", label: "Freight Forwarder" },
+  { id: "importer", label: "Importer" },
+  { id: "distributor", label: "Distributor" },
+  { id: "retailer", label: "Retailer" },
+  { id: "end_customer", label: "End Customer" },
 ];
+const CURRENCIES: DisplayCurrency[] = ["USD", "INR", "EUR", "GBP", "AED"];
+const CURRENCY_SYM: Record<DisplayCurrency, string> = {
+  USD: "$",
+  INR: "₹",
+  EUR: "€",
+  GBP: "£",
+  AED: "AED ",
+};
 
 export function LandedCostTab({
   originCountry,
@@ -41,6 +52,7 @@ export function LandedCostTab({
   const [unitWeightKg, setUnitWeightKg] = useState(18);
   const [incoterm, setIncoterm] = useState<IncotermType>("CIF");
   const [perspective, setPerspective] = useState<FinancialPerspective>("exporter");
+  const [displayCurrency, setDisplayCurrency] = useState<DisplayCurrency>("USD");
   const [applyFta, setApplyFta] = useState(true);
   const [includeVat, setIncludeVat] = useState(false);
   const [verifiedCarbon, setVerifiedCarbon] = useState<string>("");
@@ -81,6 +93,7 @@ export function LandedCostTab({
         incoterm,
         apply_preferential_fta: applyFta,
         include_recoverable_vat: includeVat,
+        display_currency: displayCurrency,
         verified_emissions_tco2_per_ton:
           verifiedCarbon.trim() !== "" ? Number(verifiedCarbon) : null,
         perspective,
@@ -94,17 +107,48 @@ export function LandedCostTab({
   useEffect(() => {
     void runCalc();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [originCountry, dest, hsCode, quantity, unitCost, unitWeightKg, incoterm, applyFta, includeVat, perspective]);
+  }, [
+    originCountry,
+    dest,
+    hsCode,
+    quantity,
+    unitCost,
+    unitWeightKg,
+    incoterm,
+    applyFta,
+    includeVat,
+    perspective,
+    displayCurrency,
+  ]);
+
+  const fx = result?.fx_rate_usd_to_display ?? 1;
+  const sym = CURRENCY_SYM[displayCurrency];
+  const fmt = (usd: number) =>
+    `${sym}${(usd * fx).toLocaleString(undefined, { maximumFractionDigits: 2 })}`;
 
   return (
     <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
       {/* Left Configuration Panel */}
       <div className="space-y-4 rounded-xl border border-slate-800 bg-slate-900/70 p-5 lg:col-span-4">
-        <div className="flex items-center gap-2 border-b border-slate-800 pb-3">
-          <Calculator className="h-4 w-4 text-sky-400" />
-          <h2 className="text-sm font-semibold text-slate-100">
-            Landed Cost &amp; Incoterms 2020
-          </h2>
+        <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+          <div className="flex items-center gap-2">
+            <Calculator className="h-4 w-4 text-sky-400" />
+            <h2 className="text-sm font-semibold text-slate-100">
+              Landed Cost &amp; Incoterms 2020
+            </h2>
+          </div>
+          <select
+            value={displayCurrency}
+            onChange={(e) => setDisplayCurrency(e.target.value as DisplayCurrency)}
+            aria-label="Display Currency"
+            className="rounded border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-xs text-sky-300"
+          >
+            {CURRENCIES.map((cur) => (
+              <option key={cur} value={cur}>
+                {cur}
+              </option>
+            ))}
+          </select>
         </div>
 
         <div className="grid grid-cols-2 gap-3 text-xs">
@@ -180,11 +224,11 @@ export function LandedCostTab({
             <select
               value={perspective}
               onChange={(e) => setPerspective(e.target.value as FinancialPerspective)}
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 capitalize text-slate-100"
+              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 text-slate-100"
             >
               {PERSPECTIVES.map((p) => (
-                <option key={p} value={p}>
-                  {p}
+                <option key={p.id} value={p.id}>
+                  {p.label}
                 </option>
               ))}
             </select>
@@ -252,10 +296,10 @@ export function LandedCostTab({
                   {result.incoterm} Quote / Unit
                 </div>
                 <div className="mt-1 font-mono text-xl font-semibold text-slate-100">
-                  ${result.quoted_price_per_unit_usd.toFixed(2)}
+                  {fmt(result.quoted_price_per_unit_usd)}
                 </div>
                 <div className="text-[11px] text-slate-400">
-                  Total ${result.quoted_price_total_usd.toLocaleString()}
+                  Total {fmt(result.quoted_price_total_usd)}
                 </div>
               </div>
 
@@ -264,7 +308,7 @@ export function LandedCostTab({
                   Economic Landed / Unit
                 </div>
                 <div className="mt-1 font-mono text-xl font-semibold text-sky-400">
-                  ${result.landed_cost_per_unit_usd.toFixed(2)}
+                  {fmt(result.landed_cost_per_unit_usd)}
                 </div>
                 <div className="text-[11px] text-slate-400">
                   Duty {result.applicable_duty_pct}% ({result.agreement_used ?? "MFN"})
@@ -286,7 +330,7 @@ export function LandedCostTab({
                   {result.estimated_gross_spread_pct}%
                 </div>
                 <div className="text-[11px] text-slate-400">
-                  ${result.estimated_gross_spread_total_usd.toLocaleString()} total
+                  {fmt(result.estimated_gross_spread_total_usd)} total
                 </div>
               </div>
 
@@ -295,10 +339,10 @@ export function LandedCostTab({
                   Recoverable Import VAT
                 </div>
                 <div className="mt-1 font-mono text-xl font-semibold text-slate-300">
-                  ${result.recoverable_vat_per_unit_usd.toFixed(2)}
+                  {fmt(result.recoverable_vat_per_unit_usd)}
                 </div>
                 <div className="text-[11px] text-slate-400">
-                  Tracked separately (${result.recoverable_vat_total_usd.toLocaleString()})
+                  Tracked separately ({fmt(result.recoverable_vat_total_usd)})
                 </div>
               </div>
             </div>
@@ -317,10 +361,10 @@ export function LandedCostTab({
             <div className="overflow-hidden rounded-xl border border-slate-800 bg-slate-900/70">
               <div className="flex items-center justify-between border-b border-slate-800 px-5 py-3">
                 <h3 className="text-sm font-semibold text-slate-100">
-                  Line-Item Cost Waterfall ({loading ? "Updating..." : "No Double-Counting"})
+                  Line-Item Cost Waterfall ({loading ? "Updating..." : `${displayCurrency} · FX ${fx}`})
                 </h3>
                 <span className="text-[11px] text-slate-400">
-                  Benchmark Buyer Price: ${result.benchmark_buyer_price_usd}/unit
+                  Benchmark Buyer Price: {fmt(result.benchmark_buyer_price_usd)}/unit
                 </span>
               </div>
               <table className="w-full text-left text-xs">
@@ -328,8 +372,8 @@ export function LandedCostTab({
                   <tr>
                     <th className="px-4 py-2.5">Cost Component</th>
                     <th className="px-4 py-2.5">In {result.incoterm} Quote?</th>
-                    <th className="px-4 py-2.5 text-right">Per Unit ($)</th>
-                    <th className="px-4 py-2.5 text-right">Total ($)</th>
+                    <th className="px-4 py-2.5 text-right">Per Unit</th>
+                    <th className="px-4 py-2.5 text-right">Total</th>
                     <th className="px-4 py-2.5">Notes</th>
                   </tr>
                 </thead>
@@ -349,10 +393,10 @@ export function LandedCostTab({
                         </span>
                       </td>
                       <td className="px-4 py-2.5 text-right font-mono text-slate-200">
-                        ${item.per_unit_usd.toFixed(2)}
+                        {fmt(item.per_unit_usd)}
                       </td>
                       <td className="px-4 py-2.5 text-right font-mono text-slate-100">
-                        ${item.total_usd.toLocaleString()}
+                        {fmt(item.total_usd)}
                       </td>
                       <td className="px-4 py-2.5 text-[11px] text-slate-400">{item.note}</td>
                     </tr>

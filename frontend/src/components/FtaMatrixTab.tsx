@@ -12,7 +12,6 @@ interface FtaMatrixTabProps {
 export function FtaMatrixTab({ hsCode, tariffs, agreements }: FtaMatrixTabProps) {
   return (
     <div className="space-y-6">
-      {/* 2026 India Trade Agreements Status Cards */}
       <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-5">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
           <div>
@@ -58,11 +57,10 @@ export function FtaMatrixTab({ hsCode, tariffs, agreements }: FtaMatrixTabProps)
         </div>
       </div>
 
-      {/* Product-Specific Tariff, Rules of Origin & NTM Matrix */}
       <div className="overflow-hidden rounded-xl border border-slate-800 bg-slate-900/70">
         <div className="border-b border-slate-800 px-5 py-3.5">
           <h3 className="text-sm font-semibold text-slate-100">
-            HS {hsCode} — Country Tariff, Rules of Origin &amp; NTM Compliance Matrix
+            HS {hsCode} — Country Tariff, Rules of Origin, Quotas &amp; NTM Compliance Matrix
           </h3>
         </div>
         <div className="overflow-x-auto">
@@ -75,7 +73,7 @@ export function FtaMatrixTab({ hsCode, tariffs, agreements }: FtaMatrixTabProps)
                 <th className="px-4 py-3 text-right">Applied Now</th>
                 <th className="px-4 py-3">Agreement &amp; Eligibility</th>
                 <th className="px-4 py-3">Rule of Origin &amp; Certificates</th>
-                <th className="px-4 py-3">NTMs / CBAM</th>
+                <th className="px-4 py-3">Quotas, NTMs &amp; CBAM</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800/70">
@@ -121,7 +119,8 @@ export function FtaMatrixTab({ hsCode, tariffs, agreements }: FtaMatrixTabProps)
                         <ShieldAlert className="h-3 w-3" /> EU CBAM 2026+
                       </span>
                     )}
-                    <ul className="list-inside list-disc text-[11px] text-slate-400">
+                    <div className="text-[11px] font-medium text-amber-300/90">{t.quota_note}</div>
+                    <ul className="mt-0.5 list-inside list-disc text-[11px] text-slate-400">
                       {t.ntm_requirements.map((n) => (
                         <li key={n}>{n}</li>
                       ))}

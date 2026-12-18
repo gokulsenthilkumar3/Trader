@@ -13,6 +13,7 @@ import type {
   HSCodeSummary,
   MarketOpportunityResult,
   OpportunitySearchResponse,
+  ProductIntelligenceResponse,
   TariffComparisonItem,
   TradeAgreementItem,
 } from "@/lib/types";
@@ -37,6 +38,7 @@ export default function HomePage() {
   const [countries, setCountries] = useState<CountrySummary[]>([]);
   const [hsCatalog, setHsCatalog] = useState<HSCodeSummary[]>([]);
   const [oppsData, setOppsData] = useState<OpportunitySearchResponse | null>(null);
+  const [productIntel, setProductIntel] = useState<ProductIntelligenceResponse | null>(null);
   const [tariffs, setTariffs] = useState<TariffComparisonItem[]>([]);
   const [agreements, setAgreements] = useState<TradeAgreementItem[]>([]);
   const [selectedCompare, setSelectedCompare] = useState<string[]>(["GB", "DE", "AE"]);
@@ -66,10 +68,12 @@ export default function HomePage() {
         quantity: 1000,
         perspective,
       }),
+      api.getProductIntelligence(hsCode),
       api.compareTariffs(hsCode, originCountry, true),
     ])
-      .then(([oppRes, tariffRes]) => {
+      .then(([oppRes, prodRes, tariffRes]) => {
         setOppsData(oppRes);
+        setProductIntel(prodRes);
         setTariffs(tariffRes);
       })
       .catch((err: unknown) => {
@@ -92,7 +96,7 @@ export default function HomePage() {
   };
 
   const navItems: { id: ActiveTab; label: string; icon: React.ReactNode }[] = [
-    { id: "opportunities", label: "Opportunity Engine", icon: <TrendingUp className="h-4 w-4" /> },
+    { id: "opportunities", label: "Opportunity & Product Explorer", icon: <TrendingUp className="h-4 w-4" /> },
     { id: "landed-cost", label: "Landed Cost", icon: <Calculator className="h-4 w-4" /> },
     { id: "fta", label: "2026 FTA & CBAM", icon: <FileCheck2 className="h-4 w-4" /> },
     { id: "marketplace", label: "Buyers & Trade Match", icon: <Handshake className="h-4 w-4" /> },
@@ -101,7 +105,6 @@ export default function HomePage() {
 
   return (
     <div className="min-h-screen bg-[#070b14] text-slate-100">
-      {/* Top Enterprise Header */}
       <header className="sticky top-0 z-20 border-b border-slate-800/80 bg-[#070b14]/95 backdrop-blur">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-5 py-3.5">
           <div className="flex items-center gap-3">
@@ -112,7 +115,7 @@ export default function HomePage() {
               <div className="flex items-center gap-2">
                 <span className="text-base font-bold tracking-tight text-white">TradeBridge</span>
                 <span className="rounded bg-sky-500/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase text-sky-300">
-                  MVP v0.1
+                  MVP v1.0
                 </span>
               </div>
               <p className="text-[11px] text-slate-400">
@@ -121,7 +124,6 @@ export default function HomePage() {
             </div>
           </div>
 
-          {/* Global Controls */}
           <div className="flex flex-wrap items-center gap-2.5 text-xs">
             <div className="flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-900 px-2.5 py-1.5">
               <Search className="h-3.5 w-3.5 text-slate-400" />
@@ -160,13 +162,15 @@ export default function HomePage() {
             >
               <option value="exporter">View: Exporter</option>
               <option value="manufacturer">View: Manufacturer</option>
+              <option value="freight_forwarder">View: Freight Forwarder</option>
               <option value="importer">View: Importer</option>
               <option value="distributor">View: Distributor</option>
+              <option value="retailer">View: Retailer</option>
+              <option value="end_customer">View: End Customer</option>
             </select>
           </div>
         </div>
 
-        {/* Navigation Tabs */}
         <div className="mx-auto flex max-w-7xl gap-1 overflow-x-auto px-5">
           {navItems.map((item) => {
             const active = activeTab === item.id;
@@ -188,7 +192,6 @@ export default function HomePage() {
         </div>
       </header>
 
-      {/* Main Content */}
       <main className="mx-auto max-w-7xl px-5 py-6">
         {error && (
           <div className="mb-5 rounded-xl border border-rose-500/40 bg-rose-500/10 p-4 text-xs text-rose-200">
@@ -200,6 +203,7 @@ export default function HomePage() {
         {activeTab === "opportunities" && (
           <OpportunityTab
             data={oppsData}
+            productIntel={productIntel}
             loading={loading}
             selectedCompare={selectedCompare}
             onToggleCompare={toggleCompare}

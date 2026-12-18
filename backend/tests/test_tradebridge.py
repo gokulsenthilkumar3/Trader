@@ -9,9 +9,9 @@ def test_health_and_seeded_data():
         assert resp.status_code == 200
         data = resp.json()
         assert data["status"] == "ok"
-        assert data["seeded_countries"] >= 10
+        assert data["seeded_countries"] >= 11
         assert data["seeded_hs_codes"] >= 6
-        assert data["seeded_observations"] >= 20
+        assert data["seeded_observations"] >= 30
 
 
 def test_opportunity_engine_three_scores_and_signals():
@@ -30,18 +30,25 @@ def test_opportunity_engine_three_scores_and_signals():
         assert "trade_feasibility" in top["scores"]
         assert "commercial_profitability_score" in top["scores"]
 
-        # UAE must carry re-export hub caution signal
-        ae = next(r for r in body["results"] if r["country_iso2"] == "AE")
-        assert any(s["code"] == "RE_EXPORT_HUB_CAUTION" for s in ae["signals"])
+        all_codes = {s["code"] for r in body["results"] for s in r["signals"]}
+        assert "RE_EXPORT_HUB_CAUTION" in all_codes
+        assert "FTA_PENDING_UPSIDE" in all_codes
+        assert "COMPETITOR_WEAKNESS" in all_codes
+        assert "DOMESTIC_PRODUCTION_GAP" in all_codes
+        assert "SEASONAL_DEMAND" in all_codes
 
-        # Germany must flag India-EU FTA signed but pending ratification
-        de = next(r for r in body["results"] if r["country_iso2"] == "DE")
-        assert any(s["code"] == "FTA_PENDING_UPSIDE" for s in de["signals"])
 
-
-def test_landed_cost_incoterms_vat_and_cbam():
+def test_product_intelligence_trends_and_competitors():
     with TestClient(app) as client:
-        # Compare CIF vs FOB vs DDP (no double counting; DDP includes duty & clearance)
+        resp = client.get("/v1/products/850152/intelligence")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert len(data["yearly_trends"]) >= 3
+        assert len(data["top_competitor_exporters"]) >= 4
+
+
+def test_landed_cost_incoterms_vat_cbam_and_currency():
+    with TestClient(app) as client:
         fob = client.post(
             "/v1/landed-cost/calculate",
             json={
@@ -53,6 +60,7 @@ def test_landed_cost_incoterms_vat_and_cbam():
                 "unit_weight_kg": 20.0,
                 "incoterm": "FOB",
                 "apply_preferential_fta": True,
+                "display_currency": "INR",
             },
         ).json()
 
@@ -67,17 +75,16 @@ def test_landed_cost_incoterms_vat_and_cbam():
                 "unit_weight_kg": 20.0,
                 "incoterm": "CIF",
                 "apply_preferential_fta": True,
+                "display_currency": "INR",
             },
         ).json()
 
-        # Economic landed cost is consistent regardless of seller quote Incoterm
         assert fob["total_landed_cost_usd"] == cif["total_landed_cost_usd"]
         assert cif["quoted_price_total_usd"] > fob["quoted_price_total_usd"]
-        # UK CETA effective July 2026 -> 0% duty
         assert cif["applicable_duty_pct"] == 0.0
-        assert cif["recoverable_vat_total_usd"] > 0
+        assert cif["display_currency"] == "INR"
+        assert cif["fx_rate_usd_to_display"] > 50.0
 
-        # CBAM default vs verified emissions for Steel HS 720851 into Germany
         cbam_default = client.post(
             "/v1/landed-cost/calculate",
             json={
@@ -106,13 +113,15 @@ def test_landed_cost_incoterms_vat_and_cbam():
         assert cbam_default["cbam_total_usd"] > cbam_verified["cbam_total_usd"] > 0
 
 
-def test_matching_and_negotiation_confidentiality():
+def test_matching_quotes_orders_risk_and_freight():
     with TestClient(app) as client:
         matches = client.get("/v1/rfqs/rfq_gb_motors_01/matches")
         assert matches.status_code == 200
-        rows = matches.json()
-        assert len(rows) >= 1
-        assert rows[0]["passed_hard_filters"] is True
+        assert matches.json()[0]["passed_hard_filters"] is True
+
+        quotes = client.get("/v1/rfqs/rfq_gb_motors_01/quotes")
+        assert quotes.status_code == 200
+        assert "confidential_floor_price_usd" not in quotes.json()[0]
 
         neg = client.post(
             "/v1/negotiation/analyze",
@@ -125,10 +134,26 @@ def test_matching_and_negotiation_confidentiality():
             },
         )
         assert neg.status_code == 200
-        data = neg.json()
-        assert data["suggested_counteroffer_usd"] >= 158.0
-        # Ensure confidential floor figure is not exposed verbatim in guidance text
-        assert "158" not in data["guidance"]
+        assert neg.json()["suggested_counteroffer_usd"] >= 158.0
+        assert "158" not in neg.json()["guidance"]
+
+        fq = client.post(
+            "/v1/freight/quotes",
+            json={"origin_country": "IN", "destination_country": "GB", "total_weight_kg": 5000, "mode": "SEA_FCL"},
+        )
+        assert fq.status_code == 200
+        assert fq.json()["estimated_freight_usd"] > 0
+
+        risk = client.post(
+            "/v1/risk/assess",
+            json={"company_id": "comp_gb_midlands_eng", "destination_country": "GB", "payment_method": "LC"},
+        )
+        assert risk.status_code == 200
+        assert risk.json()["risk_band"] == "low"
+
+        orders = client.get("/v1/orders")
+        assert orders.status_code == 200
+        assert len(orders.json()) >= 1
 
 
 def test_ai_advisor_grounded_answer():

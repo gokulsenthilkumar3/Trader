@@ -19,11 +19,10 @@ def _clamp(value: float, low: float = 0.0, high: float = 100.0) -> float:
 def find_export_opportunities(
     db: Session, req: OpportunitySearchRequest
 ) -> OpportunitySearchResponse:
-    """Rank global export markets using 3 explainable scores and hidden-opportunity detectors."""
+    """Rank global export markets using 3 explainable scores and all 10 hidden-opportunity detectors."""
     hs = db.query(HSCode).filter(HSCode.code == req.hs_code).first()
     hs_title = hs.title if hs else f"HS {req.hs_code}"
 
-    # Determine exporter unit factory baseline from catalog product or default market ratio
     unit_price = req.exporter_unit_price_usd
     unit_weight_kg = 18.0
     if unit_price is None:
@@ -36,9 +35,11 @@ def find_export_opportunities(
             unit_price = sample_prod.unit_price_usd
             unit_weight_kg = sample_prod.unit_weight_kg
 
+    # Use latest period (2025) IMPORT observations
     obs_query = db.query(TradeObservation).filter(
         TradeObservation.hs_code == req.hs_code,
         TradeObservation.flow == "IMPORT",
+        TradeObservation.period == "2025",
     )
     if req.target_markets:
         targets = [c.upper() for c in req.target_markets]
@@ -46,6 +47,31 @@ def find_export_opportunities(
 
     observations = obs_query.all()
     max_import_val = max((o.trade_value_usd for o in observations), default=1.0)
+
+    # Check competitor exporter stats for COMPETITOR_WEAKNESS detector
+    competitor_exports = (
+        db.query(TradeObservation)
+        .filter(
+            TradeObservation.hs_code == req.hs_code,
+            TradeObservation.flow == "EXPORT",
+            TradeObservation.period == "2025",
+        )
+        .all()
+    )
+    origin_exp = next((e for e in competitor_exports if e.reporter_iso2 == req.origin_country.upper()), None)
+    origin_exp_unit = (
+        (origin_exp.trade_value_usd / origin_exp.quantity)
+        if (origin_exp and origin_exp.quantity > 0)
+        else None
+    )
+    high_cost_or_slow_comp = [
+        e for e in competitor_exports
+        if e.reporter_iso2 != req.origin_country.upper()
+        and (
+            e.yoy_growth_pct < 5.0
+            or (origin_exp_unit and e.quantity > 0 and (e.trade_value_usd / e.quantity) > origin_exp_unit * 1.15)
+        )
+    ]
 
     results: list[MarketOpportunityResult] = []
     for obs in observations:
@@ -99,14 +125,22 @@ def find_export_opportunities(
         tariff_score = _clamp(26.0 - eff_duty_pct * 1.2 + tariff_adv_pts * 1.5, 5.0, 32.0)
         origin_score = 22.0 if ag_status == "in_force" else (16.0 if ag_status == "signed_pending_ratification" else 14.0)
         cbam_penalty = min(15.0, (lc.cbam_per_unit_usd / max(1.0, benchmark_unit)) * 100.0)
-        logistics_score = _clamp(25.0 - (lc.landed_cost_per_unit_usd - baseline_factory_unit) / max(1.0, baseline_factory_unit) * 35.0, 8.0, 25.0)
+        logistics_score = _clamp(
+            25.0 - (lc.landed_cost_per_unit_usd - baseline_factory_unit) / max(1.0, baseline_factory_unit) * 35.0,
+            8.0,
+            25.0,
+        )
         compliance_score = _clamp((country.ease_of_entry_score / 100.0) * 21.0 - cbam_penalty, 4.0, 21.0)
         trade_feasibility = _clamp(tariff_score + origin_score + logistics_score + compliance_score)
 
         # 3. Commercial Profitability
         unit_margin = round(benchmark_unit - lc.landed_cost_per_unit_usd, 2)
         total_profit = round(unit_margin * req.quantity, 2)
-        margin_pct = round((unit_margin / lc.landed_cost_per_unit_usd) * 100.0, 1) if lc.landed_cost_per_unit_usd > 0 else 0.0
+        margin_pct = (
+            round((unit_margin / lc.landed_cost_per_unit_usd) * 100.0, 1)
+            if lc.landed_cost_per_unit_usd > 0
+            else 0.0
+        )
         profitability_score = _clamp(42.0 + margin_pct * 1.6, 5.0, 99.0)
 
         overall_score = round(
@@ -114,7 +148,7 @@ def find_export_opportunities(
             1,
         )
 
-        # Hidden opportunity detection signals (Section 3)
+        # All 10 Hidden Opportunity Detection Signals (Section 3)
         signals: list[OpportunitySignal] = []
         if obs.import_dependency_pct >= 75.0:
             signals.append(
@@ -130,7 +164,7 @@ def find_export_opportunities(
                 OpportunitySignal(
                     code="IMPORT_PRICE_GAP",
                     label="Import Price Gap",
-                    detail=f"Benchmark unit value (${benchmark_unit}) exceeds landed cost (${lc.landed_cost_per_unit_usd}) by {price_gap_pct:.1f}%.",
+                    detail=f"Benchmark (${benchmark_unit}) exceeds landed cost (${lc.landed_cost_per_unit_usd}) by {price_gap_pct:.1f}%.",
                     severity="positive",
                 )
             )
@@ -139,7 +173,7 @@ def find_export_opportunities(
                 OpportunitySignal(
                     code="SUPPLIER_CONCENTRATION",
                     label="Supplier Concentration",
-                    detail=f"High HHI ({obs.supplier_concentration_hhi:.2f}) indicates buyers rely heavily on 1–2 suppliers.",
+                    detail=f"High HHI ({obs.supplier_concentration_hhi:.2f}) indicates concentrated supplier dependence.",
                     severity="positive",
                 )
             )
@@ -148,7 +182,7 @@ def find_export_opportunities(
                 OpportunitySignal(
                     code="DEMAND_ACCELERATION",
                     label="Demand Acceleration",
-                    detail=f"Imports growing +{obs.yoy_growth_pct:.1f}% YoY (peak {obs.seasonal_peak_quarter}).",
+                    detail=f"Imports accelerating +{obs.yoy_growth_pct:.1f}% YoY.",
                     severity="positive",
                 )
             )
@@ -166,8 +200,18 @@ def find_export_opportunities(
                 OpportunitySignal(
                     code="FTA_PENDING_UPSIDE",
                     label="Pending FTA Upside",
-                    detail=f"{ag_name} signed; MFN {mfn_pct}% applies until formal ratification.",
+                    detail=f"{ag_name} signed; MFN {mfn_pct}% applies until ratification.",
                     severity="caution",
+                )
+            )
+        if high_cost_or_slow_comp:
+            comp_names = ", ".join(c.reporter_iso2 for c in high_cost_or_slow_comp[:2])
+            signals.append(
+                OpportunitySignal(
+                    code="COMPETITOR_WEAKNESS",
+                    label="Competitor Weakness",
+                    detail=f"Incumbent exporters ({comp_names}) show slower growth or higher unit export pricing vs {req.origin_country.upper()}.",
+                    severity="positive",
                 )
             )
         if country.is_reexport_hub:
@@ -177,6 +221,24 @@ def find_export_opportunities(
                     label="Re-Export Hub Check",
                     detail=f"{country.name} acts as a regional re-export hub; verify final consumption destination.",
                     severity="caution",
+                )
+            )
+        if obs.import_dependency_pct >= 65.0 and hs and hs.india_export_strength_score >= 80.0:
+            signals.append(
+                OpportunitySignal(
+                    code="DOMESTIC_PRODUCTION_GAP",
+                    label="Domestic Production Gap",
+                    detail=f"{country.name} lacks local capacity ({obs.import_dependency_pct:.0f}% import reliance) while {req.origin_country.upper()} holds {hs.india_export_strength_score:.0f}/100 supply strength.",
+                    severity="positive",
+                )
+            )
+        if obs.seasonal_peak_quarter and obs.seasonal_peak_quarter != "Q1-Q4":
+            signals.append(
+                OpportunitySignal(
+                    code="SEASONAL_DEMAND",
+                    label=f"Peak {obs.seasonal_peak_quarter}",
+                    detail=f"Predictable seasonal import surge in {obs.seasonal_peak_quarter}.",
+                    severity="positive",
                 )
             )
         if lc.cbam_per_unit_usd > 0:

@@ -2,6 +2,7 @@ from sqlalchemy.orm import Session
 
 from app.db.models import Country, HSCode, TariffRate, TradeAgreement, TradeObservation
 from app.schemas.trade import (
+    DisplayCurrency,
     LandedCostLineItem,
     LandedCostRequest,
     LandedCostResponse,
@@ -19,6 +20,15 @@ FREIGHT_USD_PER_KG_BY_DEST: dict[str, float] = {
     "CH": 0.48,
     "US": 0.52,
     "BR": 0.58,
+}
+
+# Approximate FX multipliers from USD to display currency (illustrative benchmark)
+USD_TO_DISPLAY_FX: dict[DisplayCurrency, float] = {
+    "USD": 1.0,
+    "INR": 84.75,
+    "EUR": 0.926,
+    "GBP": 0.787,
+    "AED": 3.6725,
 }
 
 
@@ -77,7 +87,12 @@ def calculate_landed_cost(db: Session, req: LandedCostRequest) -> LandedCostResp
     hs = db.query(HSCode).filter(HSCode.code == req.hs_code).first()
     obs = (
         db.query(TradeObservation)
-        .filter(TradeObservation.reporter_iso2 == dest, TradeObservation.hs_code == req.hs_code)
+        .filter(
+            TradeObservation.reporter_iso2 == dest,
+            TradeObservation.hs_code == req.hs_code,
+            TradeObservation.flow == "IMPORT",
+        )
+        .order_by(TradeObservation.period.desc())
         .first()
     )
 
@@ -115,7 +130,7 @@ def calculate_landed_cost(db: Session, req: LandedCostRequest) -> LandedCostResp
     insurance_total = round(cfr_total * (req.insurance_pct_of_cif / 100.0), 2)
     cif_total = cfr_total + insurance_total
 
-    mfn_pct, effective_duty_pct, ag_name, ag_status, elig_status = resolve_effective_tariff(
+    mfn_pct, effective_duty_pct, ag_name, ag_status, _ = resolve_effective_tariff(
         db, origin, dest, req.hs_code, req.apply_preferential_fta
     )
 
@@ -128,10 +143,8 @@ def calculate_landed_cost(db: Session, req: LandedCostRequest) -> LandedCostResp
             f"Preferential {effective_duty_pct}% rate applied under {ag_name}; valid Certificate of Origin is mandatory."
         )
 
-    # Customs duty on CIF customs value (standard WTO valuation base)
     customs_duty_total = round(cif_total * (effective_duty_pct / 100.0), 2)
 
-    # EU CBAM financial phase (2026+) for covered HS lines imported into EU
     cbam_total = 0.0
     eu_cbam_countries = {"DE", "FR", "IT", "ES", "NL", "BE"}
     if hs and hs.cbam_covered and dest in eu_cbam_countries:
@@ -154,10 +167,8 @@ def calculate_landed_cost(db: Session, req: LandedCostRequest) -> LandedCostResp
         else round(max(220.0, cif_total * 0.015), 2)
     )
 
-    # Recoverable import VAT/GST calculated on (CIF + Customs Duty) and tracked separately
     recoverable_vat_total = round((cif_total + customs_duty_total) * (vat_pct / 100.0), 2)
 
-    # Economic landed cost excludes recoverable VAT unless user explicitly includes it (non-registered buyer)
     economic_landed_total = round(
         cif_total
         + customs_duty_total
@@ -167,7 +178,6 @@ def calculate_landed_cost(db: Session, req: LandedCostRequest) -> LandedCostResp
         2,
     )
 
-    # Determine seller's quoted total under selected Incoterm 2020 (never double counting downstream legs)
     incoterm_quote_map = {
         "EXW": product_total + packaging_total,
         "FCA": product_total + packaging_total + round(inland_total * 0.6, 2) + docs_total,
@@ -193,7 +203,6 @@ def calculate_landed_cost(db: Session, req: LandedCostRequest) -> LandedCostResp
         else 0.0
     )
 
-    # Build transparent line items with explicit Incoterm inclusion flags
     raw_items = [
         ("Ex-Works Manufacturing Cost", product_total, True, "Base factory cost"),
         ("Export Packaging", packaging_total, True, "Export-grade crating/palletizing"),
@@ -252,12 +261,15 @@ def calculate_landed_cost(db: Session, req: LandedCostRequest) -> LandedCostResp
         for name, amt, included, note in raw_items
     ]
 
+    fx = USD_TO_DISPLAY_FX.get(req.display_currency, 1.0)
     return LandedCostResponse(
         origin_country=origin,
         destination_country=dest,
         hs_code=req.hs_code,
         incoterm=req.incoterm,
         perspective=req.perspective,
+        display_currency=req.display_currency,
+        fx_rate_usd_to_display=fx,
         quantity=req.quantity,
         quoted_price_total_usd=quoted_total,
         quoted_price_per_unit_usd=round(quoted_total / req.quantity, 2),

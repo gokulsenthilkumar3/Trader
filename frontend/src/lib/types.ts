@@ -2,9 +2,12 @@ export type IncotermType = "EXW" | "FCA" | "FOB" | "CFR" | "CIF" | "DAP" | "DDP"
 export type FinancialPerspective =
   | "manufacturer"
   | "exporter"
+  | "freight_forwarder"
   | "importer"
   | "distributor"
-  | "retailer";
+  | "retailer"
+  | "end_customer";
+export type DisplayCurrency = "USD" | "INR" | "EUR" | "GBP" | "AED";
 
 export interface CountrySummary {
   iso2: string;
@@ -29,6 +32,36 @@ export interface HSCodeSummary {
   cbam_covered: boolean;
   cbam_default_intensity_tco2_per_ton: number;
   india_export_strength_score: number;
+}
+
+export interface YearlyTrendPoint {
+  period: string;
+  total_import_value_usd: number;
+  avg_unit_value_usd: number;
+  yoy_growth_pct: number;
+}
+
+export interface CompetitorExporterRow {
+  exporter_iso2: string;
+  exporter_name: string;
+  export_value_usd: float;
+  avg_export_unit_value_usd: number;
+  market_share_pct: number;
+  yoy_growth_pct: number;
+}
+
+type float = number;
+
+export interface ProductIntelligenceResponse {
+  hs_code: string;
+  title: string;
+  sector: string;
+  default_unit: string;
+  cbam_covered: boolean;
+  global_import_value_usd: number;
+  avg_global_unit_value_usd: number;
+  yearly_trends: YearlyTrendPoint[];
+  top_competitor_exporters: CompetitorExporterRow[];
 }
 
 export interface OpportunitySignal {
@@ -91,6 +124,8 @@ export interface LandedCostResponse {
   hs_code: string;
   incoterm: IncotermType;
   perspective: FinancialPerspective;
+  display_currency: DisplayCurrency;
+  fx_rate_usd_to_display: number;
   quantity: number;
   quoted_price_total_usd: number;
   quoted_price_per_unit_usd: number;
@@ -125,6 +160,7 @@ export interface TariffComparisonItem {
   rule_of_origin: string;
   required_certificates: string[];
   ntm_requirements: string[];
+  quota_note: string;
   cbam_covered: boolean;
 }
 
@@ -150,11 +186,15 @@ export interface CompanyProfile {
   verification_status: string;
   registry_refs: Record<string, unknown>;
   annual_capacity_units: number;
+  estimated_annual_demand_usd: number;
+  purchasing_contact: string;
+  sanctions_status: string;
   moq_units: number;
   lead_time_days: number;
   risk_score: number;
   dpdp_consent_verified: boolean;
   data_provenance: string;
+  last_updated: string;
 }
 
 export interface RFQItem {
@@ -172,6 +212,18 @@ export interface RFQItem {
   status: string;
 }
 
+export interface QuotationItem {
+  id: string;
+  rfq_id: string;
+  supplier_company_id: string;
+  supplier_name: string;
+  quoted_unit_price_usd: number;
+  incoterm: IncotermType;
+  lead_time_days: number;
+  notes: string;
+  status: string;
+}
+
 export interface MatchCandidate {
   supplier_id: string;
   supplier_name: string;
@@ -184,6 +236,45 @@ export interface MatchCandidate {
   estimated_unit_price_usd: number;
   estimated_landed_cost_usd: number;
   lead_time_days: number;
+}
+
+export interface TradeOrderItem {
+  id: string;
+  rfq_id: string | null;
+  buyer_company_id: string;
+  buyer_name: string;
+  supplier_company_id: string;
+  supplier_name: string;
+  hs_code: string;
+  destination_iso2: string;
+  quantity: number;
+  agreed_unit_price_usd: number;
+  incoterm: IncotermType;
+  total_contract_value_usd: number;
+  payment_terms: string;
+  documents_checklist: Record<string, string>;
+  status: string;
+}
+
+export interface FreightQuoteResponse {
+  origin_country: string;
+  destination_country: string;
+  mode: string;
+  total_weight_kg: number;
+  estimated_freight_usd: number;
+  estimated_transit_time: string;
+  quote_type: string;
+  source: string;
+  valid_until_utc: string;
+}
+
+export interface RiskAssessResponse {
+  composite_risk_score: number;
+  risk_band: string;
+  counterparty_risk: number;
+  payment_method_risk: number;
+  country_entry_risk: number;
+  recommendation: string;
 }
 
 export interface NegotiationAnalysisResponse {

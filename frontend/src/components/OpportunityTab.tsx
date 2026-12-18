@@ -1,10 +1,15 @@
 "use client";
 
-import type { MarketOpportunityResult, OpportunitySearchResponse } from "@/lib/types";
-import { AlertTriangle, CheckCircle2, Globe2, Info, TrendingUp } from "lucide-react";
+import type {
+  MarketOpportunityResult,
+  OpportunitySearchResponse,
+  ProductIntelligenceResponse,
+} from "@/lib/types";
+import { AlertTriangle, BarChart3, CheckCircle2, Globe2, Info, TrendingUp } from "lucide-react";
 
 interface OpportunityTabProps {
   data: OpportunitySearchResponse | null;
+  productIntel: ProductIntelligenceResponse | null;
   loading: boolean;
   selectedCompare: string[];
   onToggleCompare: (iso2: string) => void;
@@ -13,6 +18,7 @@ interface OpportunityTabProps {
 
 export function OpportunityTab({
   data,
+  productIntel,
   loading,
   selectedCompare,
   onToggleCompare,
@@ -21,7 +27,7 @@ export function OpportunityTab({
   if (loading) {
     return (
       <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-8 text-center text-sm text-slate-400">
-        Running 3-pillar Opportunity Scoring &amp; Hidden Signal detection...
+        Running 3-pillar Opportunity Scoring &amp; 10 Hidden Signal detectors...
       </div>
     );
   }
@@ -29,10 +35,14 @@ export function OpportunityTab({
   if (!data) return null;
 
   const comparedMarkets = data.results.filter((r) => selectedCompare.includes(r.country_iso2));
+  const maxTrendImport = Math.max(
+    ...(productIntel?.yearly_trends.map((t) => t.total_import_value_usd) ?? [1]),
+    1
+  );
 
   return (
     <div className="space-y-6">
-      {/* Top KPI summary bar */}
+      {/* Screen 1: Top KPI Summary Bar */}
       <div className="grid grid-cols-1 gap-4 md:grid-cols-4">
         <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-4">
           <div className="text-xs font-medium uppercase tracking-wider text-slate-400">
@@ -48,17 +58,18 @@ export function OpportunityTab({
 
         <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-4">
           <div className="text-xs font-medium uppercase tracking-wider text-slate-400">
-            Targetable Import Pool
+            Global Import Demand
           </div>
           <div className="mt-1 text-2xl font-semibold text-emerald-400">
             $
             {(
-              data.results.reduce((acc, r) => acc + r.import_value_usd, 0) / 1e9
+              (productIntel?.global_import_value_usd ??
+                data.results.reduce((acc, r) => acc + r.import_value_usd, 0)) / 1e9
             ).toFixed(2)}
             B
           </div>
           <div className="mt-1 text-xs text-slate-400">
-            Across {data.results.length} analyzed markets
+            Avg unit value ${productIntel?.avg_global_unit_value_usd.toFixed(2) ?? "—"}
           </div>
         </div>
 
@@ -88,6 +99,92 @@ export function OpportunityTab({
         </div>
       </div>
 
+      {/* Screen 2: Product Explorer — Yearly Trends & Top Competitor Exporters */}
+      {productIntel && (
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+          <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-5 lg:col-span-5">
+            <h3 className="flex items-center gap-2 text-sm font-semibold text-slate-100">
+              <BarChart3 className="h-4 w-4 text-sky-400" />
+              Demand &amp; Unit-Value Trend (HS {productIntel.hs_code})
+            </h3>
+            <p className="mt-0.5 text-[11px] text-slate-400">
+              Historical import pool and average import unit value
+            </p>
+            <div className="mt-4 space-y-3">
+              {productIntel.yearly_trends.map((t) => {
+                const pct = Math.max(8, Math.round((t.total_import_value_usd / maxTrendImport) * 100));
+                return (
+                  <div key={t.period} className="space-y-1 text-xs">
+                    <div className="flex justify-between font-mono text-[11px]">
+                      <span className="font-semibold text-slate-200">{t.period}</span>
+                      <span className="text-slate-300">
+                        ${(t.total_import_value_usd / 1e9).toFixed(2)}B · ${t.avg_unit_value_usd}/
+                        {productIntel.default_unit} (+{t.yoy_growth_pct}%)
+                      </span>
+                    </div>
+                    <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-800">
+                      <div
+                        className="h-full rounded-full bg-gradient-to-r from-sky-500 to-emerald-400"
+                        style={{ width: `${pct}%` }}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-5 lg:col-span-7">
+            <h3 className="text-sm font-semibold text-slate-100">
+              Top Competitor Exporting Countries (2025)
+            </h3>
+            <p className="mt-0.5 text-[11px] text-slate-400">
+              Compare India export pricing &amp; growth against global competing suppliers
+            </p>
+            <div className="mt-3 overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-slate-800 text-[11px] uppercase text-slate-400">
+                  <tr>
+                    <th className="py-2 pr-3">Exporter</th>
+                    <th className="py-2 px-3 text-right">Export Value</th>
+                    <th className="py-2 px-3 text-right">Share</th>
+                    <th className="py-2 px-3 text-right">Avg Export Unit</th>
+                    <th className="py-2 pl-3 text-right">YoY Growth</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800/60">
+                  {productIntel.top_competitor_exporters.map((comp) => (
+                    <tr key={comp.exporter_iso2} className="hover:bg-slate-800/30">
+                      <td className="py-2 pr-3 font-medium text-slate-100">
+                        {comp.exporter_name}{" "}
+                        <span className="text-[10px] text-slate-400">{comp.exporter_iso2}</span>
+                      </td>
+                      <td className="py-2 px-3 text-right font-mono text-slate-200">
+                        ${(comp.export_value_usd / 1e9).toFixed(2)}B
+                      </td>
+                      <td className="py-2 px-3 text-right font-mono text-slate-300">
+                        {comp.market_share_pct}%
+                      </td>
+                      <td className="py-2 px-3 text-right font-mono text-sky-300">
+                        ${comp.avg_export_unit_value_usd.toFixed(2)}
+                      </td>
+                      <td
+                        className={`py-2 pl-3 text-right font-mono ${
+                          comp.yoy_growth_pct >= 0 ? "text-emerald-400" : "text-rose-400"
+                        }`}
+                      >
+                        {comp.yoy_growth_pct >= 0 ? "+" : ""}
+                        {comp.yoy_growth_pct}%
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Main Opportunity Ranking Table */}
       <div className="overflow-hidden rounded-xl border border-slate-800 bg-slate-900/70">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-5 py-3.5">
@@ -116,7 +213,7 @@ export function OpportunityTab({
                 <th className="px-4 py-3 text-right">Benchmark</th>
                 <th className="px-4 py-3 text-center">Mkt / Feas / Prof</th>
                 <th className="px-4 py-3 text-right">Overall</th>
-                <th className="px-4 py-3">Signals &amp; Rationale</th>
+                <th className="px-4 py-3">Hidden Opportunity Signals</th>
                 <th className="px-4 py-3 text-right">Action</th>
               </tr>
             </thead>
@@ -184,7 +281,7 @@ export function OpportunityTab({
                     </td>
                     <td className="max-w-xs px-4 py-3">
                       <div className="flex flex-wrap gap-1">
-                        {r.signals.slice(0, 3).map((sig) => (
+                        {r.signals.slice(0, 4).map((sig) => (
                           <span
                             key={sig.code}
                             title={sig.detail}
