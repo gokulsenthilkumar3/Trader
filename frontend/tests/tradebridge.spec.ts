@@ -1,0 +1,98 @@
+import { expect, test } from "@playwright/test";
+
+test.describe("TradeBridge Multi-Tab Verification", () => {
+  test("Landed Cost & Global Shell fixes verified cleanly with zero console errors", async ({ page }) => {
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+    page.on("console", (msg) => {
+      if (msg.type() === "error") consoleErrors.push(msg.text());
+    });
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    await page.goto("/?tab=landed-cost", { waitUntil: "domcontentloaded" });
+
+    // 1. Header Context Bar resolves full HS label (not bare "850152") & groups perspective once
+    const hsCombo = page.getByRole("combobox", { name: "Select HS Code" });
+    await expect(hsCombo).toContainText("850152 ·");
+
+    await expect(page.getByRole("region", { name: "Trade context bar" })).toBeVisible();
+    await expect(page.getByRole("combobox", { name: /perspective/i })).toHaveCount(1);
+
+    // Profile popover houses Org, Currency, and Theme cleanly
+    const profileBtn = page.getByRole("button", {
+      name: "Open organization profile and desk preferences",
+    });
+    await expect(profileBtn).toBeVisible();
+    await profileBtn.click();
+    await expect(page.getByText("Desk profile & currency")).toBeVisible();
+    await page.getByRole("button", { name: "Close profile menu" }).click();
+
+    // 2. All numeric inputs must pass HTML5 validity (fixes false aria-invalid on 42 & 8.5)
+    const numInputs = page.locator('input[type="number"]');
+    const count = await numInputs.count();
+    expect(count).toBeGreaterThanOrEqual(4);
+    for (let i = 0; i < count; i++) {
+      const inp = numInputs.nth(i);
+      const ok = await inp.evaluate((el: HTMLInputElement) => {
+        return el.validity.valid && el.getAttribute("aria-invalid") !== "true";
+      });
+      expect(ok, `Numeric input #${i} should be valid`).toBe(true);
+    }
+
+    // 3. Exporter perspective leads with Seller Quote & Seller Export Costs; VAT separated
+    await expect(page.getByText("CIF seller quote").first()).toBeVisible();
+    await expect(page.getByText("Seller export costs")).toBeVisible();
+    await expect(page.getByText("Buyer landed cost (excl. VAT)")).toBeVisible();
+    await expect(page.getByText(/Recoverable Import VAT \/ GST/)).toBeVisible();
+
+    const landedLabel = page.getByText("Buyer landed cost (excl. VAT)").locator("..").locator("div").nth(1);
+    await expect(landedLabel).toBeVisible();
+    const landedBeforeVatToggle = (await landedLabel.innerText()).trim();
+
+    // Toggling border VAT ledger visibility MUST NOT inflate Buyer landed cost total
+    await page.getByLabel("Show border VAT in ledger").check();
+    await expect(page.getByText("Cash-flow VAT (excl. landed)")).toBeVisible();
+    await expect(landedLabel).toHaveText(landedBeforeVatToggle);
+
+    // 4. Readable provenance & no raw enums
+    const bodyText = await page.locator("body").innerText();
+    expect(bodyText).not.toContain("LIVE_INGESTED_OFFICIAL");
+    await expect(page.getByText(/WTO India FTA Schedules.*official/i).first()).toBeVisible();
+
+    // 5. Incoterms scenario cards, Multi-destination ranking, & Document checklist render
+    await expect(page.getByText("Incoterm scenario comparison")).toBeVisible();
+    await expect(page.getByText("Multi-destination landed ranking")).toBeVisible();
+    await expect(page.getByText("Export documentation & commercial instruments")).toBeVisible();
+
+    expect(pageErrors).toEqual([]);
+    expect(consoleErrors).toEqual([]);
+  });
+
+  test("All workspace tabs and secondary routes load without errors", async ({ page }) => {
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+    page.on("console", (msg) => {
+      if (msg.type() === "error") consoleErrors.push(msg.text());
+    });
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    const routes: { url: string; marker: string | RegExp }[] = [
+      { url: "/?tab=opportunities", marker: /Global opportunity map|Market opportunities/ },
+      { url: "/?tab=fta", marker: "Bilateral tariff & FTA preference heatmap" },
+      { url: "/reports", marker: "Demand trend line" },
+      { url: "/?tab=marketplace", marker: /Digital exports|Physical goods|RFQs/i },
+      { url: "/?tab=orders", marker: "Purchase orders & trade document execution" },
+      { url: "/?tab=advisor", marker: "Trade research advisor" },
+      { url: "/countries/GB", marker: "United Kingdom" },
+      { url: "/integrations", marker: /Exports & Integrations|Integrations/i },
+    ];
+
+    for (const r of routes) {
+      await page.goto(r.url, { waitUntil: "domcontentloaded" });
+      await expect(page.getByText(r.marker).first()).toBeVisible({ timeout: 20_000 });
+    }
+
+    expect(pageErrors).toEqual([]);
+    expect(consoleErrors).toEqual([]);
+  });
+});

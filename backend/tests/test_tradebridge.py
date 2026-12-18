@@ -268,6 +268,8 @@ def test_landed_cost_vat_exclusion_insurance_scenarios_and_provenance(test_db_en
         assert d1["total_landed_cost_usd"] == d2["total_landed_cost_usd"]
         assert d2["recoverable_vat"]["cash_flow_only"] is True
         assert d2["recoverable_vat_total_usd"] > 0
+        assert any(li["scope"] == "cash_flow_recoverable" for li in d2["line_items"])
+        assert not any(li["scope"] == "cash_flow_recoverable" for li in d1["line_items"])
         assert d2["benchmark_price_source"] == "UN_COMTRADE_UNIT_VALUE"
         assert "LIVE_INGESTED_OFFICIAL" not in d2["tariff_source_label"]
         assert len(d2["required_documents"]) >= 3
@@ -320,3 +322,65 @@ def test_order_status_and_document_updates_enforce_org_isolation(test_db_engine)
         )
         assert ok_doc.status_code == 200
         assert ok_doc.json()["documents_checklist"]["bill_of_lading"] == "issued"
+
+
+def test_jwt_strict_auth_mode_cors_and_tariff_date_windows(test_db_engine):
+    from app.core.config import settings
+    from app.services.landed_cost import _is_schedule_active_on
+
+    # 1. Tariff effective_from / effective_to date window guards
+    assert _is_schedule_active_on("2025-01-01", "", "2026-12-18") is True
+    assert _is_schedule_active_on("2025-01-01", "2025-12-31", "2026-12-18") is False
+    assert _is_schedule_active_on("2028-01-01", "", "2026-12-18") is False
+
+    with TestClient(app) as client:
+        # 2. Mint signed dev JWT under demo_headers mode
+        tok_res = client.post(
+            "/v1/auth/token?user_id=alice&org_id=comp_gb_midlands_eng&role=importer"
+        )
+        assert tok_res.status_code == 200
+        jwt_token = tok_res.json()["access_token"]
+
+        me_jwt = client.get("/v1/auth/me", headers={"Authorization": f"Bearer {jwt_token}"})
+        assert me_jwt.status_code == 200
+        assert me_jwt.json()["auth_method"] == "jwt_bearer"
+        assert me_jwt.json()["org_id"] == "comp_gb_midlands_eng"
+
+        # 3. Under jwt_strict mode, unauthenticated / header-only / tampered requests fail 401
+        prev_mode = settings.auth_mode
+        settings.auth_mode = "jwt_strict"
+        try:
+            spoof_headers = client.get(
+                "/v1/auth/me",
+                headers={"X-Org-Id": "comp_gb_midlands_eng", "X-Role": "admin"},
+            )
+            assert spoof_headers.status_code == 401
+
+            bad_sig = client.get(
+                "/v1/auth/me",
+                headers={"Authorization": f"Bearer {jwt_token}tampered"},
+            )
+            assert bad_sig.status_code == 401
+
+            disabled_dev_tok = client.post("/v1/auth/token")
+            assert disabled_dev_tok.status_code == 403
+
+            valid_strict = client.get(
+                "/v1/auth/me",
+                headers={"Authorization": f"Bearer {jwt_token}"},
+            )
+            assert valid_strict.status_code == 200
+            assert valid_strict.json()["org_id"] == "comp_gb_midlands_eng"
+        finally:
+            settings.auth_mode = prev_mode
+
+        # 4. CORS preflight allows PATCH on localhost:3001
+        preflight = client.options(
+            "/v1/orders/po_1/status",
+            headers={
+                "Origin": "http://localhost:3001",
+                "Access-Control-Request-Method": "PATCH",
+            },
+        )
+        assert preflight.status_code == 200
+        assert "PATCH" in preflight.headers.get("access-control-allow-methods", "")

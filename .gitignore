@@ -24,6 +24,8 @@ build/
 .pnpm-store/
 *.tsbuildinfo
 next-env.d.ts
+playwright-report/
+test-results/
 
 # Logs & OS artifacts
 *.log

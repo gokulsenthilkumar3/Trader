@@ -1,5 +1,9 @@
+import base64
 from collections import defaultdict
 from datetime import datetime, timezone
+import hashlib
+import hmac
+import json
 import time
 import uuid
 
@@ -7,7 +11,79 @@ from fastapi import Header, HTTPException, Request
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.db.models import AuditLog
+
+
+def _b64url_encode(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+def _b64url_decode(segment: str) -> bytes:
+    padding = "=" * (-len(segment) % 4)
+    return base64.urlsafe_b64decode(segment + padding)
+
+
+def create_access_token(
+    *,
+    user_id: str,
+    org_id: str,
+    role: str,
+    expires_in_sec: int = 3600,
+) -> str:
+    """Issue a signed HS256 JWT token carrying verified tenant and role claims."""
+    now = int(time.time())
+    header = _b64url_encode(json.dumps({"alg": "HS256", "typ": "JWT"}, separators=(",", ":")).encode())
+    payload = _b64url_encode(
+        json.dumps(
+            {
+                "sub": user_id,
+                "org_id": org_id,
+                "role": role.lower(),
+                "iss": settings.jwt_issuer,
+                "aud": settings.jwt_audience,
+                "iat": now,
+                "exp": now + expires_in_sec,
+            },
+            separators=(",", ":"),
+        ).encode()
+    )
+    signing_input = f"{header}.{payload}".encode("ascii")
+    sig = hmac.new(settings.jwt_secret.encode("utf-8"), signing_input, hashlib.sha256).digest()
+    return f"{header}.{payload}.{_b64url_encode(sig)}"
+
+
+def decode_and_verify_bearer_token(token: str) -> dict:
+    """Validate HS256 signature, issuer, audience, and expiry for Bearer JWTs."""
+    parts = token.split(".")
+    if len(parts) != 3:
+        raise HTTPException(status_code=401, detail="Malformed Bearer token.")
+    header_b64, payload_b64, sig_b64 = parts
+    try:
+        header = json.loads(_b64url_decode(header_b64))
+        payload = json.loads(_b64url_decode(payload_b64))
+    except Exception as exc:
+        raise HTTPException(status_code=401, detail="Invalid Bearer token encoding.") from exc
+
+    if header.get("alg") != "HS256":
+        raise HTTPException(status_code=401, detail="Unsupported JWT signing algorithm.")
+
+    signing_input = f"{header_b64}.{payload_b64}".encode("ascii")
+    expected_sig = hmac.new(settings.jwt_secret.encode("utf-8"), signing_input, hashlib.sha256).digest()
+    try:
+        actual_sig = _b64url_decode(sig_b64)
+    except Exception as exc:
+        raise HTTPException(status_code=401, detail="Invalid Bearer signature encoding.") from exc
+
+    if not hmac.compare_digest(expected_sig, actual_sig):
+        raise HTTPException(status_code=401, detail="Invalid Bearer token signature.")
+
+    now = int(time.time())
+    if int(payload.get("exp", 0)) < now:
+        raise HTTPException(status_code=401, detail="Bearer token has expired.")
+    if payload.get("iss") != settings.jwt_issuer or payload.get("aud") != settings.jwt_audience:
+        raise HTTPException(status_code=401, detail="Invalid token issuer or audience.")
+    return payload
 
 
 class ActorContext(BaseModel):
@@ -16,18 +92,37 @@ class ActorContext(BaseModel):
     user_id: str = "demo_user"
     org_id: str = "comp_in_kovai_motors"
     role: str = "exporter"  # exporter | importer | analyst | admin
+    auth_method: str = "demo_headers"
 
 
 def get_actor_context(
+    authorization: str | None = Header(default=None),
     x_user_id: str | None = Header(default=None),
     x_org_id: str | None = Header(default=None),
     x_role: str | None = Header(default=None),
 ) -> ActorContext:
-    """Resolve actor context from gateway/OIDC-forwarded headers (or local demo defaults)."""
+    """Resolve actor context from verified OIDC/JWT Bearer token or gated demo headers."""
+    if authorization and authorization.lower().startswith("bearer "):
+        token = authorization.split(" ", 1)[1].strip()
+        claims = decode_and_verify_bearer_token(token)
+        return ActorContext(
+            user_id=str(claims.get("sub") or "oidc_user"),
+            org_id=str(claims.get("org_id") or ""),
+            role=str(claims.get("role") or "exporter").lower(),
+            auth_method="jwt_bearer",
+        )
+
+    if settings.auth_mode == "jwt_strict":
+        raise HTTPException(
+            status_code=401,
+            detail="Authentication required: supply a valid Authorization: Bearer <jwt> token.",
+        )
+
     return ActorContext(
         user_id=x_user_id or "demo_user",
         org_id=x_org_id or "comp_in_kovai_motors",
         role=(x_role or "exporter").lower(),
+        auth_method="demo_headers",
     )
 
 

@@ -8,7 +8,14 @@ from fastapi.responses import Response
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from app.core.security import ActorContext, assert_org_access, get_actor_context, write_audit_log
+from app.core.config import settings
+from app.core.security import (
+    ActorContext,
+    assert_org_access,
+    create_access_token,
+    get_actor_context,
+    write_audit_log,
+)
 from app.db.database import get_db
 from app.db.models import (
     AuditLog,
@@ -97,6 +104,34 @@ from app.services.perspectives_service import build_perspective_brief
 from app.services.reports_service import build_report
 
 router = APIRouter()
+
+
+@router.get("/auth/me", tags=["Security & Auth"])
+def get_authenticated_actor(actor: ActorContext = Depends(get_actor_context)):
+    """Return resolved organization/role identity and active auth mode."""
+    return {
+        "user_id": actor.user_id,
+        "org_id": actor.org_id,
+        "role": actor.role,
+        "auth_method": actor.auth_method,
+        "auth_mode": settings.auth_mode,
+    }
+
+
+@router.post("/auth/token", tags=["Security & Auth"])
+def issue_dev_jwt_token(
+    user_id: str = Query(default="demo_user"),
+    org_id: str = Query(default="comp_in_kovai_motors"),
+    role: str = Query(default="exporter"),
+):
+    """Issue a signed dev/staging JWT (disabled in jwt_strict production mode)."""
+    if settings.auth_mode == "jwt_strict":
+        raise HTTPException(
+            status_code=403,
+            detail="Dev token issuance disabled when TRADEBRIDGE_AUTH_MODE=jwt_strict.",
+        )
+    token = create_access_token(user_id=user_id, org_id=org_id, role=role)
+    return {"access_token": token, "token_type": "bearer"}
 
 
 @router.get("/countries", response_model=CountriesPaginatedResponse, tags=["Reference"])
@@ -370,7 +405,7 @@ def list_products(
     q: str = Query(default="", description="Alias for search"),
     chapter: str = Query(default=""),
     page: int = Query(default=1, ge=1),
-    pageSize: int = Query(default=100, ge=1, le=6000),
+    pageSize: int = Query(default=100, ge=1, le=10000),
     db: Session = Depends(get_db),
 ):
     term_raw = (search or q).strip()

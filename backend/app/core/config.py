@@ -9,7 +9,17 @@ class Settings(BaseSettings):
     api_v1_prefix: str = "/v1"
     # Supports sqlite:///./tradebridge.db or postgresql+psycopg://tradebridge:tradebridge_dev_password@localhost:5432/tradebridge
     database_url: str = "sqlite:///./tradebridge.db"
-    cors_origins: list[str] = ["http://localhost:3000", "http://127.0.0.1:3000"]
+    cors_origins: list[str] = [
+        "http://localhost:3000",
+        "http://127.0.0.1:3000",
+        "http://localhost:3001",
+        "http://127.0.0.1:3001",
+    ]
+
+    auth_mode: str = "demo_headers"  # demo_headers | jwt_strict
+    jwt_secret: str = "tradebridge-dev-secret-change-in-production"
+    jwt_issuer: str = "https://auth.tradebridge.local"
+    jwt_audience: str = "tradebridge-api"
 
     rate_limit_per_minute: int = 180
     un_comtrade_subscription_key: str | None = None

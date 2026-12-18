@@ -1,3 +1,4 @@
+from datetime import date
 from sqlalchemy.orm import Session
 
 from app.db.models import Country, FreightLane, HSCode, TariffRate, TradeAgreement, TradeObservation
@@ -29,6 +30,14 @@ FREIGHT_USD_PER_KG_BY_DEST: dict[str, float] = {
 }
 
 
+def _is_schedule_active_on(effective_from: str | None, effective_to: str | None, ref_date_iso: str) -> bool:
+    if effective_from and effective_from.strip() and effective_from.strip() > ref_date_iso:
+        return False
+    if effective_to and effective_to.strip() and effective_to.strip() < ref_date_iso:
+        return False
+    return True
+
+
 def resolve_effective_tariff_with_meta(
     db: Session,
     origin: str,
@@ -36,8 +45,9 @@ def resolve_effective_tariff_with_meta(
     hs_code: str,
     apply_preferential_fta: bool,
 ) -> tuple[float, float, str | None, str | None, str, str, str, str, str, str]:
-    """Return tariff rates + provenance: (mfn, eff, ag_name, ag_status, elig, data_status, source_id, source_label, retrieved_at, effective_from)."""
-    tariff = (
+    """Return tariff rates + provenance enforcing active effective_from/effective_to windows."""
+    today_iso = date.today().isoformat()
+    candidates = (
         db.query(TariffRate)
         .filter(
             TariffRate.exporter_iso2 == origin.upper(),
@@ -46,7 +56,11 @@ def resolve_effective_tariff_with_meta(
             TariffRate.is_active.is_(True),
         )
         .order_by(TariffRate.version.desc())
-        .first()
+        .all()
+    )
+    tariff = next(
+        (t for t in candidates if _is_schedule_active_on(t.effective_from, t.effective_to, today_iso)),
+        None,
     )
     if not tariff:
         dest_country = db.query(Country).filter(Country.iso2 == dest.upper()).first()
@@ -330,6 +344,24 @@ def calculate_landed_cost(db: Session, req: LandedCostRequest) -> LandedCostResp
         )
         for name, amt, included, note, method, src_id, src_lbl in raw_items
     ]
+
+    if req.include_recoverable_vat:
+        line_items.append(
+            LandedCostLineItem(
+                component=f"Recoverable Import VAT / GST ({vat_pct}%)",
+                scope="cash_flow_recoverable",
+                total_usd=recoverable_vat_total,
+                per_unit_usd=round(recoverable_vat_total / req.quantity, 2),
+                amount_display=round(recoverable_vat_total * fx, 2),
+                currency=cur,
+                included_in_incoterm_quote=False,
+                method=f"{vat_pct}% × (CIF + Duty) — Reclaimable border cash flow",
+                source_id="COUNTRY_VAT_REGISTRY",
+                source_label=vat_label,
+                as_of=dest_country.last_updated if dest_country else "",
+                note="Statutory border VAT/GST reclaimed on tax filing; excluded from total landed cost.",
+            )
+        )
 
     seller_direct_costs = round(sum(li.total_usd for li in line_items if li.scope == "seller_quote"), 2)
     buyer_leg_costs = round(sum(li.total_usd for li in line_items if li.scope == "buyer_cost"), 2)
