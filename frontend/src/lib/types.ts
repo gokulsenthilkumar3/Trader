@@ -1,0 +1,208 @@
+export type IncotermType = "EXW" | "FCA" | "FOB" | "CFR" | "CIF" | "DAP" | "DDP";
+export type FinancialPerspective =
+  | "manufacturer"
+  | "exporter"
+  | "importer"
+  | "distributor"
+  | "retailer";
+
+export interface CountrySummary {
+  iso2: string;
+  iso3: string;
+  name: string;
+  region: string;
+  currency: string;
+  fx_to_usd: number;
+  standard_vat_pct: number;
+  is_reexport_hub: boolean;
+  customs_disclosure_policy: string;
+  ease_of_entry_score: number;
+}
+
+export interface HSCodeSummary {
+  code: string;
+  revision: string;
+  chapter: string;
+  title: string;
+  sector: string;
+  default_unit: string;
+  cbam_covered: boolean;
+  cbam_default_intensity_tco2_per_ton: number;
+  india_export_strength_score: number;
+}
+
+export interface OpportunitySignal {
+  code: string;
+  label: string;
+  detail: string;
+  severity: "positive" | "caution" | "risk";
+}
+
+export interface MarketOpportunityResult {
+  country_iso2: string;
+  country_name: string;
+  region: string;
+  import_value_usd: number;
+  yoy_growth_pct: number;
+  benchmark_unit_value_usd: number;
+  mfn_duty_pct: number;
+  effective_duty_pct: number;
+  agreement_name: string | null;
+  agreement_status: string | null;
+  cbam_cost_per_unit_usd: number;
+  is_reexport_hub: boolean;
+  customs_disclosure_policy: string;
+  scores: {
+    market_attractiveness: number;
+    trade_feasibility: number;
+    commercial_profitability_score: number;
+    overall_priority_score: number;
+    estimated_landed_unit_cost_usd: number;
+    benchmark_market_unit_value_usd: number;
+    estimated_unit_margin_usd: number;
+    estimated_total_profit_usd: number;
+    margin_pct: number;
+    confidence: "high" | "medium" | "low";
+  };
+  signals: OpportunitySignal[];
+  rationale: string;
+}
+
+export interface OpportunitySearchResponse {
+  hs_code: string;
+  hs_title: string;
+  origin_country: string;
+  quantity: number;
+  results: MarketOpportunityResult[];
+  data_disclaimer: string;
+}
+
+export interface LandedCostLineItem {
+  component: string;
+  total_usd: number;
+  per_unit_usd: number;
+  included_in_incoterm_quote: boolean;
+  note: string;
+}
+
+export interface LandedCostResponse {
+  origin_country: string;
+  destination_country: string;
+  hs_code: string;
+  incoterm: IncotermType;
+  perspective: FinancialPerspective;
+  quantity: number;
+  quoted_price_total_usd: number;
+  quoted_price_per_unit_usd: number;
+  total_landed_cost_usd: number;
+  landed_cost_per_unit_usd: number;
+  recoverable_vat_total_usd: number;
+  recoverable_vat_per_unit_usd: number;
+  cbam_total_usd: number;
+  cbam_per_unit_usd: number;
+  applicable_duty_pct: number;
+  agreement_used: string | null;
+  benchmark_buyer_price_usd: number;
+  estimated_gross_spread_total_usd: number;
+  estimated_gross_spread_pct: number;
+  line_items: LandedCostLineItem[];
+  warnings: string[];
+}
+
+export interface TariffComparisonItem {
+  exporter_iso2: string;
+  importer_iso2: string;
+  importer_name: string;
+  hs_code: string;
+  mfn_duty_pct: number;
+  preferential_duty_pct: number | null;
+  effective_duty_pct: number;
+  duty_saving_pct_points: number;
+  agreement_id: string | null;
+  agreement_name: string | null;
+  agreement_status: string | null;
+  eligibility_status: string;
+  rule_of_origin: string;
+  required_certificates: string[];
+  ntm_requirements: string[];
+  cbam_covered: boolean;
+}
+
+export interface TradeAgreementItem {
+  id: string;
+  name: string;
+  exporter_iso2: string;
+  partner_iso2_list: string[];
+  status: string;
+  effective_date: string;
+  summary: string;
+  official_reference: string;
+}
+
+export interface CompanyProfile {
+  id: string;
+  name: string;
+  country_iso2: string;
+  role: string;
+  business_type: string;
+  hs_codes: string[];
+  certifications: string[];
+  verification_status: string;
+  registry_refs: Record<string, unknown>;
+  annual_capacity_units: number;
+  moq_units: number;
+  lead_time_days: number;
+  risk_score: number;
+  dpdp_consent_verified: boolean;
+  data_provenance: string;
+}
+
+export interface RFQItem {
+  id: string;
+  buyer_company_id: string;
+  buyer_name: string;
+  hs_code: string;
+  title: string;
+  destination_iso2: string;
+  quantity: number;
+  target_unit_price_usd: number;
+  incoterm: IncotermType;
+  required_certifications: string[];
+  delivery_window_days: number;
+  status: string;
+}
+
+export interface MatchCandidate {
+  supplier_id: string;
+  supplier_name: string;
+  country_iso2: string;
+  verification_status: string;
+  match_score: number;
+  passed_hard_filters: boolean;
+  filter_failures: string[];
+  factor_breakdown: Record<string, number>;
+  estimated_unit_price_usd: number;
+  estimated_landed_cost_usd: number;
+  lead_time_days: number;
+}
+
+export interface NegotiationAnalysisResponse {
+  hs_code: string;
+  destination_iso2: string;
+  seller_quoted_unit_price_usd: number;
+  buyer_target_unit_price_usd: number;
+  market_benchmark_low_usd: number;
+  market_benchmark_median_usd: number;
+  market_benchmark_high_usd: number;
+  suggested_counteroffer_usd: number;
+  feasible_overlap: boolean;
+  guidance: string;
+}
+
+export interface AdvisorQueryResponse {
+  question: string;
+  answer: string;
+  cited_records: Record<string, unknown>[];
+  recommended_next_actions: string[];
+  grounding_note: string;
+}
