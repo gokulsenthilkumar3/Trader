@@ -1,5 +1,7 @@
 import type {
   AdvisorQueryResponse,
+  AuditLogItem,
+  AuthLoginResponse,
   CompanyProfile,
   CountriesPaginatedResponse,
   CountryProfileResponse,
@@ -30,6 +32,7 @@ import type {
   ProductIntelligenceResponse,
   ProductsPaginatedResponse,
   QuotationItem,
+  QuoteAcceptResponse,
   ReadinessResponse,
   ReferenceMetadataResponse,
   RegionProfileResponse,
@@ -43,6 +46,7 @@ import type {
   TariffComparisonItem,
   TradeAgreementItem,
   UserPreferenceItem,
+  WebhookDeliveryItem,
 } from "./types";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE ?? "/api/v1";
@@ -101,6 +105,23 @@ export const api = {
       method: "POST",
     });
   },
+  loginAccount: (payload: { email: string; password: string }) =>
+    request<AuthLoginResponse>("/auth/login", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  registerAccount: (payload: {
+    email: string;
+    password: string;
+    full_name: string;
+    org_id: string;
+    role: string;
+    dpdp_consent: boolean;
+  }) =>
+    request<AuthLoginResponse>("/auth/register", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
   getProducts: (params?: { search?: string; chapter?: string; page?: number; pageSize?: number }) => {
     const qs = new URLSearchParams();
     if (params?.search) qs.set("search", params.search);
@@ -316,6 +337,11 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   getRfqMatches: (rfqId: string) => request<MatchCandidate[]>(`/rfqs/${rfqId}/matches`),
+  acceptQuotation: (quoteId: string, payload?: { payment_terms?: string; order_month?: string }) =>
+    request<QuoteAcceptResponse>(`/quotes/${encodeURIComponent(quoteId)}/accept`, {
+      method: "POST",
+      body: JSON.stringify(payload ?? {}),
+    }),
 
   listOrders: (params?: { page?: number; pageSize?: number; currency?: string }) => {
     const qs = new URLSearchParams({
@@ -410,7 +436,9 @@ export const api = {
   deleteIntegration: (id: string) =>
     request<{ deleted: string }>(`/integrations/${encodeURIComponent(id)}`, { method: "DELETE" }),
   testIntegration: (id: string) =>
-    request<{ id: string; kind: string; status: string; triggered_at: string; preview: Record<string, string> }>(`/integrations/${encodeURIComponent(id)}/test`, { method: "POST" }),
+    request<{ id: string; kind: string; status: string; triggered_at: string; signature_header?: string; preview: Record<string, string> }>(`/integrations/${encodeURIComponent(id)}/test`, { method: "POST" }),
+  listWebhookDeliveries: () => request<WebhookDeliveryItem[]>("/integrations/deliveries"),
+  listAuditLogs: () => request<AuditLogItem[]>("/audit-logs"),
 
   listIngestionJobs: () => request<IngestionJobsResponse>("/ingestion/jobs"),
   enqueueIngestionJob: (params: { hs_code: string; origin: string; destination?: string; force_refresh?: boolean }) => {

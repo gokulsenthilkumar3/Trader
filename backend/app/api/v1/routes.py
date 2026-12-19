@@ -14,6 +14,8 @@ from app.core.security import (
     assert_org_access,
     create_access_token,
     get_actor_context,
+    hash_password,
+    verify_password,
     write_audit_log,
 )
 from app.db.database import get_db
@@ -28,6 +30,7 @@ from app.db.models import (
     IngestionJob,
     IntegrationSetting,
     MarketplaceListing,
+    OrganizationUser,
     PlatformRole,
     Product,
     Quotation,
@@ -40,10 +43,13 @@ from app.db.models import (
     TradeOrder,
     TradeScheme,
     UserPreference,
+    WebhookDelivery,
 )
 from app.schemas.trade import (
     AdvisorQueryRequest,
     AdvisorQueryResponse,
+    AuthLoginRequest,
+    AuthRegisterRequest,
     CompanyCreateRequest,
     CompanyProfile,
     CompetitorExporterRow,
@@ -70,6 +76,7 @@ from app.schemas.trade import (
     ProductIntelligenceResponse,
     ProductsPaginatedResponse,
     QuotationCreateRequest,
+    QuoteAcceptRequest,
     RFQCreateRequest,
     RiskAssessRequest,
     RoleSummary,
@@ -117,6 +124,7 @@ from app.services.storage_service import (
     validate_upload_file,
     verify_signed_download_params,
 )
+from app.services.webhook_service import dispatch_webhook_event, validate_webhook_target_url
 
 router = APIRouter()
 
@@ -147,6 +155,71 @@ def issue_dev_jwt_token(
         )
     token = create_access_token(user_id=user_id, org_id=org_id, role=role)
     return {"access_token": token, "token_type": "bearer"}
+
+
+@router.post("/auth/login", tags=["Security & Auth"])
+def login_account(req: AuthLoginRequest, db: Session = Depends(get_db)):
+    """Authenticate an organization user via PBKDF2 password check and issue a verified Bearer JWT."""
+    email_norm = req.email.strip().lower()
+    user = db.query(OrganizationUser).filter(OrganizationUser.email == email_norm).first()
+    if not user or not user.is_active or not verify_password(req.password, user.password_hash):
+        raise HTTPException(status_code=401, detail="Invalid email or password.")
+    token = create_access_token(user_id=user.id, org_id=user.org_id, role=user.role)
+    actor = ActorContext(user_id=user.id, org_id=user.org_id, role=user.role, auth_method="password_jwt")
+    write_audit_log(db, actor, "LOGIN_SUCCESS", "organization_user", user.id, {"email": email_norm})
+    db.commit()
+    return {
+        "access_token": token,
+        "token_type": "bearer",
+        "user": {
+            "id": user.id,
+            "email": user.email,
+            "full_name": user.full_name,
+            "org_id": user.org_id,
+            "role": user.role,
+        },
+    }
+
+
+@router.post("/auth/register", tags=["Security & Auth"])
+def register_account(req: AuthRegisterRequest, db: Session = Depends(get_db)):
+    """Register a new verified organization account enforcing DPDP consent."""
+    if not req.dpdp_consent:
+        raise HTTPException(status_code=400, detail="Explicit DPDP Act data consent is required.")
+    email_norm = req.email.strip().lower()
+    if db.query(OrganizationUser).filter(OrganizationUser.email == email_norm).first():
+        raise HTTPException(status_code=409, detail="An account with that email already exists.")
+    if req.org_id != "platform_admin":
+        comp = db.query(Company).filter(Company.id == req.org_id).first()
+        if not comp:
+            raise HTTPException(status_code=404, detail=f"Organization '{req.org_id}' not found.")
+
+    user = OrganizationUser(
+        id=f"usr_{uuid.uuid4().hex[:8]}",
+        email=email_norm,
+        full_name=req.full_name.strip(),
+        org_id=req.org_id,
+        role=req.role,
+        password_hash=hash_password(req.password),
+        dpdp_consent_at=datetime.now(timezone.utc),
+        is_active=True,
+    )
+    db.add(user)
+    actor = ActorContext(user_id=user.id, org_id=user.org_id, role=user.role, auth_method="password_jwt")
+    write_audit_log(db, actor, "REGISTER_USER", "organization_user", user.id, {"org_id": user.org_id})
+    db.commit()
+    token = create_access_token(user_id=user.id, org_id=user.org_id, role=user.role)
+    return {
+        "access_token": token,
+        "token_type": "bearer",
+        "user": {
+            "id": user.id,
+            "email": user.email,
+            "full_name": user.full_name,
+            "org_id": user.org_id,
+            "role": user.role,
+        },
+    }
 
 
 @router.get("/countries", response_model=CountriesPaginatedResponse, tags=["Reference"])
@@ -1479,6 +1552,94 @@ def submit_quotation(
     return {"id": q.id, "rfq_id": q.rfq_id, "status": q.status}
 
 
+@router.post("/quotes/{quote_id}/accept", tags=["Buyer & Seller"])
+async def accept_quotation_and_issue_po(
+    quote_id: str,
+    req: QuoteAcceptRequest = QuoteAcceptRequest(),
+    db: Session = Depends(get_db),
+    actor: ActorContext = Depends(get_actor_context),
+):
+    """Award an RFQ quotation, issue a TradeOrder with destination compliance checklist, and dispatch webhook event."""
+    quote = db.query(Quotation).filter(Quotation.id == quote_id).first()
+    if not quote:
+        raise HTTPException(status_code=404, detail="Quotation not found")
+    rfq = db.query(RFQ).filter(RFQ.id == quote.rfq_id).first()
+    if not rfq:
+        raise HTTPException(status_code=404, detail="Parent RFQ not found")
+    assert_org_access(actor, {rfq.buyer_company_id, rfq.tenant_id}, "accept quotations on another organization's RFQ")
+    if rfq.status == "awarded":
+        raise HTTPException(status_code=409, detail=f"RFQ '{rfq.id}' has already been awarded.")
+
+    other_quotes = db.query(Quotation).filter(Quotation.rfq_id == rfq.id).all()
+    for sibling in other_quotes:
+        sibling.status = "accepted" if sibling.id == quote.id else "not_selected"
+    rfq.status = "awarded"
+
+    checklist = {
+        "commercial_invoice": "draft",
+        "packing_list": "draft",
+        "bill_of_lading": "pending",
+        "electronic_certificate_of_origin": "pending",
+    }
+    dest_u = rfq.destination_iso2.upper()
+    if dest_u == "US":
+        checklist["isf_10_2"] = "pending"
+    elif dest_u == "GB":
+        checklist["ukca_declaration"] = "pending"
+    elif dest_u in {"DE", "FR", "NL", "IT", "ES"}:
+        checklist["ce_declaration"] = "pending"
+
+    total_val = round(rfq.quantity * quote.quoted_unit_price_usd, 2)
+    order = TradeOrder(
+        id=f"po_{uuid.uuid4().hex[:8]}",
+        tenant_id=rfq.buyer_company_id,
+        rfq_id=rfq.id,
+        buyer_company_id=rfq.buyer_company_id,
+        supplier_company_id=quote.supplier_company_id,
+        hs_code=rfq.hs_code,
+        destination_iso2=dest_u,
+        quantity=rfq.quantity,
+        agreed_unit_price_usd=quote.quoted_unit_price_usd,
+        incoterm=quote.incoterm,
+        total_contract_value_usd=total_val,
+        payment_terms=req.payment_terms,
+        documents_checklist=checklist,
+        status="po_issued",
+        order_month=req.order_month,
+    )
+    db.add(order)
+    write_audit_log(
+        db,
+        actor,
+        "ACCEPT_QUOTE_CREATE_ORDER",
+        "trade_order",
+        order.id,
+        {"rfq_id": rfq.id, "quote_id": quote.id, "value_usd": total_val},
+    )
+    deliveries = await dispatch_webhook_event(
+        db,
+        tenant_id=rfq.buyer_company_id,
+        event_type="tradebridge.order.created",
+        payload={
+            "order_id": order.id,
+            "rfq_id": rfq.id,
+            "quote_id": quote.id,
+            "hs_code": order.hs_code,
+            "destination_iso2": order.destination_iso2,
+            "total_contract_value_usd": total_val,
+        },
+    )
+    db.commit()
+    return {
+        "order_id": order.id,
+        "rfq_id": rfq.id,
+        "quote_id": quote.id,
+        "status": order.status,
+        "total_contract_value_usd": total_val,
+        "webhook_deliveries": deliveries,
+    }
+
+
 @router.get("/rfqs/{rfq_id}/matches", response_model=list[MatchCandidate], tags=["Buyer & Seller"])
 def get_rfq_matches(rfq_id: str, db: Session = Depends(get_db)):
     rfq = db.query(RFQ).filter(RFQ.id == rfq_id).first()
@@ -2067,6 +2228,11 @@ def create_integration(
     db: Session = Depends(get_db),
     actor: ActorContext = Depends(get_actor_context),
 ):
+    if req.kind == "webhook" and req.target.strip():
+        ok_url, reason = validate_webhook_target_url(req.target)
+        if not ok_url:
+            raise HTTPException(status_code=400, detail=reason)
+
     raw_secret = f"tb_live_{secrets.token_hex(16)}" if req.kind in {"api_key", "google_sheets"} else secrets.token_urlsafe(12)
     secret_prefix = raw_secret[:14] + "…"
     cfg = dict(req.config_json)
@@ -2111,6 +2277,7 @@ def delete_integration(
     if not item:
         raise HTTPException(status_code=404, detail="Integration not found")
     assert_org_access(actor, {item.tenant_id}, "delete another organization's integration")
+    db.query(WebhookDelivery).filter(WebhookDelivery.integration_id == integration_id).delete(synchronize_session=False)
     db.delete(item)
     write_audit_log(db, actor, "DELETE_INTEGRATION", "integration", integration_id, {})
     db.commit()
@@ -2118,7 +2285,7 @@ def delete_integration(
 
 
 @router.post("/integrations/{integration_id}/test", tags=["Settings & Integrations"])
-def test_integration_delivery(
+async def test_integration_delivery(
     integration_id: str,
     db: Session = Depends(get_db),
     actor: ActorContext = Depends(get_actor_context),
@@ -2126,19 +2293,53 @@ def test_integration_delivery(
     item = db.query(IntegrationSetting).filter(IntegrationSetting.id == integration_id).first()
     if not item:
         raise HTTPException(status_code=404, detail="Integration not found")
+    assert_org_access(actor, {item.tenant_id}, "trigger another organization's integration")
     item.last_triggered_at = datetime.now(timezone.utc)
+    deliveries = await dispatch_webhook_event(
+        db,
+        tenant_id=item.tenant_id,
+        event_type="tradebridge.report.ready",
+        payload={"integration_name": item.name, "kind": item.kind, "target": item.target},
+        integration_id=item.id,
+    )
     db.commit()
+    d = deliveries[0] if deliveries else None
     return {
         "id": item.id,
         "kind": item.kind,
-        "status": "test_payload_dispatched_dry_run",
+        "status": d["delivery_status"] if d else "test_payload_dispatched_dry_run",
         "triggered_at": item.last_triggered_at.isoformat(),
+        "signature_header": d["signature_header"] if d else "",
         "preview": {
             "event": "tradebridge.report.ready",
             "tenant": actor.org_id,
             "target": item.target,
         },
     }
+
+
+@router.get("/integrations/deliveries", tags=["Settings & Integrations"])
+def list_webhook_deliveries(
+    db: Session = Depends(get_db),
+    actor: ActorContext = Depends(get_actor_context),
+):
+    rows = db.query(WebhookDelivery).order_by(WebhookDelivery.created_at.desc()).limit(30).all()
+    if actor.role != "admin":
+        rows = [r for r in rows if r.tenant_id == actor.org_id]
+    return [
+        {
+            "id": r.id,
+            "integration_id": r.integration_id,
+            "event_type": r.event_type,
+            "target_url": r.target_url,
+            "signature_header": r.signature_header,
+            "delivery_status": r.delivery_status,
+            "http_status": r.http_status,
+            "response_snippet": r.response_snippet,
+            "created_at": r.created_at.isoformat(),
+        }
+        for r in rows
+    ]
 
 
 @router.get("/integrations/feeds/sheets/{feed_token}.csv", tags=["Settings & Integrations"])

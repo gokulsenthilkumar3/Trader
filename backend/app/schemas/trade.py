@@ -605,3 +605,22 @@ class OrderStatusUpdateRequest(BaseModel):
 class OrderDocumentUpdateRequest(BaseModel):
     document_name: str = Field(..., min_length=2)
     status: Literal["pending", "draft", "submitted_dgft", "ready", "issued", "verified"]
+
+
+class AuthLoginRequest(BaseModel):
+    email: str = Field(..., min_length=5)
+    password: str = Field(..., min_length=6)
+
+
+class AuthRegisterRequest(BaseModel):
+    email: str = Field(..., min_length=5)
+    password: str = Field(..., min_length=8)
+    full_name: str = Field(..., min_length=2)
+    org_id: str = Field(..., min_length=2)
+    role: Literal["exporter", "importer", "distributor", "analyst"] = "exporter"
+    dpdp_consent: bool = True
+
+
+class QuoteAcceptRequest(BaseModel):
+    payment_terms: str = Field(default="30% Advance / 70% Irrevocable L/C at Sight")
+    order_month: str = Field(default="2026-12")

@@ -448,3 +448,37 @@ class DocumentVault(Base):
     storage_key: Mapped[str] = mapped_column(String(300), nullable=False)
     uploaded_by_user_id: Mapped[str] = mapped_column(String(64), default="demo_user")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class OrganizationUser(Base):
+    """Authenticated user account bound to a single organization and RBAC role."""
+
+    __tablename__ = "organization_users"
+
+    id: Mapped[str] = mapped_column(String(48), primary_key=True)
+    email: Mapped[str] = mapped_column(String(160), unique=True, index=True, nullable=False)
+    full_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    org_id: Mapped[str] = mapped_column(ForeignKey("companies.id"), index=True)
+    role: Mapped[str] = mapped_column(String(32), default="exporter")
+    password_hash: Mapped[str] = mapped_column(String(200), nullable=False)
+    dpdp_consent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class WebhookDelivery(Base):
+    """Immutable log of HMAC-signed outbound webhook dispatches & SSRF safety outcomes."""
+
+    __tablename__ = "webhook_deliveries"
+
+    id: Mapped[str] = mapped_column(String(48), primary_key=True)
+    integration_id: Mapped[str] = mapped_column(ForeignKey("integration_settings.id"), index=True)
+    tenant_id: Mapped[str] = mapped_column(String(48), index=True)
+    event_type: Mapped[str] = mapped_column(String(64), index=True)
+    target_url: Mapped[str] = mapped_column(String(320), default="")
+    payload_json: Mapped[dict] = mapped_column(JSON, default=dict)
+    signature_header: Mapped[str] = mapped_column(String(160), default="")
+    delivery_status: Mapped[str] = mapped_column(String(32), default="dry_run")  # delivered | dry_run | blocked_ssrf | failed
+    http_status: Mapped[int] = mapped_column(Integer, default=0)
+    response_snippet: Mapped[str] = mapped_column(String(300), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

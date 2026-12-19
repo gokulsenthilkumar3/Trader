@@ -6,7 +6,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
 import { CountryDrawer } from "@/components/CountryDrawer";
 import { AccentName, useWorkspace } from "@/components/Providers";
-import { SelectCombobox, SelectOption, Tooltip } from "@/components/ui";
+import { Button, InputField, Modal, SelectCombobox, SelectOption, Tooltip, inputClass, useToast } from "@/components/ui";
 import { api } from "@/lib/api";
 import { formatConvertedAmount, formatShortDate } from "@/lib/format";
 import {
@@ -22,6 +22,8 @@ import {
   FileSpreadsheet,
   Globe2,
   Handshake,
+  Lock,
+  LogOut,
   MapPin,
   Menu,
   Moon,
@@ -55,6 +57,11 @@ export function AppShell({
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const [converterOpen, setConverterOpen] = useState(false);
+  const [loginModalOpen, setLoginModalOpen] = useState(false);
+  const [loginEmail, setLoginEmail] = useState("exporter@kovai.in");
+  const [loginPassword, setLoginPassword] = useState("TradeBridge!2026");
+  const [loginBusy, setLoginBusy] = useState(false);
+  const { toast } = useToast();
   const [convAmount, setConvAmount] = useState("1000");
   const [convFrom, setConvFrom] = useState("USD");
   const [convTo, setConvTo] = useState("INR");
@@ -85,6 +92,9 @@ export function AppShell({
     setTheme,
     accent,
     setAccent,
+    authUser,
+    loginWithAccount,
+    logoutAccount,
   } = useWorkspace();
 
   const healthQuery = useQuery({
@@ -488,7 +498,40 @@ export function AppShell({
                 </div>
 
                 <div className="space-y-1.5">
-                  <div className="text-[11.5px] font-medium text-[var(--muted)]">Active organization tenant</div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11.5px] font-medium text-[var(--muted)]">
+                      {authUser ? "Authenticated user" : "Active organization tenant"}
+                    </span>
+                    {authUser ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          logoutAccount();
+                          toast({ title: "Signed out to workspace switcher", tone: "info" });
+                        }}
+                        className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--bad)] hover:underline"
+                      >
+                        <LogOut className="h-3 w-3" /> Sign out
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setProfileMenuOpen(false);
+                          setLoginModalOpen(true);
+                        }}
+                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--brand)] hover:underline"
+                      >
+                        <Lock className="h-3 w-3" /> Sign in with JWT
+                      </button>
+                    )}
+                  </div>
+                  {authUser && (
+                    <div className="rounded-lg border border-[var(--line)] bg-[var(--brand-soft)] px-2.5 py-1.5 text-[11.5px]">
+                      <div className="font-semibold text-[var(--ink)]">{authUser.full_name}</div>
+                      <div className="text-[var(--muted)]">{authUser.email} · {authUser.role}</div>
+                    </div>
+                  )}
                   <SelectCombobox
                     ariaLabel="Active Organization Tenant"
                     options={orgOptions}
@@ -638,6 +681,77 @@ export function AppShell({
       </div>
 
       <CountryDrawer />
+
+      <Modal
+        open={loginModalOpen}
+        onClose={() => setLoginModalOpen(false)}
+        title="Sign in with Organization Account"
+        subtitle="Authenticate via PBKDF2 verification and verified HS256 JWT Bearer session"
+      >
+        <div className="space-y-3.5">
+          <div className="flex flex-wrap gap-1.5 text-[11px]">
+            <button
+              type="button"
+              onClick={() => {
+                setLoginEmail("exporter@kovai.in");
+                setLoginPassword("TradeBridge!2026");
+              }}
+              className="rounded-full border border-[var(--line)] bg-[var(--surface-2)] px-2.5 py-1 text-[var(--ink)] hover:border-[var(--brand)]"
+            >
+              Exporter (Kovai Drives)
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setLoginEmail("buyer@midlands.co.uk");
+                setLoginPassword("TradeBridge!2026");
+              }}
+              className="rounded-full border border-[var(--line)] bg-[var(--surface-2)] px-2.5 py-1 text-[var(--ink)] hover:border-[var(--brand)]"
+            >
+              Buyer (Midlands Eng UK)
+            </button>
+          </div>
+          <InputField label="Work email">
+            <input
+              type="email"
+              value={loginEmail}
+              onChange={(e) => setLoginEmail(e.target.value)}
+              className={inputClass}
+            />
+          </InputField>
+          <InputField label="Password">
+            <input
+              type="password"
+              value={loginPassword}
+              onChange={(e) => setLoginPassword(e.target.value)}
+              className={inputClass}
+            />
+          </InputField>
+          <Button
+            variant="primary"
+            className="w-full"
+            loading={loginBusy}
+            onClick={() => {
+              setLoginBusy(true);
+              void loginWithAccount(loginEmail, loginPassword)
+                .then((u) => {
+                  toast({
+                    title: `Signed in as ${u.full_name}`,
+                    description: `Verified JWT active for ${u.org_id} (${u.role})`,
+                    tone: "success",
+                  });
+                  setLoginModalOpen(false);
+                })
+                .catch((err: Error) => {
+                  toast({ title: "Sign-in failed", description: err.message, tone: "error" });
+                })
+                .finally(() => setLoginBusy(false));
+            }}
+          >
+            Sign in &amp; Issue JWT
+          </Button>
+        </div>
+      </Modal>
     </div>
   );
 }

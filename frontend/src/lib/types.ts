@@ -811,3 +811,50 @@ export interface DocumentVaultItem {
   created_at: string;
   signed_download_path: string;
 }
+
+export interface AuthSessionUser {
+  id: string;
+  email: string;
+  full_name: string;
+  org_id: string;
+  role: string;
+}
+
+export interface AuthLoginResponse {
+  access_token: string;
+  token_type: string;
+  user: AuthSessionUser;
+}
+
+export interface WebhookDeliveryItem {
+  id: string;
+  integration_id: string;
+  event_type: string;
+  target_url: string;
+  signature_header: string;
+  delivery_status: string;
+  http_status: number;
+  response_snippet: string;
+  created_at: string;
+}
+
+export interface AuditLogItem {
+  id: string;
+  actor_user_id: string;
+  actor_org_id: string;
+  actor_role: string;
+  action: string;
+  resource_type: string;
+  resource_id: string;
+  details: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface QuoteAcceptResponse {
+  order_id: string;
+  rfq_id: string;
+  quote_id: string;
+  status: string;
+  total_contract_value_usd: number;
+  webhook_deliveries: Record<string, unknown>[];
+}

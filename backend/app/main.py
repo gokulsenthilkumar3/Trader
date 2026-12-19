@@ -7,6 +7,7 @@ import uuid
 
 from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import PlainTextResponse
 from sqlalchemy import func, text
 from sqlalchemy.orm import Session
 
@@ -27,6 +28,7 @@ from app.db.models import (
 from app.schemas.trade import HealthResponse
 from app.services.cache_service import cache_service
 from app.services.external_data import prefetch_portfolio_hs_codes
+from app.services.metrics_service import metrics_registry
 from app.services.storage_service import storage_health
 
 logger = logging.getLogger("tradebridge.api")
@@ -84,6 +86,7 @@ async def security_and_rate_limit_middleware(request: Request, call_next):
     rate_limiter.check(request)
     response = await call_next(request)
     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+    metrics_registry.record_request(request.method, request.url.path, response.status_code, elapsed_ms)
     response.headers["X-Request-Id"] = request_id
     response.headers["X-Process-Time-Ms"] = str(elapsed_ms)
     response.headers["X-Content-Type-Options"] = "nosniff"
@@ -137,6 +140,14 @@ def health(db: Session = Depends(get_db)):
 @app.get("/health/live", tags=["System"])
 def liveness_check():
     return {"status": "alive", "version": settings.app_version}
+
+
+@app.get("/metrics", tags=["System"], response_class=PlainTextResponse)
+def prometheus_metrics(db: Session = Depends(get_db)):
+    return PlainTextResponse(
+        content=metrics_registry.render_prometheus(db),
+        media_type="text/plain; version=0.0.4",
+    )
 
 
 @app.get("/health/ready", tags=["System"])

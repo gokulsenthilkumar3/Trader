@@ -68,6 +68,16 @@ export default function IntegrationsPage() {
     queryFn: api.getDataSources,
   });
 
+  const deliveriesQuery = useQuery({
+    queryKey: ["webhook-deliveries"],
+    queryFn: api.listWebhookDeliveries,
+  });
+
+  const auditLogsQuery = useQuery({
+    queryKey: ["audit-logs"],
+    queryFn: api.listAuditLogs,
+  });
+
   const enqueueJobMutation = useMutation({
     mutationFn: () =>
       api.enqueueIngestionJob({
@@ -128,6 +138,8 @@ export default function IntegrationsPage() {
         tone: "success",
       });
       void queryClient.invalidateQueries({ queryKey: ["integrations"] });
+      void queryClient.invalidateQueries({ queryKey: ["webhook-deliveries"] });
+      void queryClient.invalidateQueries({ queryKey: ["audit-logs"] });
     },
   });
 
@@ -542,6 +554,85 @@ export default function IntegrationsPage() {
             </div>
           </div>
         </Panel>
+
+        {/* Signed Webhook Deliveries & Security Audit Trail */}
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+          <Panel
+            title="Signed webhook deliveries"
+            subtitle="HMAC-SHA256 outbound event dispatches & SSRF safety status"
+            actions={
+              <a
+                href="/api/metrics"
+                target="_blank"
+                rel="noreferrer"
+                className="text-[11.5px] font-semibold text-[var(--brand)] hover:underline"
+              >
+                Open Prometheus /metrics ↗
+              </a>
+            }
+          >
+            {(deliveriesQuery.data?.length ?? 0) === 0 ? (
+              <div className="text-[12.5px] text-[var(--muted)]">
+                No webhook deliveries recorded yet. Test any webhook connector or award an RFQ to emit events.
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {deliveriesQuery.data!.slice(0, 8).map((d) => (
+                  <div
+                    key={d.id}
+                    className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/40 px-3.5 py-2.5 text-[12px]"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-[var(--ink)]">{d.event_type}</span>
+                      <Badge
+                        tone={
+                          d.delivery_status === "delivered"
+                            ? "positive"
+                            : d.delivery_status === "blocked_ssrf" || d.delivery_status === "failed"
+                            ? "risk"
+                            : "neutral"
+                        }
+                      >
+                        {d.delivery_status}
+                      </Badge>
+                    </div>
+                    <div className="mt-0.5 truncate font-mono text-[10.5px] text-[var(--muted)]">
+                      {d.target_url} · sig: {d.signature_header.slice(0, 32)}…
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </Panel>
+
+          <Panel
+            title="Organization security audit log"
+            subtitle="Immutable trail of logins, PO awards, vault uploads & KYB verifications"
+          >
+            {(auditLogsQuery.data?.length ?? 0) === 0 ? (
+              <div className="text-[12.5px] text-[var(--muted)]">No audit events recorded for current tenant yet.</div>
+            ) : (
+              <div className="space-y-2">
+                {auditLogsQuery.data!.slice(0, 8).map((a) => (
+                  <div
+                    key={a.id}
+                    className="flex items-center justify-between gap-2 rounded-xl border border-[var(--line)] bg-[var(--surface)] px-3.5 py-2 text-[12px]"
+                  >
+                    <div className="min-w-0">
+                      <div className="truncate font-semibold text-[var(--ink)]">{a.action}</div>
+                      <div className="truncate text-[11px] text-[var(--muted)]">
+                        {a.resource_type}: {a.resource_id} · actor {a.actor_user_id}
+                      </div>
+                    </div>
+                    <span className="num shrink-0 text-[11px] text-[var(--muted)]">
+                      {a.created_at.slice(11, 19)}Z
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </Panel>
+        </div>
       </div>
     </AppShell>
   );

@@ -5,7 +5,7 @@ import { QueryClient, QueryClientProvider, useMutation, useQuery } from "@tansta
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { ToastProvider } from "@/components/ui/Toast";
 import { api, setActorContext, setBearerToken } from "@/lib/api";
-import type { FinancialPerspective, OrganizationSummary } from "@/lib/types";
+import type { AuthSessionUser, FinancialPerspective, OrganizationSummary } from "@/lib/types";
 
 export type ThemeMode = "light" | "dark";
 export type AccentName = "teal" | "indigo" | "emerald" | "amber" | "slate";
@@ -30,6 +30,9 @@ interface WorkspaceState {
   drawerCountryIso: string | null;
   openCountryDrawer: (iso2: string) => void;
   closeCountryDrawer: () => void;
+  authUser: AuthSessionUser | null;
+  loginWithAccount: (email: string, password: string) => Promise<AuthSessionUser>;
+  logoutAccount: () => void;
 }
 
 const WorkspaceContext = createContext<WorkspaceState | null>(null);
@@ -56,6 +59,7 @@ function WorkspaceProviderInner({ children }: { children: React.ReactNode }) {
   const [theme, setThemeState] = useState<ThemeMode>("light");
   const [accent, setAccentState] = useState<AccentName>("teal");
   const [drawerCountryIso, setDrawerCountryIso] = useState<string | null>(null);
+  const [authUser, setAuthUser] = useState<AuthSessionUser | null>(null);
 
   const prefQuery = useQuery({
     queryKey: ["user-preferences", actorOrg],
@@ -70,6 +74,7 @@ function WorkspaceProviderInner({ children }: { children: React.ReactNode }) {
   const activeAccent: AccentName = prefQuery.data?.accent ?? accent;
 
   useEffect(() => {
+    if (authUser) return;
     const [orgId, role] = actorOrg.split("|");
     if (orgId && role) {
       setActorContext(orgId, role);
@@ -86,7 +91,7 @@ function WorkspaceProviderInner({ children }: { children: React.ReactNode }) {
         cancelled = true;
       };
     }
-  }, [actorOrg]);
+  }, [actorOrg, authUser]);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -206,6 +211,24 @@ function WorkspaceProviderInner({ children }: { children: React.ReactNode }) {
         drawerCountryIso,
         openCountryDrawer: (iso2) => setDrawerCountryIso(iso2.toUpperCase()),
         closeCountryDrawer: () => setDrawerCountryIso(null),
+        authUser,
+        loginWithAccount: async (email, password) => {
+          const res = await api.loginAccount({ email, password });
+          setAuthUser(res.user);
+          setActorContext(res.user.org_id, res.user.role, res.user.id);
+          setBearerToken(res.access_token);
+          const nextOrgVal = `${res.user.org_id}|${res.user.role}`;
+          setActorOrgState(nextOrgVal);
+          const mappedRole: FinancialPerspective =
+            res.user.role === "importer" ? "importer" : "exporter";
+          setPerspectiveState(mappedRole);
+          syncUrl({ org: nextOrgVal, role: mappedRole });
+          return res.user;
+        },
+        logoutAccount: () => {
+          setAuthUser(null);
+          setBearerToken(null);
+        },
       }}
     >
       {children}

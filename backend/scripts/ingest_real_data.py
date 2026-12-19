@@ -21,6 +21,7 @@ from app.db.models import (
     FxRate,
     HSCode,
     MarketplaceListing,
+    OrganizationUser,
     PlatformRole,
     Product,
     Quotation,
@@ -34,6 +35,7 @@ from app.db.models import (
     TradeScheme,
     UserPreference,
 )
+from app.core.security import hash_password
 from app.services.external_data import is_valid_iso4217
 
 
@@ -808,6 +810,48 @@ def run_ingestion() -> None:
                     is_shared=True,
                 )
             )
+            db.commit()
+
+        if db.query(OrganizationUser).count() == 0:
+            now_dt = datetime.now(timezone.utc)
+            db.add_all([
+                OrganizationUser(
+                    id="usr_kovai_01",
+                    email="exporter@kovai.in",
+                    full_name="Arjun Kumar (Kovai Drives)",
+                    org_id="comp_in_kovai_motors",
+                    role="exporter",
+                    password_hash=hash_password("TradeBridge!2026"),
+                    dpdp_consent_at=now_dt,
+                ),
+                OrganizationUser(
+                    id="usr_midlands_01",
+                    email="buyer@midlands.co.uk",
+                    full_name="Claire Bennett (Midlands Eng)",
+                    org_id="comp_gb_midlands_eng",
+                    role="importer",
+                    password_hash=hash_password("TradeBridge!2026"),
+                    dpdp_consent_at=now_dt,
+                ),
+                OrganizationUser(
+                    id="usr_rhein_01",
+                    email="buyer@rheinwerk.de",
+                    full_name="Lukas Weber (RheinWerk GmbH)",
+                    org_id="comp_de_rhein_ind",
+                    role="importer",
+                    password_hash=hash_password("TradeBridge!2026"),
+                    dpdp_consent_at=now_dt,
+                ),
+                OrganizationUser(
+                    id="usr_admin_01",
+                    email="admin@tradebridge.local",
+                    full_name="Platform Compliance Admin",
+                    org_id="platform_admin",
+                    role="admin",
+                    password_hash=hash_password("AdminBridge!2026"),
+                    dpdp_consent_at=now_dt,
+                ),
+            ])
             db.commit()
 
         print("Ingestion complete!")

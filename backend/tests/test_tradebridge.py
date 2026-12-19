@@ -499,3 +499,143 @@ def test_document_vault_upload_bola_and_signed_download(test_db_engine):
                 assert dl_ok.headers.get("cache-control") == "no-store"
         finally:
             settings.document_storage_dir = prev_dir
+
+
+def test_org_user_register_login_dpdp_and_metrics(test_db_engine):
+    with TestClient(app) as client:
+        no_dpdp = client.post(
+            "/v1/auth/register",
+            json={
+                "email": "nodpdp@midlands.co.uk",
+                "password": "StrongPassword!123",
+                "full_name": "No Consent",
+                "org_id": "comp_gb_midlands_eng",
+                "role": "importer",
+                "dpdp_consent": False,
+            },
+        )
+        assert no_dpdp.status_code == 400
+
+        reg_ok = client.post(
+            "/v1/auth/register",
+            json={
+                "email": "buyer.lead@midlands.co.uk",
+                "password": "StrongPassword!123",
+                "full_name": "Midlands Procurement Lead",
+                "org_id": "comp_gb_midlands_eng",
+                "role": "importer",
+                "dpdp_consent": True,
+            },
+        )
+        assert reg_ok.status_code == 200
+        tok = reg_ok.json()["access_token"]
+
+        me = client.get("/v1/auth/me", headers={"Authorization": f"Bearer {tok}"})
+        assert me.status_code == 200
+        assert me.json()["org_id"] == "comp_gb_midlands_eng"
+
+        bad_login = client.post(
+            "/v1/auth/login",
+            json={"email": "buyer.lead@midlands.co.uk", "password": "WrongPassword"},
+        )
+        assert bad_login.status_code == 401
+
+        good_login = client.post(
+            "/v1/auth/login",
+            json={"email": "buyer.lead@midlands.co.uk", "password": "StrongPassword!123"},
+        )
+        assert good_login.status_code == 200
+        assert good_login.json()["user"]["email"] == "buyer.lead@midlands.co.uk"
+
+        prom = client.get("/metrics")
+        assert prom.status_code == 200
+        assert "tradebridge_http_requests_total" in prom.text
+        assert "tradebridge_orders_total" in prom.text
+
+
+def test_quote_accept_to_po_ssrf_webhook_blocking_and_delivery(test_db_engine):
+    with TestClient(app) as client:
+        # 1. SSRF protection rejects private/metadata webhook endpoints
+        ssrf = client.post(
+            "/v1/integrations",
+            headers={"X-Org-Id": "comp_gb_midlands_eng", "X-Role": "importer"},
+            json={"kind": "webhook", "name": "Metadata Probe", "target": "http://169.254.169.254/latest/meta-data"},
+        )
+        assert ssrf.status_code == 400
+
+        hook = client.post(
+            "/v1/integrations",
+            headers={"X-Org-Id": "comp_gb_midlands_eng", "X-Role": "importer"},
+            json={"kind": "webhook", "name": "ERP PO Webhook", "target": "https://erp.midlands-buyer.example/hooks/orders"},
+        )
+        assert hook.status_code == 200
+
+        # 2. Buyer creates RFQ; Supplier submits confidential quote; Unrelated org cannot accept it
+        rfq = client.post(
+            "/v1/rfqs",
+            headers={"X-Org-Id": "comp_gb_midlands_eng", "X-Role": "importer"},
+            json={
+                "buyer_company_id": "comp_gb_midlands_eng",
+                "hs_code": "850152",
+                "title": "600 IE3 Flange Motors",
+                "destination_iso2": "GB",
+                "quantity": 600,
+                "target_unit_price_usd": 165.0,
+                "incoterm": "CIF",
+            },
+        )
+        assert rfq.status_code == 200
+        rfq_id = rfq.json()["id"]
+
+        quote = client.post(
+            "/v1/quotes",
+            headers={"X-Org-Id": "comp_in_kovai_motors", "X-Role": "exporter"},
+            json={
+                "rfq_id": rfq_id,
+                "supplier_company_id": "comp_in_kovai_motors",
+                "quoted_unit_price_usd": 164.0,
+                "confidential_floor_price_usd": 144.0,
+                "incoterm": "CIF",
+                "lead_time_days": 18,
+                "notes": "Includes UK CETA e-CoO",
+            },
+        )
+        assert quote.status_code == 200
+        quote_id = quote.json()["id"]
+
+        forbidden_award = client.post(
+            f"/v1/quotes/{quote_id}/accept",
+            headers={"X-Org-Id": "comp_de_rhein_ind", "X-Role": "importer"},
+            json={},
+        )
+        assert forbidden_award.status_code == 403
+
+        # 3. Buyer accepts quote -> Purchase Order created + signed webhook dispatched
+        award = client.post(
+            f"/v1/quotes/{quote_id}/accept",
+            headers={"X-Org-Id": "comp_gb_midlands_eng", "X-Role": "importer"},
+            json={"payment_terms": "LC_60_DAYS"},
+        )
+        assert award.status_code == 200
+        a_json = award.json()
+        assert a_json["status"] == "po_issued"
+        assert a_json["total_contract_value_usd"] == 600 * 164.0
+        assert len(a_json["webhook_deliveries"]) >= 1
+
+        # Re-accepting awarded RFQ blocked 409 Conflict
+        dup = client.post(
+            f"/v1/quotes/{quote_id}/accept",
+            headers={"X-Org-Id": "comp_gb_midlands_eng", "X-Role": "importer"},
+            json={},
+        )
+        assert dup.status_code == 409
+
+        deliveries = client.get(
+            "/v1/integrations/deliveries",
+            headers={"X-Org-Id": "comp_gb_midlands_eng", "X-Role": "importer"},
+        )
+        assert deliveries.status_code == 200
+        assert any(
+            d["event_type"] == "tradebridge.order.created" and d["signature_header"].startswith("t=")
+            for d in deliveries.json()
+        )

@@ -204,6 +204,22 @@ export function MarketplaceTab() {
     onError: (e: Error) => toast({ title: "Quote rejected", description: e.message, tone: "error" }),
   });
 
+  const acceptQuoteMutation = useMutation({
+    mutationFn: (quoteId: string) => api.acceptQuotation(quoteId),
+    onSuccess: (res) => {
+      toast({
+        title: `Accepted quote & issued PO ${res.order_id}`,
+        description: `Contract total ${formatMoney(res.total_contract_value_usd, currency, fxRates)} · Check Orders tab`,
+        tone: "success",
+      });
+      void queryClient.invalidateQueries({ queryKey: ["rfqs"] });
+      void queryClient.invalidateQueries({ queryKey: ["rfq-quotes", activeRfqId] });
+      void queryClient.invalidateQueries({ queryKey: ["orders"] });
+      void queryClient.invalidateQueries({ queryKey: ["health"] });
+    },
+    onError: (e: Error) => toast({ title: "Cannot award quote", description: e.message, tone: "error" }),
+  });
+
   const negotiationMutation = useMutation({
     mutationFn: api.analyzeNegotiation,
     onError: (e: Error) => toast({ title: "Negotiation analysis failed", description: e.message, tone: "error" }),
@@ -727,7 +743,10 @@ export function MarketplaceTab() {
                     >
                       <div className="flex items-start justify-between gap-2">
                         <span className="font-semibold text-[var(--ink)]">{r.title}</span>
-                        <Badge tone="blue">{r.incoterm}</Badge>
+                        <div className="flex items-center gap-1">
+                          <Badge tone={r.status === "awarded" ? "positive" : "neutral"}>{r.status}</Badge>
+                          <Badge tone="blue">{r.incoterm}</Badge>
+                        </div>
                       </div>
                       <div className="mt-1 flex flex-wrap items-center gap-2 text-[12px] text-[var(--muted)]">
                         <span>{r.buyer_name}</span>
@@ -973,12 +992,40 @@ export function MarketplaceTab() {
                     {quotesQuery.data!.map((q) => (
                       <div
                         key={q.id}
-                        className="flex items-center justify-between rounded-lg bg-[var(--surface-2)]/60 px-3 py-2 text-[12.5px]"
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[var(--surface-2)]/60 px-3 py-2 text-[12.5px]"
                       >
-                        <span className="font-medium text-[var(--ink)]">{q.supplier_name}</span>
-                        <span className="num font-semibold text-[var(--brand)]">
-                          {formatMoney(q.quoted_unit_price_usd, currency, fxRates)} ({q.incoterm}, {q.lead_time_days}d)
-                        </span>
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <span className="font-medium text-[var(--ink)]">{q.supplier_name}</span>
+                            <Badge
+                              tone={
+                                q.status === "accepted"
+                                  ? "positive"
+                                  : q.status === "not_selected"
+                                  ? "neutral"
+                                  : "blue"
+                              }
+                            >
+                              {q.status.replace(/_/g, " ")}
+                            </Badge>
+                          </div>
+                          {q.notes && <div className="text-[11px] text-[var(--muted)]">{q.notes}</div>}
+                        </div>
+                        <div className="flex items-center gap-2.5">
+                          <span className="num font-semibold text-[var(--brand)]">
+                            {formatMoney(q.quoted_unit_price_usd, currency, fxRates)} ({q.incoterm}, {q.lead_time_days}d)
+                          </span>
+                          {q.status !== "accepted" && q.status !== "not_selected" && (
+                            <Button
+                              size="sm"
+                              variant="primary"
+                              loading={acceptQuoteMutation.isPending}
+                              onClick={() => acceptQuoteMutation.mutate(q.id)}
+                            >
+                              Accept &amp; Issue PO
+                            </Button>
+                          )}
+                        </div>
                       </div>
                     ))}
                   </div>

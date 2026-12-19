@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 import hashlib
 import hmac
 import json
+import os
 import time
 import uuid
 
@@ -13,6 +14,28 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.db.models import AuditLog
+
+PBKDF2_ITERATIONS = 310_000
+
+
+def hash_password(password: str) -> str:
+    """Hash a password with per-user random salt using PBKDF2-HMAC-SHA256."""
+    salt = os.urandom(16).hex()
+    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), bytes.fromhex(salt), PBKDF2_ITERATIONS)
+    return f"pbkdf2_sha256${salt}${dk.hex()}"
+
+
+def verify_password(password: str, stored_hash: str) -> bool:
+    """Constant-time password check against PBKDF2-HMAC-SHA256 stored hash."""
+    parts = (stored_hash or "").split("$")
+    if len(parts) != 3 or parts[0] != "pbkdf2_sha256":
+        return False
+    _, salt, expected_hex = parts
+    try:
+        dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), bytes.fromhex(salt), PBKDF2_ITERATIONS)
+    except ValueError:
+        return False
+    return hmac.compare_digest(dk.hex(), expected_hex)
 
 
 def _b64url_encode(data: bytes) -> str:

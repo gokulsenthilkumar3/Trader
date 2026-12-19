@@ -30,6 +30,7 @@ class Settings(BaseSettings):
     document_signed_url_ttl_sec: int = 600
     s3_bucket: str = ""
     s3_endpoint_url: str = ""
+    allow_local_webhook_targets: bool = False
 
     un_comtrade_subscription_key: str | None = None
     wto_api_key: str | None = None

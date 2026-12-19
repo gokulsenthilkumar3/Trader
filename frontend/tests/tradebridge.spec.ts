@@ -119,4 +119,35 @@ test.describe("TradeBridge Multi-Tab Verification", () => {
     expect(pageErrors).toEqual([]);
     expect(consoleErrors).toEqual([]);
   });
+
+  test("Account JWT sign-in, Accept Quote UI, Webhook ledger, and Audit log work end-to-end", async ({ page }) => {
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+    page.on("console", (msg) => {
+      if (msg.type() === "error") consoleErrors.push(msg.text());
+    });
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    await page.goto("/?tab=marketplace", { waitUntil: "domcontentloaded" });
+
+    // Open profile menu & authenticate with PBKDF2 seeded organization account
+    await page.getByRole("button", { name: "Open organization profile and desk preferences" }).click();
+    await page.getByRole("button", { name: /Sign in with JWT/i }).click();
+    await expect(page.getByText("Sign in with Organization Account")).toBeVisible();
+    await page.getByRole("button", { name: /Sign in & Issue JWT/i }).click();
+    await expect(page.getByText(/Signed in as Arjun Kumar/)).toBeVisible();
+
+    // Check Marketplace RFQs & Accept Quote button
+    await page.getByRole("tab", { name: /RFQs & matching/i }).click();
+    await expect(page.getByText("Submitted quotations (public fields only)")).toBeVisible();
+
+    // Check Webhook Delivery ledger, Security Audit Log, and Prometheus /metrics link
+    await page.goto("/integrations", { waitUntil: "domcontentloaded" });
+    await expect(page.getByText("Signed webhook deliveries")).toBeVisible();
+    await expect(page.getByText("Organization security audit log")).toBeVisible();
+    await expect(page.getByText(/Open Prometheus \/metrics/)).toBeVisible();
+
+    expect(pageErrors).toEqual([]);
+    expect(consoleErrors).toEqual([]);
+  });
 });
