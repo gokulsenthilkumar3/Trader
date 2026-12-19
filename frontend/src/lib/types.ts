@@ -759,3 +759,55 @@ export interface AdvisorQueryResponse {
   recommended_next_actions: string[];
   grounding_note: string;
 }
+
+export interface CacheTelemetry {
+  backend: string;
+  connected: boolean;
+  hits: number;
+  misses: number;
+  cached_keys: number;
+  ttl_seconds: number;
+}
+
+export interface IngestionJobItem {
+  id: string;
+  hs_code: string;
+  origin_iso2: string;
+  destination_iso2: string;
+  status: "pending" | "running" | "completed" | "failed";
+  attempts: number;
+  records_ingested: number;
+  error_message: string;
+  started_at: string;
+  finished_at: string | null;
+}
+
+export interface IngestionJobsResponse {
+  cache: CacheTelemetry;
+  items: IngestionJobItem[];
+}
+
+export interface ReadinessResponse {
+  status: string;
+  database: { connected: boolean; engine: string };
+  cache: CacheTelemetry;
+  storage: { backend: string; writable: boolean; path: string };
+  ingestion_jobs: { total: number; active: number; failed: number };
+  auth_mode: string;
+}
+
+export interface DocumentVaultItem {
+  id: string;
+  tenant_id: string;
+  resource_type: string;
+  resource_id: string;
+  doc_category: string;
+  filename: string;
+  content_type: string;
+  size_bytes: number;
+  sha256_hex: string;
+  storage_backend: string;
+  uploaded_by_user_id: string;
+  created_at: string;
+  signed_download_path: string;
+}

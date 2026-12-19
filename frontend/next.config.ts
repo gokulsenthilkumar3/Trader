@@ -13,6 +13,10 @@ const nextConfig: NextConfig = {
         source: "/api/health",
         destination: `${backendOrigin}/health`,
       },
+      {
+        source: "/api/health/:path*",
+        destination: `${backendOrigin}/health/:path*`,
+      },
     ];
   },
 };

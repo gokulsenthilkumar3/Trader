@@ -1,9 +1,13 @@
 import asyncio
 from contextlib import asynccontextmanager
+import json
+import logging
+import time
+import uuid
 
 from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from sqlalchemy import func
+from sqlalchemy import func, text
 from sqlalchemy.orm import Session
 
 from app.api.v1.routes import router as v1_router
@@ -13,6 +17,7 @@ from app.db.database import Base, SessionLocal, engine, get_db
 from app.db.models import (
     Country,
     HSCode,
+    IngestionJob,
     MarketplaceListing,
     RFQ,
     RawIngestionSnapshot,
@@ -20,7 +25,11 @@ from app.db.models import (
     TradeOrder,
 )
 from app.schemas.trade import HealthResponse
+from app.services.cache_service import cache_service
 from app.services.external_data import prefetch_portfolio_hs_codes
+from app.services.storage_service import storage_health
+
+logger = logging.getLogger("tradebridge.api")
 
 rate_limiter = InMemoryRateLimiter(max_per_minute=settings.rate_limit_per_minute)
 
@@ -70,11 +79,28 @@ app.add_middleware(
 
 @app.middleware("http")
 async def security_and_rate_limit_middleware(request: Request, call_next):
+    request_id = request.headers.get("X-Request-Id") or uuid.uuid4().hex[:12]
+    t0 = time.perf_counter()
     rate_limiter.check(request)
     response = await call_next(request)
+    elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+    response.headers["X-Request-Id"] = request_id
+    response.headers["X-Process-Time-Ms"] = str(elapsed_ms)
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    logger.info(
+        json.dumps(
+            {
+                "event": "http_request",
+                "request_id": request_id,
+                "method": request.method,
+                "path": request.url.path,
+                "status_code": response.status_code,
+                "duration_ms": elapsed_ms,
+            }
+        )
+    )
     return response
 
 
@@ -106,3 +132,39 @@ def health(db: Session = Depends(get_db)):
         open_rfqs_count=db.query(RFQ).filter(RFQ.status == "open").count(),
         last_ingested_at=last_snap.isoformat() if last_snap else None,
     )
+
+
+@app.get("/health/live", tags=["System"])
+def liveness_check():
+    return {"status": "alive", "version": settings.app_version}
+
+
+@app.get("/health/ready", tags=["System"])
+def readiness_check(db: Session = Depends(get_db)):
+    db_ok = True
+    try:
+        db.execute(text("SELECT 1"))
+    except Exception:
+        db_ok = False
+    jobs_total = db.query(IngestionJob).count() if db_ok else 0
+    jobs_pending = (
+        db.query(IngestionJob).filter(IngestionJob.status.in_(["pending", "running"])).count()
+        if db_ok
+        else 0
+    )
+    jobs_failed = db.query(IngestionJob).filter(IngestionJob.status == "failed").count() if db_ok else 0
+    return {
+        "status": "ready" if db_ok else "degraded",
+        "database": {
+            "connected": db_ok,
+            "engine": "postgresql" if "postgres" in settings.database_url else "sqlite",
+        },
+        "cache": cache_service.status(),
+        "storage": storage_health(),
+        "ingestion_jobs": {
+            "total": jobs_total,
+            "active": jobs_pending,
+            "failed": jobs_failed,
+        },
+        "auth_mode": settings.auth_mode,
+    }

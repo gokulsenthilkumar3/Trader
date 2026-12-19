@@ -95,4 +95,28 @@ test.describe("TradeBridge Multi-Tab Verification", () => {
     expect(pageErrors).toEqual([]);
     expect(consoleErrors).toEqual([]);
   });
+
+  test("Orders Document Vault & Integrations Background Ingestion Console render and function", async ({ page }) => {
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+    page.on("console", (msg) => {
+      if (msg.type() === "error") consoleErrors.push(msg.text());
+    });
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    await page.goto("/?tab=orders", { waitUntil: "domcontentloaded" });
+    await expect(page.getByText("Signed vault files:").first()).toBeVisible();
+    await expect(page.getByText("Attach PDF / CoO").first()).toBeVisible();
+
+    await page.goto("/integrations", { waitUntil: "domcontentloaded" });
+    await expect(page.getByText("Background ingestion queue, Redis cache & data sources")).toBeVisible();
+    await expect(page.getByText("Private Document Vault")).toBeVisible();
+    await expect(page.getByText("Authoritative data sources registry")).toBeVisible();
+
+    await page.getByRole("button", { name: /Enqueue HS .* ingestion job/i }).click();
+    await expect(page.getByText(/Queued ingestion job job_/).first()).toBeVisible();
+
+    expect(pageErrors).toEqual([]);
+    expect(consoleErrors).toEqual([]);
+  });
 });

@@ -3,7 +3,7 @@ import hashlib
 import math
 import secrets
 import uuid
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import Response
 from sqlalchemy import func
 from sqlalchemy.orm import Session
@@ -23,7 +23,9 @@ from app.db.models import (
     Country,
     CountryNote,
     DataSource,
+    DocumentVault,
     HSCode,
+    IngestionJob,
     IntegrationSetting,
     MarketplaceListing,
     PlatformRole,
@@ -79,6 +81,7 @@ from app.schemas.trade import (
     YearlyTrendPoint,
 )
 from app.services.ai_advisor import answer_trade_question, get_advisor_suggested_prompts
+from app.services.cache_service import cache_service
 from app.services.export_service import (
     generate_csv_bytes,
     generate_ics_bytes,
@@ -93,6 +96,11 @@ from app.services.external_data import (
     ingest_comtrade_public_preview,
     prefetch_portfolio_hs_codes,
 )
+from app.services.job_queue import (
+    create_pending_ingestion_job,
+    execute_ingestion_job,
+    invalidate_trade_caches,
+)
 from app.services.landed_cost import (
     FREIGHT_USD_PER_KG_BY_DEST,
     calculate_landed_cost,
@@ -102,6 +110,13 @@ from app.services.matching_engine import analyze_negotiation, match_suppliers_fo
 from app.services.opportunity_engine import find_export_opportunities
 from app.services.perspectives_service import build_perspective_brief
 from app.services.reports_service import build_report
+from app.services.storage_service import (
+    create_signed_download_params,
+    read_document_bytes,
+    save_document_bytes,
+    validate_upload_file,
+    verify_signed_download_params,
+)
 
 router = APIRouter()
 
@@ -716,7 +731,16 @@ def get_trade_flows(
 
 @router.post("/opportunities/search", response_model=OpportunitySearchResponse, tags=["Opportunities"])
 def search_opportunities(req: OpportunitySearchRequest, db: Session = Depends(get_db)):
-    return find_export_opportunities(db, req)
+    import json
+
+    req_hash = hashlib.sha256(json.dumps(req.model_dump(mode="json"), sort_keys=True).encode()).hexdigest()[:16]
+    cache_key = f"opp:{req.hs_code}:{req.origin_country.upper()}:{req_hash}"
+    cached = cache_service.get_json(cache_key)
+    if cached is not None:
+        return OpportunitySearchResponse(**cached)
+    res = find_export_opportunities(db, req)
+    cache_service.set_json(cache_key, res.model_dump(mode="json"), ttl_seconds=120)
+    return res
 
 
 @router.get("/opportunities/verdict", tags=["Opportunities"])
@@ -932,7 +956,13 @@ def get_report(
     currency: str = Query(default="USD"),
     db: Session = Depends(get_db),
 ):
-    return build_report(db, report_type, hs, origin, from_year, to_year, currency, destination=destination)
+    cache_key = f"rep:{report_type}:{hs}:{origin.upper()}:{destination.upper()}:{from_year}:{to_year}:{currency.upper()}"
+    cached = cache_service.get_json(cache_key)
+    if cached is not None:
+        return cached
+    data = build_report(db, report_type, hs, origin, from_year, to_year, currency, destination=destination)
+    cache_service.set_json(cache_key, data, ttl_seconds=180)
+    return data
 
 
 @router.post("/landed-cost", response_model=LandedCostResponse, tags=["Financials"])
@@ -1015,6 +1045,10 @@ def compare_tariffs(
     apply_preferential_fta: bool = Query(default=True),
     db: Session = Depends(get_db),
 ):
+    cache_key = f"tariff:{hs_code}:{origin.upper()}:{apply_preferential_fta}"
+    cached = cache_service.get_json(cache_key)
+    if cached is not None:
+        return [TariffComparisonItem(**item) for item in cached]
     rows = (
         db.query(TariffRate)
         .filter(
@@ -1064,6 +1098,7 @@ def compare_tariffs(
                 retrieved_at=d_ret,
             )
         )
+    cache_service.set_json(cache_key, [i.model_dump(mode="json") for i in items], ttl_seconds=180)
     return items
 
 
@@ -1719,11 +1754,230 @@ async def trigger_on_demand_ingestion(
     res = await ensure_trade_coverage_on_demand(
         db, hs_code=hs_code, origin_iso2=origin, dest_iso2=destination, force_refresh=force_refresh
     )
+    invalidate_trade_caches(hs_code)
     write_audit_log(
         db, actor, "ON_DEMAND_INGESTION", "trade_observation", hs_code, res
     )
     db.commit()
     return res
+
+
+@router.post("/ingestion/jobs", tags=["Data Provenance"])
+def enqueue_background_ingestion(
+    background_tasks: BackgroundTasks,
+    hs_code: str = Query(default="850152"),
+    origin: str = Query(default="IN"),
+    destination: str | None = Query(default=None),
+    force_refresh: bool = Query(default=False),
+    db: Session = Depends(get_db),
+    actor: ActorContext = Depends(get_actor_context),
+):
+    """Queue an asynchronous trade ingestion & tariff refresh job (Redis queue or FastAPI background worker)."""
+    job, dispatch_mode = create_pending_ingestion_job(
+        db,
+        hs_code=hs_code,
+        origin_iso2=origin,
+        dest_iso2=destination,
+        force_refresh=force_refresh,
+    )
+    if dispatch_mode == "in_process_async":
+        background_tasks.add_task(execute_ingestion_job, job.id, force_refresh=force_refresh)
+    write_audit_log(
+        db,
+        actor,
+        "ENQUEUE_INGESTION_JOB",
+        "ingestion_job",
+        job.id,
+        {"hs_code": hs_code, "dispatch_mode": dispatch_mode},
+    )
+    db.commit()
+    return {
+        "job_id": job.id,
+        "hs_code": job.hs_code,
+        "origin_iso2": job.origin_iso2,
+        "destination_iso2": job.destination_iso2,
+        "status": job.status,
+        "dispatch_mode": dispatch_mode,
+        "started_at": job.started_at.isoformat(),
+    }
+
+
+@router.get("/ingestion/jobs", tags=["Data Provenance"])
+def list_ingestion_jobs(db: Session = Depends(get_db)):
+    """List background/on-demand ingestion jobs and live cache telemetry."""
+    jobs = db.query(IngestionJob).order_by(IngestionJob.started_at.desc()).limit(25).all()
+    return {
+        "cache": cache_service.status(),
+        "items": [
+            {
+                "id": j.id,
+                "hs_code": j.hs_code,
+                "origin_iso2": j.origin_iso2,
+                "destination_iso2": j.destination_iso2,
+                "status": j.status,
+                "attempts": j.attempts,
+                "records_ingested": j.records_ingested,
+                "error_message": j.error_message,
+                "started_at": j.started_at.isoformat(),
+                "finished_at": j.finished_at.isoformat() if j.finished_at else None,
+            }
+            for j in jobs
+        ],
+    }
+
+
+def _authorized_orgs_for_resource(db: Session, resource_type: str, resource_id: str, actor: ActorContext) -> set[str]:
+    if resource_type == "order":
+        order = db.query(TradeOrder).filter(TradeOrder.id == resource_id).first()
+        if not order:
+            raise HTTPException(status_code=404, detail="Order not found")
+        return {order.buyer_company_id, order.supplier_company_id, order.tenant_id}
+    if resource_type == "company":
+        comp = db.query(Company).filter(Company.id == resource_id).first()
+        if not comp:
+            raise HTTPException(status_code=404, detail="Company not found")
+        return {comp.id, comp.tenant_id}
+    if resource_type == "rfq":
+        rfq = db.query(RFQ).filter(RFQ.id == resource_id).first()
+        if not rfq:
+            raise HTTPException(status_code=404, detail="RFQ not found")
+        return {rfq.buyer_company_id, rfq.tenant_id}
+    return {actor.org_id}
+
+
+def _serialize_doc(doc: DocumentVault) -> dict:
+    exp, sig = create_signed_download_params(doc.id, doc.tenant_id)
+    return {
+        "id": doc.id,
+        "tenant_id": doc.tenant_id,
+        "resource_type": doc.resource_type,
+        "resource_id": doc.resource_id,
+        "doc_category": doc.doc_category,
+        "filename": doc.filename,
+        "content_type": doc.content_type,
+        "size_bytes": doc.size_bytes,
+        "sha256_hex": doc.sha256_hex,
+        "storage_backend": doc.storage_backend,
+        "uploaded_by_user_id": doc.uploaded_by_user_id,
+        "created_at": doc.created_at.isoformat(),
+        "signed_download_path": f"/documents/{doc.id}/download?exp={exp}&sig={sig}",
+    }
+
+
+@router.post("/documents/upload", tags=["Document Vault"])
+async def upload_vault_document(
+    resource_type: str = Form(default="order"),
+    resource_id: str = Form(...),
+    doc_category: str = Form(default="commercial_invoice"),
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    actor: ActorContext = Depends(get_actor_context),
+):
+    allowed_orgs = _authorized_orgs_for_resource(db, resource_type, resource_id, actor)
+    assert_org_access(actor, allowed_orgs, f"upload {resource_type} documents for another organization")
+    raw = await file.read()
+    safe_name, ctype, sha_hex = validate_upload_file(file.filename or "document.pdf", file.content_type, raw)
+    doc_id = f"doc_{uuid.uuid4().hex[:10]}"
+    backend_name, storage_key = save_document_bytes(actor.org_id, doc_id, safe_name, raw)
+
+    doc = DocumentVault(
+        id=doc_id,
+        tenant_id=actor.org_id,
+        resource_type=resource_type,
+        resource_id=resource_id,
+        doc_category=doc_category,
+        filename=safe_name,
+        content_type=ctype,
+        size_bytes=len(raw),
+        sha256_hex=sha_hex,
+        storage_backend=backend_name,
+        storage_key=storage_key,
+        uploaded_by_user_id=actor.user_id,
+    )
+    db.add(doc)
+
+    if resource_type == "order":
+        order = db.query(TradeOrder).filter(TradeOrder.id == resource_id).first()
+        if order:
+            docs_map = dict(order.documents_checklist or {})
+            docs_map[doc_category] = "verified"
+            order.documents_checklist = docs_map
+
+    write_audit_log(
+        db,
+        actor,
+        "UPLOAD_VAULT_DOCUMENT",
+        "document",
+        doc_id,
+        {"resource_type": resource_type, "resource_id": resource_id, "sha256": sha_hex},
+    )
+    db.commit()
+    db.refresh(doc)
+    return _serialize_doc(doc)
+
+
+@router.get("/documents", tags=["Document Vault"])
+def list_vault_documents(
+    resource_type: str | None = Query(default=None),
+    resource_id: str | None = Query(default=None),
+    db: Session = Depends(get_db),
+    actor: ActorContext = Depends(get_actor_context),
+):
+    q = db.query(DocumentVault)
+    if resource_type:
+        q = q.filter(DocumentVault.resource_type == resource_type)
+    if resource_id:
+        q = q.filter(DocumentVault.resource_id == resource_id)
+    rows = q.order_by(DocumentVault.created_at.desc()).limit(50).all()
+
+    visible: list[dict] = []
+    for doc in rows:
+        if actor.role == "admin" or doc.tenant_id == actor.org_id:
+            visible.append(_serialize_doc(doc))
+            continue
+        if doc.resource_type == "order":
+            order = db.query(TradeOrder).filter(TradeOrder.id == doc.resource_id).first()
+            if order and actor.org_id in {order.buyer_company_id, order.supplier_company_id, order.tenant_id}:
+                visible.append(_serialize_doc(doc))
+    return visible
+
+
+@router.post("/documents/{doc_id}/signed-url", tags=["Document Vault"])
+def create_document_signed_url(
+    doc_id: str,
+    db: Session = Depends(get_db),
+    actor: ActorContext = Depends(get_actor_context),
+):
+    doc = db.query(DocumentVault).filter(DocumentVault.id == doc_id).first()
+    if not doc:
+        raise HTTPException(status_code=404, detail="Document not found")
+    allowed = _authorized_orgs_for_resource(db, doc.resource_type, doc.resource_id, actor)
+    allowed.add(doc.tenant_id)
+    assert_org_access(actor, allowed, "generate signed download links for another organization's document")
+    return _serialize_doc(doc)
+
+
+@router.get("/documents/{doc_id}/download", tags=["Document Vault"])
+def download_vault_document(
+    doc_id: str,
+    exp: int = Query(...),
+    sig: str = Query(...),
+    db: Session = Depends(get_db),
+):
+    doc = db.query(DocumentVault).filter(DocumentVault.id == doc_id).first()
+    if not doc:
+        raise HTTPException(status_code=404, detail="Document not found")
+    verify_signed_download_params(doc.id, doc.tenant_id, exp, sig)
+    content = read_document_bytes(doc.storage_key)
+    return Response(
+        content=content,
+        media_type=doc.content_type,
+        headers={
+            "Content-Disposition": f'attachment; filename="{doc.filename}"',
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 
 @router.post("/ingestion/prefetch", tags=["Data Provenance"])

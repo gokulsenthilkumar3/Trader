@@ -20,7 +20,7 @@ import { api } from "@/lib/api";
 import { triggerServerExport } from "@/lib/export";
 import { formatMoney, formatProvenance } from "@/lib/format";
 import type { IncotermType } from "@/lib/types";
-import { ChevronLeft, ChevronRight, Download, Plus, ShieldCheck } from "lucide-react";
+import { ChevronLeft, ChevronRight, Download, FileText, Plus, ShieldCheck, Upload } from "lucide-react";
 
 const ORDER_STAGES = [
   { key: "po_issued", label: "PO issued" },
@@ -124,6 +124,25 @@ export function OrdersTab() {
       void queryClient.invalidateQueries({ queryKey: ["orders"] });
     },
     onError: (e: Error) => toast({ title: "Document update blocked", description: e.message, tone: "error" }),
+  });
+
+  const vaultDocsQuery = useQuery({
+    queryKey: ["vault-documents", actorOrg],
+    queryFn: () => api.listDocuments({ resource_type: "order" }),
+  });
+
+  const uploadDocMutation = useMutation({
+    mutationFn: api.uploadDocument,
+    onSuccess: (res) => {
+      toast({
+        title: `Uploaded ${res.filename}`,
+        description: `SHA-256 ${res.sha256_hex.slice(0, 12)}… · ${(res.size_bytes / 1024).toFixed(1)} KB`,
+        tone: "success",
+      });
+      void queryClient.invalidateQueries({ queryKey: ["vault-documents"] });
+      void queryClient.invalidateQueries({ queryKey: ["orders"] });
+    },
+    onError: (e: Error) => toast({ title: "Upload blocked", description: e.message, tone: "error" }),
   });
 
   const fxRates = fxQuery.data?.rates ?? { USD: 1 };
@@ -388,6 +407,51 @@ export function OrdersTab() {
                         </button>
                       );
                     })}
+                  </div>
+
+                  {/* Private Tenant-Isolated Document Vault Attachments */}
+                  <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--line)] pt-2.5">
+                    <div className="flex flex-wrap items-center gap-2 text-[11.5px]">
+                      <span className="font-medium text-[var(--muted)]">Signed vault files:</span>
+                      {(vaultDocsQuery.data ?? [])
+                        .filter((d) => d.resource_id === order.id)
+                        .map((doc) => (
+                          <a
+                            key={doc.id}
+                            href={`/api/v1${doc.signed_download_path}`}
+                            download={doc.filename}
+                            className="inline-flex items-center gap-1 rounded-full border border-[var(--line)] bg-[var(--surface)] px-2.5 py-1 font-medium text-[var(--brand)] hover:border-[var(--brand)]"
+                          >
+                            <FileText className="h-3 w-3" />
+                            <span>{doc.filename}</span>
+                            <Download className="h-3 w-3 opacity-75" />
+                          </a>
+                        ))}
+                      {(vaultDocsQuery.data ?? []).filter((d) => d.resource_id === order.id).length === 0 && (
+                        <span className="text-[var(--muted)]">No files attached</span>
+                      )}
+                    </div>
+
+                    <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--line)] bg-[var(--surface)] px-3 py-1 text-[11.5px] font-medium text-[var(--ink)] transition hover:border-[var(--brand)] hover:text-[var(--brand)]">
+                      <Upload className="h-3 w-3 text-[var(--brand)]" />
+                      <span>{uploadDocMutation.isPending ? "Uploading…" : "Attach PDF / CoO"}</span>
+                      <input
+                        type="file"
+                        accept=".pdf,.png,.jpg,.jpeg,.csv,.txt,.xlsx,.docx"
+                        className="sr-only"
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          if (!file) return;
+                          const fd = new FormData();
+                          fd.append("resource_type", "order");
+                          fd.append("resource_id", order.id);
+                          fd.append("doc_category", "commercial_invoice");
+                          fd.append("file", file);
+                          uploadDocMutation.mutate(fd);
+                          e.target.value = "";
+                        }}
+                      />
+                    </label>
                   </div>
                 </div>
               );

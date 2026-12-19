@@ -4,12 +4,14 @@ import type {
   CountriesPaginatedResponse,
   CountryProfileResponse,
   DataSourceItem,
+  DocumentVaultItem,
   FinancialPerspective,
   FreightQuoteResponse,
   FxRatesResponse,
   HealthResponse,
   HSCodeSummary,
   IncotermType,
+  IngestionJobsResponse,
   IntegrationItem,
   LandedCostRequestPayload,
   LandedCostResponse,
@@ -28,6 +30,7 @@ import type {
   ProductIntelligenceResponse,
   ProductsPaginatedResponse,
   QuotationItem,
+  ReadinessResponse,
   ReferenceMetadataResponse,
   RegionProfileResponse,
   RegionSummary,
@@ -51,6 +54,8 @@ let activeActorHeaders: Record<string, string> = {
   "X-Role": "exporter",
 };
 
+let activeBearerToken: string | null = null;
+
 export function setActorContext(orgId: string, role: string, userId = "demo_user") {
   activeActorHeaders = {
     "X-User-Id": userId,
@@ -59,15 +64,22 @@ export function setActorContext(orgId: string, role: string, userId = "demo_user
   };
 }
 
+export function setBearerToken(token: string | null) {
+  activeBearerToken = token;
+}
+
 async function request<T>(path: string, init?: RequestInit, absolute = false): Promise<T> {
   const url = absolute ? path : `${API_BASE}${path}`;
+  const isFormData = typeof FormData !== "undefined" && init?.body instanceof FormData;
+  const headers: Record<string, string> = {
+    ...(isFormData ? {} : { "Content-Type": "application/json" }),
+    ...activeActorHeaders,
+    ...(activeBearerToken ? { Authorization: `Bearer ${activeBearerToken}` } : {}),
+    ...((init?.headers as Record<string, string>) ?? {}),
+  };
   const res = await fetch(url, {
     ...init,
-    headers: {
-      "Content-Type": "application/json",
-      ...activeActorHeaders,
-      ...(init?.headers ?? {}),
-    },
+    headers,
   });
   if (!res.ok) {
     const body = await res.text();
@@ -78,6 +90,17 @@ async function request<T>(path: string, init?: RequestInit, absolute = false): P
 
 export const api = {
   getHealth: () => request<HealthResponse>(ROOT_HEALTH, undefined, true),
+  getReadiness: () => request<ReadinessResponse>("/api/health/ready", undefined, true),
+  issueAuthToken: (payload: { user_id?: string; org_id: string; role: string }) => {
+    const qs = new URLSearchParams({
+      user_id: payload.user_id ?? "demo_user",
+      org_id: payload.org_id,
+      role: payload.role,
+    });
+    return request<{ access_token: string; token_type: string }>(`/auth/token?${qs.toString()}`, {
+      method: "POST",
+    });
+  },
   getProducts: (params?: { search?: string; chapter?: string; page?: number; pageSize?: number }) => {
     const qs = new URLSearchParams();
     if (params?.search) qs.set("search", params.search);
@@ -388,4 +411,36 @@ export const api = {
     request<{ deleted: string }>(`/integrations/${encodeURIComponent(id)}`, { method: "DELETE" }),
   testIntegration: (id: string) =>
     request<{ id: string; kind: string; status: string; triggered_at: string; preview: Record<string, string> }>(`/integrations/${encodeURIComponent(id)}/test`, { method: "POST" }),
+
+  listIngestionJobs: () => request<IngestionJobsResponse>("/ingestion/jobs"),
+  enqueueIngestionJob: (params: { hs_code: string; origin: string; destination?: string; force_refresh?: boolean }) => {
+    const qs = new URLSearchParams({
+      hs_code: params.hs_code,
+      origin: params.origin,
+      force_refresh: String(Boolean(params.force_refresh)),
+    });
+    if (params.destination) qs.set("destination", params.destination);
+    return request<{
+      job_id: string;
+      hs_code: string;
+      origin_iso2: string;
+      destination_iso2: string;
+      status: string;
+      dispatch_mode: string;
+      started_at: string;
+    }>(`/ingestion/jobs?${qs.toString()}`, { method: "POST" });
+  },
+
+  listDocuments: (params?: { resource_type?: string; resource_id?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.resource_type) qs.set("resource_type", params.resource_type);
+    if (params?.resource_id) qs.set("resource_id", params.resource_id);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return request<DocumentVaultItem[]>(`/documents${suffix}`);
+  },
+  uploadDocument: (formData: FormData) =>
+    request<DocumentVaultItem>("/documents/upload", {
+      method: "POST",
+      body: formData,
+    }),
 };

@@ -362,6 +362,7 @@ async def ensure_trade_coverage_on_demand(
     origin_iso2: str,
     dest_iso2: str | None = None,
     force_refresh: bool = False,
+    existing_job: IngestionJob | None = None,
 ) -> dict:
     """Ensure live UN Comtrade & tariff data is present for an HS code + country pair, fetching if missing or forced."""
     origin = origin_iso2.upper()
@@ -387,6 +388,11 @@ async def ensure_trade_coverage_on_demand(
     )
 
     if existing_count >= 5 and not force_refresh and not dest_iso2:
+        if existing_job is not None:
+            existing_job.status = "completed"
+            existing_job.records_ingested = 0
+            existing_job.finished_at = datetime.now(timezone.utc)
+            db.commit()
         return {
             "hs_code": hs_code,
             "freshness_status": "cached_fresh",
@@ -399,15 +405,20 @@ async def ensure_trade_coverage_on_demand(
     total_ingested = 0
     tariffs_refreshed = 0
     providers_called = 0
-    job = IngestionJob(
-        id=f"job_{uuid.uuid4().hex[:8]}",
-        hs_code=hs_code,
-        origin_iso2=origin,
-        destination_iso2=dest_iso2.upper() if dest_iso2 else "ALL",
-        status="running",
-        attempts=1,
-    )
-    db.add(job)
+    if existing_job is not None:
+        job = existing_job
+        job.status = "running"
+        job.attempts = max(1, (job.attempts or 0) + 1)
+    else:
+        job = IngestionJob(
+            id=f"job_{uuid.uuid4().hex[:8]}",
+            hs_code=hs_code,
+            origin_iso2=origin,
+            destination_iso2=dest_iso2.upper() if dest_iso2 else "ALL",
+            status="running",
+            attempts=1,
+        )
+        db.add(job)
     db.commit()
 
     if settings.enable_live_external_fetch:

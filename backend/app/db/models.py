@@ -428,3 +428,23 @@ class IngestionJob(Base):
     error_message: Mapped[str] = mapped_column(Text, default="")
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class DocumentVault(Base):
+    """Private tenant-isolated trade & compliance document vault (CoO, Invoice, BL, KYB)."""
+
+    __tablename__ = "document_vault"
+
+    id: Mapped[str] = mapped_column(String(48), primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(String(48), index=True)
+    resource_type: Mapped[str] = mapped_column(String(32), index=True)  # order | company | rfq
+    resource_id: Mapped[str] = mapped_column(String(64), index=True)
+    doc_category: Mapped[str] = mapped_column(String(64), default="commercial_invoice")
+    filename: Mapped[str] = mapped_column(String(240), nullable=False)
+    content_type: Mapped[str] = mapped_column(String(120), default="application/pdf")
+    size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
+    sha256_hex: Mapped[str] = mapped_column(String(64), nullable=False)
+    storage_backend: Mapped[str] = mapped_column(String(24), default="local")
+    storage_key: Mapped[str] = mapped_column(String(300), nullable=False)
+    uploaded_by_user_id: Mapped[str] = mapped_column(String(64), default="demo_user")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

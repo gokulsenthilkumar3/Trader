@@ -18,7 +18,20 @@ import {
 } from "@/components/ui";
 import { api } from "@/lib/api";
 import { triggerServerExport } from "@/lib/export";
-import { Calendar, Copy, Download, FileSpreadsheet, KeyRound, Mail, PlugZap, Send, Trash2, Webhook } from "lucide-react";
+import {
+  Calendar,
+  Copy,
+  Database,
+  Download,
+  FileSpreadsheet,
+  KeyRound,
+  Mail,
+  PlugZap,
+  RefreshCw,
+  Send,
+  Trash2,
+  Webhook,
+} from "lucide-react";
 
 type IntKind = "api_key" | "webhook" | "scheduled_report" | "google_sheets" | "outlook";
 
@@ -36,6 +49,42 @@ export default function IntegrationsPage() {
   const integrationsQuery = useQuery({
     queryKey: ["integrations"],
     queryFn: api.listIntegrations,
+  });
+
+  const readinessQuery = useQuery({
+    queryKey: ["system-readiness"],
+    queryFn: api.getReadiness,
+    refetchInterval: 15_000,
+  });
+
+  const jobsQuery = useQuery({
+    queryKey: ["ingestion-jobs"],
+    queryFn: api.listIngestionJobs,
+    refetchInterval: 10_000,
+  });
+
+  const dataSourcesQuery = useQuery({
+    queryKey: ["data-sources"],
+    queryFn: api.getDataSources,
+  });
+
+  const enqueueJobMutation = useMutation({
+    mutationFn: () =>
+      api.enqueueIngestionJob({
+        hs_code: hsCode,
+        origin: originCountry,
+        force_refresh: true,
+      }),
+    onSuccess: (res) => {
+      toast({
+        title: `Queued ingestion job ${res.job_id}`,
+        description: `HS ${res.hs_code} via ${res.dispatch_mode.replace(/_/g, " ")}`,
+        tone: "success",
+      });
+      void queryClient.invalidateQueries({ queryKey: ["ingestion-jobs"] });
+      void queryClient.invalidateQueries({ queryKey: ["system-readiness"] });
+    },
+    onError: (e: Error) => toast({ title: "Queue failed", description: e.message, tone: "error" }),
   });
 
   const oppsQuery = useQuery({
@@ -355,6 +404,144 @@ export default function IntegrationsPage() {
             </Panel>
           </div>
         </div>
+
+        {/* System Readiness, Cache Telemetry & Background Ingestion Queue */}
+        <Panel
+          title="Background ingestion queue, Redis cache & data sources"
+          subtitle="Queue non-blocking UN Comtrade / WTO refreshes, inspect cache telemetry, and verify registered data sources"
+          actions={
+            <Button
+              size="sm"
+              variant="primary"
+              loading={enqueueJobMutation.isPending}
+              onClick={() => enqueueJobMutation.mutate()}
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              Enqueue HS {hsCode} ingestion job
+            </Button>
+          }
+        >
+          <div className="space-y-5">
+            {readinessQuery.data && (
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/50 p-3.5">
+                  <div className="flex items-center justify-between text-[11.5px] text-[var(--muted)]">
+                    <span>Database engine</span>
+                    <Badge tone={readinessQuery.data.database.connected ? "positive" : "risk"}>
+                      {readinessQuery.data.database.connected ? "Ready" : "Error"}
+                    </Badge>
+                  </div>
+                  <div className="mt-1 font-serif text-[16px] font-semibold uppercase text-[var(--ink)]">
+                    {readinessQuery.data.database.engine}
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/50 p-3.5">
+                  <div className="flex items-center justify-between text-[11.5px] text-[var(--muted)]">
+                    <span>Response cache</span>
+                    <Badge tone={readinessQuery.data.cache.connected ? "positive" : "neutral"}>
+                      {readinessQuery.data.cache.backend}
+                    </Badge>
+                  </div>
+                  <div className="num mt-1 font-serif text-[16px] font-semibold text-[var(--ink)]">
+                    {readinessQuery.data.cache.hits} hits / {readinessQuery.data.cache.misses} misses
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/50 p-3.5">
+                  <div className="flex items-center justify-between text-[11.5px] text-[var(--muted)]">
+                    <span>Private Document Vault</span>
+                    <Badge tone={readinessQuery.data.storage.writable ? "positive" : "risk"}>
+                      {readinessQuery.data.storage.backend}
+                    </Badge>
+                  </div>
+                  <div className="mt-1 font-serif text-[16px] font-semibold text-[var(--ink)]">
+                    Signed downloads active
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/50 p-3.5">
+                  <div className="flex items-center justify-between text-[11.5px] text-[var(--muted)]">
+                    <span>Security / Auth mode</span>
+                    <Badge tone="blue">{readinessQuery.data.auth_mode}</Badge>
+                  </div>
+                  <div className="num mt-1 font-serif text-[16px] font-semibold text-[var(--ink)]">
+                    {readinessQuery.data.ingestion_jobs.total} logged jobs
+                  </div>
+                </div>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+              <div className="space-y-2.5">
+                <div className="flex items-center gap-1.5 text-[13px] font-semibold text-[var(--ink)]">
+                  <Database className="h-4 w-4 text-[var(--brand)]" />
+                  Recent background ingestion jobs
+                </div>
+                {jobsQuery.isLoading ? (
+                  <SkeletonRows rows={3} />
+                ) : (jobsQuery.data?.items?.length ?? 0) === 0 ? (
+                  <div className="rounded-xl border border-dashed border-[var(--line)] p-4 text-[12.5px] text-[var(--muted)]">
+                    No background ingestion jobs recorded yet. Click “Enqueue HS {hsCode} ingestion job” to run one.
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {jobsQuery.data!.items.slice(0, 8).map((job) => (
+                      <div
+                        key={job.id}
+                        className="flex items-center justify-between gap-2 rounded-xl border border-[var(--line)] bg-[var(--surface)] px-3.5 py-2 text-[12px]"
+                      >
+                        <div>
+                          <div className="font-semibold text-[var(--ink)]">
+                            {job.id} · HS {job.hs_code} ({job.origin_iso2} → {job.destination_iso2})
+                          </div>
+                          <div className="text-[11px] text-[var(--muted)]">
+                            Attempts: {job.attempts} · Records ingested: {job.records_ingested}
+                          </div>
+                        </div>
+                        <Badge
+                          tone={
+                            job.status === "completed"
+                              ? "positive"
+                              : job.status === "failed"
+                              ? "risk"
+                              : "warning"
+                          }
+                        >
+                          {job.status}
+                        </Badge>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="space-y-2.5">
+                <div className="text-[13px] font-semibold text-[var(--ink)]">
+                  Authoritative data sources registry
+                </div>
+                <div className="space-y-2">
+                  {(dataSourcesQuery.data ?? []).slice(0, 6).map((ds) => (
+                    <div
+                      key={ds.id}
+                      className="flex items-center justify-between gap-2 rounded-xl border border-[var(--line)] bg-[var(--surface)] px-3.5 py-2 text-[12px]"
+                    >
+                      <div className="min-w-0">
+                        <div className="truncate font-semibold text-[var(--ink)]">{ds.name}</div>
+                        <div className="text-[11px] text-[var(--muted)]">
+                          {ds.source_type} · Retrieved {ds.retrieved_at}
+                        </div>
+                      </div>
+                      <Badge tone={ds.status === "official" ? "positive" : "neutral"}>
+                        {ds.status}
+                      </Badge>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
+        </Panel>
       </div>
     </AppShell>
   );

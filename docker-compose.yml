@@ -58,5 +58,21 @@ services:
     ports:
       - "3000:3000"
 
+  worker:
+    profiles: ["app"]
+    build:
+      context: ./backend
+    container_name: tradebridge-worker
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      TRADEBRIDGE_DATABASE_URL: postgresql+psycopg://tradebridge:tradebridge_dev_password@postgres:5432/tradebridge
+      TRADEBRIDGE_REDIS_URL: redis://redis:6379/0
+      TRADEBRIDGE_ENABLE_LIVE_EXTERNAL_FETCH: "true"
+    command: ["uv", "run", "python", "-m", "app.worker"]
+
 volumes:
   pgdata:

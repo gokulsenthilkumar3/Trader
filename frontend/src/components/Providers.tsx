@@ -4,7 +4,7 @@ import React, { createContext, Suspense, useContext, useEffect, useState } from 
 import { QueryClient, QueryClientProvider, useMutation, useQuery } from "@tanstack/react-query";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { ToastProvider } from "@/components/ui/Toast";
-import { api, setActorContext } from "@/lib/api";
+import { api, setActorContext, setBearerToken } from "@/lib/api";
 import type { FinancialPerspective, OrganizationSummary } from "@/lib/types";
 
 export type ThemeMode = "light" | "dark";
@@ -73,6 +73,18 @@ function WorkspaceProviderInner({ children }: { children: React.ReactNode }) {
     const [orgId, role] = actorOrg.split("|");
     if (orgId && role) {
       setActorContext(orgId, role);
+      let cancelled = false;
+      void api
+        .issueAuthToken({ org_id: orgId, role })
+        .then((res) => {
+          if (!cancelled && res?.access_token) setBearerToken(res.access_token);
+        })
+        .catch(() => {
+          // Strict mode may disallow dev token endpoint; bearer header remains if provided externally
+        });
+      return () => {
+        cancelled = true;
+      };
     }
   }, [actorOrg]);
 

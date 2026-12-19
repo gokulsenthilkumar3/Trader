@@ -31,5 +31,7 @@ test-results/
 *.log
 npm-debug.log*
 pnpm-debug.log*
+backend/storage/
+storage/
 .DS_Store
 Thumbs.db

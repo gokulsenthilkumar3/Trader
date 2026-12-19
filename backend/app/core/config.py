@@ -22,6 +22,15 @@ class Settings(BaseSettings):
     jwt_audience: str = "tradebridge-api"
 
     rate_limit_per_minute: int = 180
+    redis_url: str = "redis://localhost:6379/0"
+    cache_ttl_seconds: int = 300
+    document_storage_backend: str = "local"  # local | s3
+    document_storage_dir: str = "./storage/documents"
+    document_max_upload_bytes: int = 10_485_760  # 10 MB
+    document_signed_url_ttl_sec: int = 600
+    s3_bucket: str = ""
+    s3_endpoint_url: str = ""
+
     un_comtrade_subscription_key: str | None = None
     wto_api_key: str | None = None
     enable_live_external_fetch: bool = True

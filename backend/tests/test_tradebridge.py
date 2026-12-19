@@ -384,3 +384,118 @@ def test_jwt_strict_auth_mode_cors_and_tariff_date_windows(test_db_engine):
         )
         assert preflight.status_code == 200
         assert "PATCH" in preflight.headers.get("access-control-allow-methods", "")
+
+
+def test_cache_invalidation_ingestion_jobs_and_readiness(test_db_engine):
+    from app.services.cache_service import cache_service
+
+    with TestClient(app) as client:
+        live = client.get("/health/live")
+        assert live.status_code == 200
+        assert live.json()["status"] == "alive"
+        assert "X-Request-Id" in live.headers
+        assert "X-Process-Time-Ms" in live.headers
+
+        ready = client.get("/health/ready")
+        assert ready.status_code == 200
+        r_json = ready.json()
+        assert r_json["database"]["connected"] is True
+        assert r_json["cache"]["backend"] in ("redis", "memory_fallback")
+        assert r_json["storage"]["writable"] is True
+
+        # Trigger report twice to confirm cache hit increments
+        cache_service.invalidate_prefix("rep:")
+        before_hits = cache_service.status()["hits"]
+        r1 = client.get("/v1/reports/overview?hs=850152&origin=IN&currency=USD")
+        r2 = client.get("/v1/reports/overview?hs=850152&origin=IN&currency=USD")
+        assert r1.status_code == 200 and r2.status_code == 200
+        after_hits = cache_service.status()["hits"]
+        assert after_hits >= before_hits + 1
+
+        # Enqueue background ingestion job & list jobs + cache status
+        job_res = client.post(
+            "/v1/ingestion/jobs?hs_code=850152&origin=IN",
+            headers={"X-Org-Id": "comp_in_kovai_motors", "X-Role": "exporter"},
+        )
+        assert job_res.status_code == 200
+        job_id = job_res.json()["job_id"]
+
+        jobs_list = client.get("/v1/ingestion/jobs")
+        assert jobs_list.status_code == 200
+        assert any(j["id"] == job_id for j in jobs_list.json()["items"])
+
+
+def test_document_vault_upload_bola_and_signed_download(test_db_engine):
+    import tempfile
+    from app.core.config import settings
+
+    prev_dir = settings.document_storage_dir
+    with tempfile.TemporaryDirectory() as tmpdir:
+        settings.document_storage_dir = tmpdir
+        try:
+            with TestClient(app) as client:
+                sample_bytes = b"%PDF-1.4\nTradeBridge Test Certificate of Origin\n"
+
+                # 1. Supplier party uploads PDF cleanly to order po_1
+                up_ok = client.post(
+                    "/v1/documents/upload",
+                    headers={"X-Org-Id": "comp_in_kovai_motors", "X-Role": "exporter"},
+                    data={
+                        "resource_type": "order",
+                        "resource_id": "po_1",
+                        "doc_category": "certificate_of_origin",
+                    },
+                    files={"file": ("coo_in_gb.pdf", sample_bytes, "application/pdf")},
+                )
+                assert up_ok.status_code == 200
+                doc = up_ok.json()
+                assert doc["filename"] == "coo_in_gb.pdf"
+                assert doc["size_bytes"] == len(sample_bytes)
+
+                # 2. Unrelated org cannot upload OR view order po_1 documents (BOLA 403 / empty)
+                up_forbidden = client.post(
+                    "/v1/documents/upload",
+                    headers={"X-Org-Id": "comp_de_rhein_ind", "X-Role": "importer"},
+                    data={
+                        "resource_type": "order",
+                        "resource_id": "po_1",
+                        "doc_category": "commercial_invoice",
+                    },
+                    files={"file": ("evil.pdf", sample_bytes, "application/pdf")},
+                )
+                assert up_forbidden.status_code == 403
+
+                list_other = client.get(
+                    "/v1/documents?resource_type=order&resource_id=po_1",
+                    headers={"X-Org-Id": "comp_de_rhein_ind", "X-Role": "importer"},
+                )
+                assert list_other.status_code == 200
+                assert list_other.json() == []
+
+                # 3. Buyer counterparty CAN see shared order document
+                list_buyer = client.get(
+                    "/v1/documents?resource_type=order&resource_id=po_1",
+                    headers={"X-Org-Id": "comp_gb_midlands_eng", "X-Role": "importer"},
+                )
+                assert list_buyer.status_code == 200
+                assert any(d["id"] == doc["id"] for d in list_buyer.json())
+
+                # 4. Disallowed file extension rejected 400
+                bad_ext = client.post(
+                    "/v1/documents/upload",
+                    headers={"X-Org-Id": "comp_in_kovai_motors", "X-Role": "exporter"},
+                    data={"resource_type": "order", "resource_id": "po_1"},
+                    files={"file": ("payload.exe", b"MZ", "application/octet-stream")},
+                )
+                assert bad_ext.status_code == 400
+
+                # 5. Tampered signature fails 403, valid signed URL streams exact bytes
+                dl_bad = client.get(f"/v1{doc['signed_download_path']}tamper")
+                assert dl_bad.status_code == 403
+
+                dl_ok = client.get(f"/v1{doc['signed_download_path']}")
+                assert dl_ok.status_code == 200
+                assert dl_ok.content == sample_bytes
+                assert dl_ok.headers.get("cache-control") == "no-store"
+        finally:
+            settings.document_storage_dir = prev_dir
