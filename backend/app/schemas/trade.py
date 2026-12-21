@@ -7,6 +7,13 @@ Iso2Str = Annotated[str, StringConstraints(strip_whitespace=True, to_upper=True,
 
 T = TypeVar("T")
 
+
+def _check_password_strength(v: str) -> str:
+    classes = sum([any(c.islower() for c in v), any(c.isupper() for c in v), any(c.isdigit() for c in v), any(not c.isalnum() for c in v)])
+    if classes < 3:
+        raise ValueError("Password must mix at least three of: lowercase, uppercase, digits, symbols")
+    return v
+
 IncotermType = Literal["EXW", "FCA", "FOB", "CFR", "CIF", "DAP", "DDP"]
 FinancialPerspective = Literal[
     "manufacturer",
@@ -640,12 +647,37 @@ class AuthRegisterRequest(BaseModel):
     @field_validator("password")
     @classmethod
     def _password_strength(cls, v: str) -> str:
-        classes = sum([any(c.islower() for c in v), any(c.isupper() for c in v), any(c.isdigit() for c in v), any(not c.isalnum() for c in v)])
-        if classes < 3:
-            raise ValueError("Password must mix at least three of: lowercase, uppercase, digits, symbols")
-        return v
+        return _check_password_strength(v)
 
 
 class QuoteAcceptRequest(BaseModel):
     payment_terms: str = Field(default="30% Advance / 70% Irrevocable L/C at Sight")
     order_month: str = Field(default="2026-12")
+
+
+class PasswordChangeRequest(BaseModel):
+    current_password: str
+    new_password: str = Field(..., min_length=10, max_length=128)
+
+    @field_validator("new_password")
+    @classmethod
+    def _strength(cls, v: str) -> str:
+        return _check_password_strength(v)
+
+
+class PasswordResetRequest(BaseModel):
+    email: str = Field(..., max_length=254)
+
+
+class PasswordResetConfirm(BaseModel):
+    token: str
+    new_password: str = Field(..., min_length=10, max_length=128)
+
+    @field_validator("new_password")
+    @classmethod
+    def _strength(cls, v: str) -> str:
+        return _check_password_strength(v)
+
+
+class TokenOnly(BaseModel):
+    token: str

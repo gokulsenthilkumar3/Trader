@@ -8,12 +8,13 @@ import os
 import time
 import uuid
 
-from fastapi import Header, HTTPException, Request
+from fastapi import Depends, Header, HTTPException, Request
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
-from app.db.models import AuditLog
+from app.db.database import get_db
+from app.db.models import AuditLog, OrganizationUser
 
 PBKDF2_ITERATIONS = 310_000
 
@@ -53,6 +54,7 @@ def create_access_token(
     org_id: str,
     role: str,
     expires_in_sec: int = 3600,
+    token_version: int | None = None,
 ) -> str:
     """Issue a signed HS256 JWT token carrying verified tenant and role claims."""
     now = int(time.time())
@@ -67,6 +69,7 @@ def create_access_token(
                 "aud": settings.jwt_audience,
                 "iat": now,
                 "exp": now + expires_in_sec,
+                **({"tv": token_version} if token_version is not None else {}),
             },
             separators=(",", ":"),
         ).encode()
@@ -123,11 +126,18 @@ def get_actor_context(
     x_user_id: str | None = Header(default=None),
     x_org_id: str | None = Header(default=None),
     x_role: str | None = Header(default=None),
+    db: Session = Depends(get_db),
 ) -> ActorContext:
     """Resolve actor context from verified OIDC/JWT Bearer token or gated demo headers."""
     if authorization and authorization.lower().startswith("bearer "):
         token = authorization.split(" ", 1)[1].strip()
         claims = decode_and_verify_bearer_token(token)
+        if "tv" in claims:
+            # Account tokens are revocable: logout / password change bump token_version and
+            # deactivated users lose access immediately.
+            user = db.query(OrganizationUser).filter(OrganizationUser.id == str(claims.get("sub"))).first()
+            if not user or not user.is_active or int(claims["tv"]) != int(user.token_version or 0):
+                raise HTTPException(status_code=401, detail="Session is no longer valid. Please sign in again.")
         return ActorContext(
             user_id=str(claims.get("sub") or "oidc_user"),
             org_id=str(claims.get("org_id") or ""),
@@ -203,29 +213,95 @@ class InMemoryRateLimiter:
 
 
 class LoginThrottle:
-    """Per (email, IP) failed-login lockout to slow credential stuffing / brute force."""
+    """Failed-login lockout to slow credential stuffing / brute force.
 
-    def __init__(self, max_failures: int = 5, window_sec: int = 900) -> None:
+    Two counters: per (email, client IP) and per email alone (so rotating IPs cannot bypass it).
+    State is in process memory; run a single worker or front the API with a shared rate limiter
+    (see README) when scaling out. Client IP honours X-Forwarded-For only when
+    TRADEBRIDGE_TRUST_PROXY_HEADERS=1, otherwise every user behind a proxy would share one IP.
+    """
+
+    def __init__(self, max_failures: int = 5, max_failures_per_email: int = 20, window_sec: int = 900) -> None:
         self.max_failures = max_failures
+        self.max_failures_per_email = max_failures_per_email
         self.window_sec = window_sec
         self._failures: dict[str, list[float]] = defaultdict(list)
 
-    def _key(self, email: str, request: Request) -> str:
-        ip = request.client.host if request.client else "unknown"
-        return f"{email.strip().lower()}|{ip}"
+    @staticmethod
+    def client_ip(request: Request) -> str:
+        if settings.trust_proxy_headers:
+            fwd = request.headers.get("x-forwarded-for", "")
+            if fwd:
+                return fwd.split(",")[0].strip()
+        return request.client.host if request.client else "unknown"
 
-    def check(self, email: str, request: Request) -> None:
-        key = self._key(email, request)
+    def _keys(self, email: str, request: Request) -> tuple[str, str]:
+        e = email.strip().lower()
+        return f"{e}|{self.client_ip(request)}", f"{e}|*"
+
+    def _recent(self, key: str) -> list[float]:
         cutoff = time.monotonic() - self.window_sec
         self._failures[key] = [t for t in self._failures[key] if t >= cutoff]
-        if len(self._failures[key]) >= self.max_failures:
+        return self._failures[key]
+
+    def check(self, email: str, request: Request) -> None:
+        k_ip, k_all = self._keys(email, request)
+        if len(self._recent(k_ip)) >= self.max_failures or len(self._recent(k_all)) >= self.max_failures_per_email:
             raise HTTPException(status_code=429, detail="Too many failed sign-in attempts. Try again later.")
 
     def record_failure(self, email: str, request: Request) -> None:
-        self._failures[self._key(email, request)].append(time.monotonic())
+        now = time.monotonic()
+        for k in self._keys(email, request):
+            self._failures[k].append(now)
 
     def reset(self, email: str, request: Request) -> None:
-        self._failures.pop(self._key(email, request), None)
+        self._failures.pop(self._keys(email, request)[0], None)
 
 
 login_throttle = LoginThrottle()
+
+
+def _purpose_signature(purpose: str, user: OrganizationUser, exp: int) -> str:
+    # Binds the token to the current password hash + token_version so it is single-use.
+    msg = f"{purpose}|{user.id}|{exp}|{user.password_hash[-16:]}|{user.token_version}".encode()
+    return hmac.new(settings.jwt_secret.encode(), msg, hashlib.sha256).hexdigest()
+
+
+def make_purpose_token(purpose: str, user: OrganizationUser, ttl_sec: int) -> str:
+    exp = int(time.time()) + ttl_sec
+    return f"{user.id}.{exp}.{_purpose_signature(purpose, user, exp)}"
+
+
+def verify_purpose_token(purpose: str, token: str, db: Session) -> OrganizationUser:
+    try:
+        uid, exp_s, sig = token.split(".")
+        exp = int(exp_s)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid or expired link.") from exc
+    user = db.query(OrganizationUser).filter(OrganizationUser.id == uid).first()
+    if not user or exp < int(time.time()) or not hmac.compare_digest(sig, _purpose_signature(purpose, user, exp)):
+        raise HTTPException(status_code=400, detail="Invalid or expired link.")
+    return user
+
+
+def send_email(to: str, subject: str, body: str) -> bool:
+    """Send via Resend when RESEND_API_KEY is configured; otherwise log (dev) and report False."""
+    import logging
+
+    key = os.environ.get("RESEND_API_KEY")
+    if not key:
+        log = logging.getLogger("tradebridge.mail")
+        if settings.auth_mode == "jwt_strict":
+            log.error("Email NOT sent: RESEND_API_KEY is not configured (to=%s subject=%s)", to, subject)
+        else:  # local dev only: surface the link so flows can be exercised without a mail provider
+            log.warning("Email not sent (no RESEND_API_KEY). To=%s Subject=%s\n%s", to, subject, body)
+        return False
+    import httpx
+
+    resp = httpx.post(
+        "https://api.resend.com/emails",
+        headers={"Authorization": f"Bearer {key}"},
+        json={"from": os.environ.get("TRADEBRIDGE_MAIL_FROM", "TradeBridge <no-reply@tradebridge.local>"), "to": [to], "subject": subject, "text": body},
+        timeout=10,
+    )
+    return resp.status_code < 300
