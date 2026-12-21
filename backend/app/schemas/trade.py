@@ -177,7 +177,8 @@ class OpportunitySearchRequest(BaseModel):
     origin_country: str = Field(default="IN", min_length=2, max_length=2)
     hs_code: HSCodeStr = Field(..., description="6-digit HS code")
     quantity: int = Field(default=1000, ge=1)
-    exporter_unit_price_usd: float | None = Field(default=None, gt=0)
+    exporter_unit_price_usd: float | None = Field(default=None, gt=0, le=1e9, description="Your cost per unit (or per kg when unit_weight_kg is 1)")
+    unit_weight_kg: float | None = Field(default=None, gt=0, le=1e6, description="Weight of one unit, so a per-unit cost can be compared with per-kg import prices")
     target_markets: list[str] | None = Field(default=None)
     search: str = Field(default="")
     fta_only: bool = False
