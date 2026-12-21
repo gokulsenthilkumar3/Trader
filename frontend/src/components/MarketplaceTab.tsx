@@ -27,7 +27,7 @@ import { ChevronLeft, ChevronRight, Download, Globe2, Plus, ShieldCheck, Tags } 
 type ListingCategoryId = "physical_goods" | "digital_exports" | "services" | "other";
 
 export function MarketplaceTab() {
-  const { hsCode, currency, actorOrg, openCountryDrawer } = useWorkspace();
+  const { hsCode, currency, actorOrg, openCountryDrawer, isAuthenticated } = useWorkspace();
   const queryClient = useQueryClient();
   const { toast } = useToast();
 
@@ -105,7 +105,11 @@ export function MarketplaceTab() {
     queryFn: () => api.getCountries({ page: 1, pageSize: 300 }),
   });
   const companiesQuery = useQuery({ queryKey: ["companies"], queryFn: () => api.getCompanies() });
-  const rfqsQuery = useQuery({ queryKey: ["rfqs", hsCode], queryFn: () => api.getRfqs() });
+  const rfqsQuery = useQuery({
+    queryKey: ["rfqs", hsCode, actorOrg],
+    queryFn: () => api.getRfqs(),
+    enabled: isAuthenticated,
+  });
 
   const activeRfqId = selectedRfqId || rfqsQuery.data?.[0]?.id || "";
   const quotesQuery = useQuery({

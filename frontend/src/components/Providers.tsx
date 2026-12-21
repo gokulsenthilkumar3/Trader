@@ -31,12 +31,16 @@ interface WorkspaceState {
   openCountryDrawer: (iso2: string) => void;
   closeCountryDrawer: () => void;
   authUser: AuthSessionUser | null;
+  /** True with a signed-in account, or in local dev-auth mode (NEXT_PUBLIC_DEV_AUTH=1). */
+  isAuthenticated: boolean;
   loginWithAccount: (email: string, password: string) => Promise<AuthSessionUser>;
   registerWithAccount: (payload: Parameters<typeof api.registerAccount>[0]) => Promise<AuthSessionUser>;
   logoutAccount: () => void;
 }
 
 const WorkspaceContext = createContext<WorkspaceState | null>(null);
+
+const DEV_AUTH = process.env.NEXT_PUBLIC_DEV_AUTH === "1";
 
 function WorkspaceProviderInner({ children }: { children: React.ReactNode }) {
   const router = useRouter();
@@ -65,6 +69,7 @@ function WorkspaceProviderInner({ children }: { children: React.ReactNode }) {
   const prefQuery = useQuery({
     queryKey: ["user-preferences", actorOrg],
     queryFn: api.getPreferences,
+    enabled: Boolean(authUser) || DEV_AUTH,
   });
 
   const prefMutation = useMutation({
@@ -75,7 +80,7 @@ function WorkspaceProviderInner({ children }: { children: React.ReactNode }) {
   const activeAccent: AccentName = prefQuery.data?.accent ?? accent;
 
   useEffect(() => {
-    if (authUser) return;
+    if (authUser || !DEV_AUTH) return;
     const [orgId, role] = actorOrg.split("|");
     if (orgId && role) {
       setActorContext(orgId, role);
@@ -225,6 +230,7 @@ function WorkspaceProviderInner({ children }: { children: React.ReactNode }) {
         openCountryDrawer: (iso2) => setDrawerCountryIso(iso2.toUpperCase()),
         closeCountryDrawer: () => setDrawerCountryIso(null),
         authUser,
+        isAuthenticated: Boolean(authUser) || DEV_AUTH,
         loginWithAccount: async (email, password) => startSession(await api.loginAccount({ email, password })),
         registerWithAccount: async (payload) => startSession(await api.registerAccount(payload)),
         logoutAccount: () => {
