@@ -3,6 +3,7 @@ import type {
   AuditLogItem,
   AuthLoginResponse,
   AccountStatus,
+  AlertRuleItem,
   CompanyProfile,
   CountriesPaginatedResponse,
   CountryProfileResponse,
@@ -204,6 +205,17 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+  listAlerts: () => request<AlertRuleItem[]>("/alerts"),
+  createAlert: (payload: {
+    name: string;
+    kind: AlertRuleItem["kind"];
+    destination_iso2: string;
+    origin_iso2?: string;
+    hs_code?: string;
+    threshold?: number;
+    channel: "in_app" | "email";
+  }) => request<AlertRuleItem>("/alerts", { method: "POST", body: JSON.stringify(payload) }),
+  deleteAlert: (id: string) => request<{ ok: boolean }>(`/alerts/${id}`, { method: "DELETE" }),
   refreshSession: () => request<AuthLoginResponse>("/auth/refresh", { method: "POST" }),
   logoutSession: () => request<{ ok: boolean }>("/auth/logout", { method: "POST" }),
   getAccount: () => request<AccountStatus>("/auth/me"),

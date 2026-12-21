@@ -2,6 +2,7 @@
 
 import React, { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { AlertsPanel } from "@/components/AlertsPanel";
 import { AppShell } from "@/components/AppShell";
 import { useWorkspace } from "@/components/Providers";
 import {
@@ -180,6 +181,7 @@ export default function IntegrationsPage() {
       activeSection="integrations"
     >
       <div className="space-y-6 page-enter">
+        <AlertsPanel />
         {/* Direct Multi-Format Export Center */}
         <Panel
           title="Multi-format export hub"

@@ -891,3 +891,21 @@ export interface QuoteAcceptResponse {
   total_contract_value_usd: number;
   webhook_deliveries: Record<string, unknown>[];
 }
+
+
+export interface AlertRuleItem {
+  id: string;
+  name: string;
+  kind: "tariff_below" | "tariff_above" | "market_import_above" | "restriction_change";
+  description: string;
+  hs_code: string | null;
+  origin_iso2: string | null;
+  destination_iso2: string;
+  threshold: number | null;
+  channel: "in_app" | "email";
+  is_active: boolean;
+  triggered: boolean;
+  current_value: number | string | null;
+  detail: string | null;
+  checked_at: string | null;
+}
