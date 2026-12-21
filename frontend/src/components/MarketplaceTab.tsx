@@ -634,6 +634,11 @@ export function MarketplaceTab() {
 
                         <h3 className="mt-2.5 font-serif text-[16px] font-semibold text-[var(--ink)]">
                           {item.title}
+                          {item.is_demo && (
+                            <span className="ml-2 align-middle">
+                              <Badge tone="warning">Demo listing · fictional</Badge>
+                            </span>
+                          )}
                         </h3>
                         <p className="mt-1 text-[12.5px] leading-5 text-[var(--muted)]">
                           {item.description}
@@ -1131,10 +1136,13 @@ export function MarketplaceTab() {
                             {c.country_iso2} · {c.role} · {c.business_type}
                           </button>
                         </div>
-                        <Badge tone={c.verification_status === "verified_kyb" ? "positive" : "warning"}>
-                          <ShieldCheck className="h-3 w-3" />
-                          {c.verification_status}
-                        </Badge>
+                        <div className="flex flex-col items-end gap-1">
+                          <Badge tone={c.verification_status === "verified_kyb" ? "positive" : "warning"}>
+                            <ShieldCheck className="h-3 w-3" />
+                            {c.verification_status}
+                          </Badge>
+                          {c.data_provenance?.startsWith("DEMO") && <Badge tone="warning">Demo company</Badge>}
+                        </div>
                       </div>
                       <div className="mt-2.5 flex flex-wrap gap-1">
                         {c.certifications.map((cert) => (
