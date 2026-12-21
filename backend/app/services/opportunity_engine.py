@@ -149,6 +149,24 @@ def find_export_opportunities(
         if (origin_exp and origin_exp.quantity > 0)
         else None
     )
+    # Cost basis, strictly sourced: user input, else origin's own Comtrade export unit value, else unknown.
+    if unit_price is not None:
+        cost_basis, cost_unit = "user_input", unit_price
+    elif origin_exp_unit:
+        cost_basis, cost_unit = "comtrade_origin_export_unit_value", round(origin_exp_unit, 2)
+    else:
+        cost_basis, cost_unit = "missing", 0.0
+    cost_warning = {
+        "user_input": None,
+        "comtrade_origin_export_unit_value": (
+            f"No product cost entered. Margins use {origin_u}'s average export unit value from UN Comtrade "
+            f"(${cost_unit}/unit) as a market proxy. Enter your own cost for an accurate margin."
+        ),
+        "missing": (
+            "No product cost entered and no origin export unit value exists in the data, so margins are not "
+            "calculated. Enter your unit cost to see profitability."
+        ),
+    }[cost_basis]
     high_cost_or_slow_comp = [
         e
         for e in competitor_exports
@@ -189,8 +207,14 @@ def find_export_opportunities(
 
         obs_qty = obs.quantity if obs.quantity > 0 else obs.net_weight_kg
         denom = obs.quantity if obs.quantity > 0 else (obs.net_weight_kg if obs.net_weight_kg > 0 else 0)
-        benchmark_unit = round(obs.trade_value_usd / denom, 2) if denom > 0 else 150.0
-        baseline_factory_unit = unit_price if unit_price is not None else round(benchmark_unit * 0.72, 2)
+        if denom <= 0:
+            continue  # no quantity/weight reported, so no real unit value; never invent one
+        benchmark_unit = round(obs.trade_value_usd / denom, 2)
+        if cost_basis == "missing":
+            # Customs-value proxy for duty/freight only; margin outputs are suppressed below.
+            baseline_factory_unit = benchmark_unit
+        else:
+            baseline_factory_unit = cost_unit
 
         lc = calculate_landed_cost(
             db,
@@ -234,11 +258,14 @@ def find_export_opportunities(
 
         market_attractiveness = _clamp(0.40 * f_demand + 0.30 * f_growth + 0.30 * f_volume)
         trade_feasibility = _clamp(0.45 * f_tariff + 0.30 * f_logistics + 0.25 * f_risk)
-        unit_margin = round(benchmark_unit - lc.landed_cost_per_unit_usd, 2)
+        if cost_basis == "missing":
+            price_gap_pct = 0.0
+            f_price = 50.0
+        unit_margin = 0.0 if cost_basis == "missing" else round(benchmark_unit - lc.landed_cost_per_unit_usd, 2)
         total_profit = round(unit_margin * req.quantity, 2)
         margin_pct = (
             round((unit_margin / lc.landed_cost_per_unit_usd) * 100.0, 1)
-            if lc.landed_cost_per_unit_usd > 0
+            if lc.landed_cost_per_unit_usd > 0 and cost_basis != "missing"
             else 0.0
         )
         profitability_score = _clamp(0.65 * f_price + 0.35 * _clamp(45.0 + margin_pct * 1.5), 5.0, 99.0)
@@ -495,7 +522,16 @@ def find_export_opportunities(
         "active_fta_count": sum(1 for r in all_results if r.agreement_status == "in_force"),
         "pending_fta_count": sum(1 for r in all_results if r.agreement_status == "signed_pending_ratification"),
         "high_vol_low_comp_count": sum(1 for r in all_results if r.high_volume_low_competition),
-        "best_margin_pct": max((r.scores.margin_pct for r in all_results), default=0.0),
+        "best_margin_pct": (
+            None if cost_basis == "missing" else max((r.scores.margin_pct for r in all_results), default=0.0)
+        ),
+        "cost_basis": cost_basis,
+        "cost_unit_usd": cost_unit if cost_basis != "missing" else None,
+        "cost_warning": cost_warning,
+        "benchmark_note": (
+            f"Benchmarks are the average UN Comtrade import unit value for all of HS {req.hs_code}, which mixes "
+            "products of different specification and size. Check comparability before relying on a margin."
+        ),
         "top_country": all_results[0].country_name if all_results else None,
         "top_country_flag": all_results[0].flag_emoji if all_results else None,
         "top_country_iso2": all_results[0].country_iso2 if all_results else None,

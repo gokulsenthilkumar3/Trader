@@ -72,6 +72,22 @@ export function setBearerToken(token: string | null) {
   activeBearerToken = token;
 }
 
+export const API_FAILURE_EVENT = "tb:api-failure";
+export type ApiFailureDetail = { feature: string; reason: string; ok: boolean };
+
+function featureOf(path: string): string {
+  const seg = path.replace(/^\/api\/v1/, "").split("?")[0].split("/").filter(Boolean)[0] ?? "api";
+  return seg.replace(/[-_]/g, " ");
+}
+function reportApiFailure(path: string, reason: string) {
+  if (typeof window !== "undefined")
+    window.dispatchEvent(new CustomEvent<ApiFailureDetail>(API_FAILURE_EVENT, { detail: { feature: featureOf(path), reason, ok: false } }));
+}
+function reportApiSuccess(path: string) {
+  if (typeof window !== "undefined")
+    window.dispatchEvent(new CustomEvent<ApiFailureDetail>(API_FAILURE_EVENT, { detail: { feature: featureOf(path), reason: "", ok: true } }));
+}
+
 async function request<T>(path: string, init?: RequestInit, absolute = false): Promise<T> {
   const url = absolute ? path : `${API_BASE}${path}`;
   const isFormData = typeof FormData !== "undefined" && init?.body instanceof FormData;
@@ -81,10 +97,15 @@ async function request<T>(path: string, init?: RequestInit, absolute = false): P
     ...(activeBearerToken ? { Authorization: `Bearer ${activeBearerToken}` } : {}),
     ...((init?.headers as Record<string, string>) ?? {}),
   };
-  const res = await fetch(url, {
-    ...init,
-    headers,
-  });
+  let res: Response;
+  try {
+    res = await fetch(url, { ...init, headers });
+  } catch (err) {
+    reportApiFailure(path, "unreachable");
+    throw err;
+  }
+  if (res.status >= 500) reportApiFailure(path, String(res.status));
+  else reportApiSuccess(path);
   if (!res.ok) {
     const body = await res.text();
     throw new Error(`API ${res.status}: ${body}`);

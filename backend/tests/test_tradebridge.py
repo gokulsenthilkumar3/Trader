@@ -671,3 +671,25 @@ def test_strict_mode_rejects_default_jwt_secret():
         Settings(auth_mode="jwt_strict").assert_auth_config_safe()
     Settings(auth_mode="jwt_strict", jwt_secret="x" * 40).assert_auth_config_safe()
     Settings(auth_mode="demo_headers").assert_auth_config_safe()
+
+
+def test_opportunity_margin_never_uses_fabricated_cost(test_db_engine):
+    def search(origin, **extra):
+        with TestClient(app) as client:
+            r = client.post(
+                "/opportunities/search",
+                json={"origin_country": origin, "hs_code": "850152", "quantity": 100, "page": 1, "pageSize": 5, **extra},
+            )
+        assert r.status_code == 200
+        return r.json()["summary"]
+
+    entered = search("IN", exporter_unit_price_usd=120.0)
+    assert entered["cost_basis"] == "user_input" and entered["cost_warning"] is None
+
+    proxy = search("DE")  # no product, but Comtrade has Germany's export unit value
+    assert proxy["cost_basis"] == "comtrade_origin_export_unit_value"
+    assert proxy["cost_warning"]
+
+    missing = search("AE")  # no product and no export observation: no margin invented
+    assert missing["cost_basis"] == "missing"
+    assert missing["best_margin_pct"] is None

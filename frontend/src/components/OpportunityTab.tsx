@@ -756,12 +756,26 @@ export function OpportunityTab({
 
         <div className="stat-card p-5">
           <div className="text-[12px] font-medium text-[var(--muted)]">Best modeled margin</div>
-          <div className="hero-metric mt-1.5 font-semibold text-[var(--good)]">
-            {animatedBestMargin.toFixed(1)}%
-          </div>
+          {summary?.best_margin_pct == null ? (
+            <div className="hero-metric mt-1.5 font-semibold text-[var(--muted)]">—</div>
+          ) : (
+            <div className="hero-metric mt-1.5 font-semibold text-[var(--good)]">
+              {animatedBestMargin.toFixed(1)}%
+            </div>
+          )}
           <div className="mt-1.5 text-[12px] text-[var(--muted)]">
-            After freight, duty &amp; CBAM ({perspective.replace(/_/g, " ")})
+            {summary?.best_margin_pct == null
+              ? "Enter your unit cost to see margin"
+              : `After freight, duty & CBAM (${perspective.replace(/_/g, " ")})`}
           </div>
+          {summary?.benchmark_note && (
+            <div className="mt-2 text-[11px] text-[var(--muted)]">{summary.benchmark_note}</div>
+          )}
+          {summary?.cost_warning && (
+            <div className="mt-2 rounded-lg border border-amber-300/60 bg-amber-50 p-2 text-[11px] text-amber-900">
+              {summary.cost_warning}
+            </div>
+          )}
         </div>
 
         <div className="stat-card p-5">
