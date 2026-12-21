@@ -35,3 +35,9 @@ backend/storage/
 storage/
 .DS_Store
 Thumbs.db
+
+# SQLite sidecar files and local probe scripts must never be committed
+*.db-wal
+*.db-shm
+*.db-journal
+.probe*.mjs
