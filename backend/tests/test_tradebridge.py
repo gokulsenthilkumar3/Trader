@@ -898,3 +898,28 @@ def test_upload_content_must_match_declared_type():
         validate_upload_file("fake.png", "image/png", b"<html><script>alert(1)</script>")
     with pytest.raises(HTTPException):
         validate_upload_file("data.csv", "text/csv", b"a,b\n1,\x00\x01")
+
+
+def test_alert_rules_evaluate_and_are_tenant_scoped(test_db_engine):
+    exp = {"X-Org-Id": "comp_in_kovai_motors", "X-Role": "exporter", "X-User-Id": "usr_kovai_01"}
+    other = {"X-Org-Id": "comp_gb_midlands_eng", "X-Role": "importer"}
+    with TestClient(app) as client:
+        bad = client.post("/v1/alerts", headers=exp, json={"name": "x", "kind": "tariff_below", "destination_iso2": "GB", "hs_code": "850152"})
+        assert bad.status_code == 422  # needs origin + threshold
+        ok = client.post("/v1/alerts", headers=exp, json={
+            "name": "UK motor duty drops", "kind": "tariff_below", "destination_iso2": "GB",
+            "origin_iso2": "IN", "hs_code": "850152", "threshold": 99})
+        assert ok.status_code == 200, ok.text
+        a = ok.json()
+        assert a["triggered"] is True and a["current_value"] is not None  # any real duty is below 99%
+        low = client.post("/v1/alerts", headers=exp, json={
+            "name": "never", "kind": "tariff_above", "destination_iso2": "GB",
+            "origin_iso2": "IN", "hs_code": "850152", "threshold": 99}).json()
+        assert low["triggered"] is False
+        rs = client.post("/v1/alerts", headers=exp, json={"name": "GB status", "kind": "restriction_change", "destination_iso2": "GB"})
+        assert rs.status_code == 200 and rs.json()["triggered"] is False
+        mine = client.get("/v1/alerts", headers=exp).json()
+        assert len(mine) == 3
+        assert client.get("/v1/alerts", headers=other).json() == []
+        assert client.delete(f"/v1/alerts/{a['id']}", headers=other).status_code == 403
+        assert client.delete(f"/v1/alerts/{a['id']}", headers=exp).status_code == 200

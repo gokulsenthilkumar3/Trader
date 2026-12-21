@@ -1,0 +1,2 @@
+TwemojiCountryFlags.woff2: Twemoji flag glyphs (c) Twitter, Inc and other contributors, CC-BY 4.0 (graphics);
+packaged as a font by country-flag-emoji-polyfill (Apache-2.0/MIT). Used so country flags render on Windows.

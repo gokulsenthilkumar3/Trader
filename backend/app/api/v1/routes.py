@@ -24,6 +24,7 @@ from app.core.security import (
 )
 from app.db.database import get_db
 from app.db.models import (
+    AlertRule,
     AuditLog,
     Company,
     Country,
@@ -50,6 +51,7 @@ from app.db.models import (
     WebhookDelivery,
 )
 from app.schemas.trade import (
+    AlertCreateRequest,
     PasswordChangeRequest,
     PasswordResetConfirm,
     PasswordResetRequest,
@@ -2736,6 +2738,73 @@ def export_report_file(req: ExportTableRequest):
         media_type="text/calendar",
         headers={"Content-Disposition": 'attachment; filename="tradebridge-digest.ics"'},
     )
+
+
+def _alert_payload(rule: AlertRule) -> dict:
+    from app.services.alerts import describe
+
+    st = rule.last_state or {}
+    return {
+        "id": rule.id, "name": rule.name, "kind": rule.kind, "description": describe(rule), "hs_code": rule.hs_code,
+        "origin_iso2": rule.origin_iso2, "destination_iso2": rule.destination_iso2, "threshold": rule.threshold,
+        "channel": rule.channel, "is_active": rule.is_active, "triggered": bool(st.get("triggered")),
+        "current_value": st.get("value"), "detail": st.get("detail"), "checked_at": st.get("checked_at"),
+        "created_at": rule.created_at.isoformat() if rule.created_at else None,
+    }
+
+
+@router.get("/alerts", tags=["Alerts"])
+def list_alerts(db: Session = Depends(get_db), actor: ActorContext = Depends(get_actor_context)):
+    """Your alert rules, re-evaluated against current data. Email alerts send once when a rule first triggers."""
+    from app.services.alerts import describe, refresh
+
+    rules = db.query(AlertRule).filter(AlertRule.tenant_id == actor.org_id).order_by(AlertRule.created_at.desc()).all()
+    user = db.query(OrganizationUser).filter(OrganizationUser.id == actor.user_id).first()
+    for rule in rules:
+        if not rule.is_active:
+            continue
+        _res, newly = refresh(db, rule)
+        if newly and rule.channel == "email" and user:
+            send_email(user.email, f"TradeBridge alert: {rule.name}", f"{describe(rule)}\n\n{(rule.last_state or {}).get('detail', '')}")
+    db.commit()
+    return [_alert_payload(r) for r in rules]
+
+
+@router.post("/alerts", tags=["Alerts"])
+def create_alert(req: AlertCreateRequest, db: Session = Depends(get_db), actor: ActorContext = Depends(get_actor_context)):
+    from app.services.alerts import refresh
+
+    if not db.query(Country).filter(Country.iso2 == req.destination_iso2).first():
+        raise HTTPException(status_code=422, detail=f"Unknown destination country '{req.destination_iso2}'")
+    if req.kind != "restriction_change" and not req.hs_code:
+        raise HTTPException(status_code=422, detail="This alert needs an HS code.")
+    if req.kind in ("tariff_below", "tariff_above") and (not req.origin_iso2 or req.threshold is None):
+        raise HTTPException(status_code=422, detail="Tariff alerts need an origin country and a duty threshold (%).")
+    if req.kind == "market_import_above" and req.threshold is None:
+        raise HTTPException(status_code=422, detail="Market-size alerts need a USD threshold.")
+    if db.query(AlertRule).filter(AlertRule.tenant_id == actor.org_id).count() >= 50:
+        raise HTTPException(status_code=409, detail="You can keep up to 50 alerts; delete one first.")
+    rule = AlertRule(
+        id=f"alr_{uuid.uuid4().hex[:10]}", tenant_id=actor.org_id, user_id=actor.user_id, name=req.name.strip(),
+        kind=req.kind, hs_code=req.hs_code, origin_iso2=req.origin_iso2, destination_iso2=req.destination_iso2,
+        threshold=req.threshold, channel=req.channel, last_state={},
+    )
+    db.add(rule)
+    refresh(db, rule)  # records the baseline and current value
+    write_audit_log(db, actor, "CREATE_ALERT", "alert_rule", rule.id, {"kind": rule.kind})
+    db.commit()
+    return _alert_payload(rule)
+
+
+@router.delete("/alerts/{alert_id}", tags=["Alerts"])
+def delete_alert(alert_id: str, db: Session = Depends(get_db), actor: ActorContext = Depends(get_actor_context)):
+    rule = db.query(AlertRule).filter(AlertRule.id == alert_id).first()
+    if not rule:
+        raise HTTPException(status_code=404, detail="Alert not found")
+    assert_org_access(actor, {rule.tenant_id}, "delete another organization's alert")
+    db.delete(rule)
+    db.commit()
+    return {"ok": True}
 
 
 @router.get("/audit-logs", tags=["Security & Audit"])
