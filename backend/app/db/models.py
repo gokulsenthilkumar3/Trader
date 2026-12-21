@@ -92,6 +92,8 @@ class TradeObservation(Base):
     __tablename__ = "trade_observations"
     __table_args__ = (
         Index("ix_trade_flows_lookup", "reporter_iso2", "partner_iso2", "hs_code", "period"),
+        Index("ix_trade_obs_hs_flow_period", "hs_code", "flow", "period", "is_active"),
+        Index("ix_trade_obs_reporter_hs_flow", "reporter_iso2", "hs_code", "flow", "period"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
