@@ -6,6 +6,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
 import { CountryDrawer } from "@/components/CountryDrawer";
 import { AccentName, useWorkspace } from "@/components/Providers";
+import { AccountBanner } from "@/components/AccountBanner";
 import { ApiStatusBanner } from "@/components/ApiStatusBanner";
 import { Button, InputField, Modal, SelectCombobox, SelectOption, Tooltip, inputClass, useToast } from "@/components/ui";
 import { api } from "@/lib/api";
@@ -68,6 +69,8 @@ export function AppShell({
   const [signupCountry, setSignupCountry] = useState("IN");
   const [signupRole, setSignupRole] = useState<"exporter" | "importer" | "distributor">("exporter");
   const [signupConsent, setSignupConsent] = useState(false);
+  const [authView, setAuthView] = useState<"main" | "forgot" | "reset">("main");
+  const [resetToken, setResetToken] = useState("");
   const { toast } = useToast();
   const [convAmount, setConvAmount] = useState("1000");
   const [convFrom, setConvFrom] = useState("USD");
@@ -82,6 +85,36 @@ export function AppShell({
     };
     document.addEventListener("mousedown", onDocClick);
     return () => document.removeEventListener("mousedown", onDocClick);
+  }, []);
+
+  const pwClasses = [/[a-z]/, /[A-Z]/, /\d/, /[^A-Za-z0-9]/].filter((r) => r.test(loginPassword)).length;
+  const passwordOk = loginPassword.length >= 10 && pwClasses >= 3;
+  const emailOk = /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(loginEmail);
+  const signupFormValid =
+    emailOk && passwordOk && signupName.trim().length >= 2 && signupCompany.trim().length >= 2 && signupCountry.length === 2;
+
+  // Links from emails: ?reset_password=<token> and ?verify_email=<token>
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const reset = params.get("reset_password");
+    const verify = params.get("verify_email");
+    if (!reset && !verify) return;
+    const clean = new URL(window.location.href);
+    clean.searchParams.delete("reset_password");
+    clean.searchParams.delete("verify_email");
+    window.history.replaceState({}, "", clean.toString());
+    if (reset) {
+      setResetToken(reset);
+      setAuthView("reset");
+      setLoginModalOpen(true);
+    }
+    if (verify) {
+      api
+        .verifyEmail(verify)
+        .then(() => toast({ title: "Email confirmed", description: "Thanks, your email address is verified.", tone: "success" }))
+        .catch((e: Error) => toast({ title: "Could not verify email", description: e.message, tone: "error" }));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const {
@@ -663,6 +696,7 @@ export function AppShell({
         </header>
 
         <ApiStatusBanner />
+        <AccountBanner />
         <main className="w-full flex-1 px-4 pb-16 pt-6 lg:px-7">
           <div className="mb-6 grid grid-cols-1 items-end gap-3 lg:grid-cols-12">
             <div className="lg:col-span-8">
@@ -693,11 +727,68 @@ export function AppShell({
 
       <Modal
         open={loginModalOpen}
-        onClose={() => setLoginModalOpen(false)}
+        onClose={() => {
+          setLoginModalOpen(false);
+          setAuthView("main");
+        }}
         title={signupMode ? "Create an Organization Account" : "Sign in with Organization Account"}
         subtitle="Passwords are verified server-side (PBKDF2) and sessions use signed JWT Bearer tokens"
       >
-        <div className="space-y-3.5">
+        {authView === "forgot" && (
+          <div className="space-y-3.5">
+            <p className="text-xs text-[var(--ink-muted)]">Enter your work email and we will send a reset link that is valid for 30 minutes.</p>
+            <InputField label="Work email">
+              <input type="email" value={loginEmail} onChange={(e) => setLoginEmail(e.target.value)} className={inputClass} />
+            </InputField>
+            <Button
+              variant="primary"
+              className="w-full"
+              loading={loginBusy}
+              disabled={!emailOk}
+              onClick={() => {
+                setLoginBusy(true);
+                void api
+                  .requestPasswordReset(loginEmail)
+                  .then((r) => toast({ title: "Check your inbox", description: r.message, tone: "success" }))
+                  .catch((e: Error) => toast({ title: "Could not send reset link", description: e.message, tone: "error" }))
+                  .finally(() => setLoginBusy(false));
+              }}
+            >
+              Send reset link
+            </Button>
+            <button type="button" onClick={() => setAuthView("main")} className="w-full text-center text-[11px] text-[var(--brand)] hover:underline">
+              Back to sign in
+            </button>
+          </div>
+        )}
+        {authView === "reset" && (
+          <div className="space-y-3.5">
+            <InputField label="New password (10+ characters, mix 3 of: a-z, A-Z, 0-9, symbols)">
+              <input type="password" autoComplete="new-password" value={loginPassword} onChange={(e) => setLoginPassword(e.target.value)} className={inputClass} />
+            </InputField>
+            <Button
+              variant="primary"
+              className="w-full"
+              loading={loginBusy}
+              disabled={!passwordOk}
+              onClick={() => {
+                setLoginBusy(true);
+                void api
+                  .confirmPasswordReset(resetToken, loginPassword)
+                  .then(() => {
+                    toast({ title: "Password updated", description: "Sign in with your new password.", tone: "success" });
+                    setLoginPassword("");
+                    setAuthView("main");
+                  })
+                  .catch((e: Error) => toast({ title: "Reset failed", description: e.message, tone: "error" }))
+                  .finally(() => setLoginBusy(false));
+              }}
+            >
+              Set new password
+            </Button>
+          </div>
+        )}
+        <div className={authView === "main" ? "space-y-3.5" : "hidden"}>
           {signupMode && (
             <>
               <InputField label="Your full name">
@@ -707,13 +798,14 @@ export function AppShell({
                 <input value={signupCompany} onChange={(e) => setSignupCompany(e.target.value)} className={inputClass} />
               </InputField>
               <div className="grid grid-cols-2 gap-3">
-                <InputField label="Country (ISO-2)">
-                  <input
-                    maxLength={2}
-                    value={signupCountry}
-                    onChange={(e) => setSignupCountry(e.target.value.toUpperCase())}
-                    className={inputClass}
-                  />
+                <InputField label="Country">
+                  <select value={signupCountry} onChange={(e) => setSignupCountry(e.target.value)} className={inputClass}>
+                    {(countriesQuery.data?.items ?? []).map((c) => (
+                      <option key={c.iso2} value={c.iso2}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
                 </InputField>
                 <InputField label="Role">
                   <select
@@ -738,7 +830,7 @@ export function AppShell({
               className={inputClass}
             />
           </InputField>
-          <InputField label={signupMode ? "Password (min 8 characters)" : "Password"}>
+          <InputField label={signupMode ? "Password (10+ characters, mix 3 of: a-z, A-Z, 0-9, symbols)" : "Password"}>
             <input
               type="password"
               autoComplete={signupMode ? "new-password" : "current-password"}
@@ -747,6 +839,14 @@ export function AppShell({
               className={inputClass}
             />
           </InputField>
+          {signupMode && loginPassword.length > 0 && !passwordOk && (
+            <p className="text-[11px] text-[var(--risk)]">Use at least 10 characters mixing three of: lowercase, uppercase, digits, symbols.</p>
+          )}
+          {!signupMode && (
+            <button type="button" onClick={() => setAuthView("forgot")} className="text-[11px] text-[var(--brand)] hover:underline">
+              Forgot password?
+            </button>
+          )}
           {signupMode && (
             <label className="flex items-start gap-2 text-[11px] text-[var(--ink-muted)]">
               <input
@@ -762,7 +862,7 @@ export function AppShell({
             variant="primary"
             className="w-full"
             loading={loginBusy}
-            disabled={signupMode && !signupConsent}
+            disabled={signupMode && (!signupConsent || !signupFormValid)}
             onClick={() => {
               setLoginBusy(true);
               const action = signupMode

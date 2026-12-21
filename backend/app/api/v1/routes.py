@@ -138,14 +138,23 @@ router = APIRouter()
 
 
 @router.get("/auth/me", tags=["Security & Auth"])
-def get_authenticated_actor(actor: ActorContext = Depends(get_actor_context)):
-    """Return resolved organization/role identity and active auth mode."""
+def get_authenticated_actor(actor: ActorContext = Depends(get_actor_context), db: Session = Depends(get_db)):
+    """Return resolved organization/role identity, onboarding status and active auth mode."""
+    user = db.query(OrganizationUser).filter(OrganizationUser.id == actor.user_id).first()
+    company = db.query(Company).filter(Company.id == actor.org_id).first()
     return {
         "user_id": actor.user_id,
         "org_id": actor.org_id,
         "role": actor.role,
         "auth_method": actor.auth_method,
         "auth_mode": settings.auth_mode,
+        "email": user.email if user else None,
+        "full_name": user.full_name if user else None,
+        "email_verified": bool(user and user.email_verified_at),
+        "company_name": company.name if company else None,
+        "company_country": company.country_iso2 if company else None,
+        "verification_status": company.verification_status if company else None,
+        "can_transact": bool(company and company.verification_status == "verified_kyb") or actor.role == "admin",
     }
 
 

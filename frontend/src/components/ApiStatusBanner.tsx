@@ -29,7 +29,7 @@ export function ApiStatusBanner() {
   return (
     <div role="alert" className="mx-4 mt-4 rounded-[14px] border border-amber-300/70 bg-amber-50 p-3 text-[13px] text-amber-900 lg:mx-7">
       <strong>Some data is temporarily unavailable.</strong>{" "}
-      {entries.map(([feature, reason]) => `${feature} (${reason === "unreachable" ? "server unreachable" : `error ${reason}`})`).join(", ")}.
+      {entries.map(([feature, reason]) => `${feature} (${reason === "unreachable" ? "server unreachable" : reason === "slow" ? "responding slowly" : `error ${reason}`})`).join(", ")}.
       What you see for these sections may be out of date. We&apos;ll retry automatically.
     </div>
   );
