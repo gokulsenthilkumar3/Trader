@@ -474,6 +474,7 @@ export interface MarketplaceListingItem {
   buyer_countries: string[];
   certifications: string[];
   status: string;
+  is_demo?: boolean;
 }
 
 // Cleaned types file without unused aliases

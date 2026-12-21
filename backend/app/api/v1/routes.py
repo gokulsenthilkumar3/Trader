@@ -1502,7 +1502,9 @@ def list_marketplace_listings(
         .limit(pageSize)
         .all()
     )
-    comp_map = {c.id: c.name for c in db.query(Company).all()}
+    comp_rows = db.query(Company).all()
+    comp_map = {c.id: c.name for c in comp_rows}
+    demo_ids = {c.id for c in comp_rows if (c.data_provenance or "").startswith("DEMO")}
     c_map = {c.iso2: c for c in db.query(Country).all()}
     items = [
         MarketplaceListingItem(
@@ -1524,6 +1526,7 @@ def list_marketplace_listings(
             buyer_countries=r.buyer_countries or [],
             certifications=r.certifications or [],
             status=r.status,
+            is_demo=r.company_id in demo_ids,
         )
         for r in rows
     ]

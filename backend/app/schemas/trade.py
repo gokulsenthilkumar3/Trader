@@ -447,6 +447,7 @@ class MarketplaceListingItem(BaseModel):
     buyer_countries: list[str]
     certifications: list[str]
     status: str
+    is_demo: bool = False  # listing belongs to a fictional demo company
 
 
 class MarketplaceListingCreateRequest(BaseModel):
