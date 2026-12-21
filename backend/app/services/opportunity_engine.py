@@ -39,6 +39,27 @@ def _raw_unit_value(o: TradeObservation) -> tuple[str, float] | None:
     return None
 
 
+_BACI_FLAG: dict[str, tuple[float, bool]] = {}
+
+
+def _baci_loaded_for(db: Session, period: str) -> bool:
+    """Whether CEPII BACI bilateral rows exist for the period. Scanning 8M rows per request is far too slow,
+    so the answer is remembered for 10 minutes (it only changes when an ingestion run finishes)."""
+    import time as _t
+
+    hit = _BACI_FLAG.get(period)
+    if hit and _t.time() - hit[0] < 600:
+        return hit[1]
+    found = (
+        db.query(BilateralTradeFlow.id)
+        .filter(BilateralTradeFlow.source_id == "CEPII_BACI", BilateralTradeFlow.period == period)
+        .first()
+        is not None
+    )
+    _BACI_FLAG[period] = (_t.time(), found)
+    return found
+
+
 def find_export_opportunities(
     db: Session, req: OpportunitySearchRequest
 ) -> OpportunitySearchResponse:
@@ -118,12 +139,7 @@ def find_export_opportunities(
         )
     }
     excluded_restricted: list[str] = []
-    baci_loaded = (
-        db.query(BilateralTradeFlow.id)
-        .filter(BilateralTradeFlow.source_id == "CEPII_BACI", BilateralTradeFlow.period == latest_period)
-        .first()
-        is not None
-    )
+    baci_loaded = _baci_loaded_for(db, latest_period)
     max_import_val = max((o.trade_value_usd for o in observations), default=1.0)
     max_import_qty = max(
         ((o.quantity if o.quantity > 0 else o.net_weight_kg) for o in observations),

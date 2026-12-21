@@ -117,22 +117,44 @@ def build_report(
     ]
 
     # Heatmap 3: Product x Country demand matrix across top active HS codes
-    latest_per_global = db.query(func.max(TradeObservation.period)).filter(TradeObservation.is_active.is_(True)).scalar() or "2023"
-    all_latest_imp = (
-        db.query(TradeObservation)
-        .filter(
-            TradeObservation.flow == "IMPORT",
-            TradeObservation.period == latest_per_global,
-            TradeObservation.is_active.is_(True),
-        )
-        .order_by(TradeObservation.trade_value_usd.desc())
+    # Newest period for this product via the (hs, flow, period) index; a table-wide MAX() scans millions of rows.
+    latest_per_global = (
+        db.query(func.max(TradeObservation.period))
+        .filter(TradeObservation.hs_code == hs_code, TradeObservation.flow == "IMPORT", TradeObservation.is_active.is_(True))
+        .scalar()
+        or "2023"
+    )
+    # Aggregate in SQL: the table holds millions of rows, so never load them into Python.
+    base_imp = (
+        TradeObservation.flow == "IMPORT",
+        TradeObservation.period == latest_per_global,
+        TradeObservation.is_active.is_(True),
+    )
+    hs_totals = (
+        db.query(TradeObservation.hs_code, func.sum(TradeObservation.trade_value_usd))
+        .filter(*base_imp)
+        .group_by(TradeObservation.hs_code)
         .all()
     )
-    active_hs_codes = list(dict.fromkeys([hs_code] + [r.hs_code for r in all_latest_imp]))[:6]
+    top_hs_rows = sorted(hs_totals, key=lambda r: r[1] or 0.0, reverse=True)
+    active_hs_codes = list(dict.fromkeys([hs_code] + [r[0] for r in top_hs_rows]))[:6]
     hs_names = {h.code: h for h in db.query(HSCode).filter(HSCode.code.in_(active_hs_codes)).all()}
-    top_iso_set = list(dict.fromkeys([m.country_iso2 for m in opp.items[:10]] + [r.reporter_iso2 for r in all_latest_imp[:12]]))[:10]
+    top_countries = (
+        db.query(TradeObservation.reporter_iso2, func.sum(TradeObservation.trade_value_usd).label("v"))
+        .filter(*base_imp, TradeObservation.hs_code.in_(active_hs_codes))
+        .group_by(TradeObservation.reporter_iso2)
+        .order_by(func.sum(TradeObservation.trade_value_usd).desc())
+        .limit(12)
+        .all()
+    )
+    top_iso_set = list(dict.fromkeys([m.country_iso2 for m in opp.items[:10]] + [r[0] for r in top_countries]))[:10]
     product_country_heatmap = []
-    pc_lookup = {(r.hs_code, r.reporter_iso2): r for r in all_latest_imp}
+    pc_lookup = {
+        (r.hs_code, r.reporter_iso2): r
+        for r in db.query(TradeObservation).filter(
+            *base_imp, TradeObservation.hs_code.in_(active_hs_codes), TradeObservation.reporter_iso2.in_(top_iso_set)
+        )
+    }
     for code in active_hs_codes:
         h_obj = hs_names.get(code)
         for iso in top_iso_set:
@@ -191,14 +213,14 @@ def build_report(
 
     # Treemap of top HS chapters
     chap_totals: dict[str, dict] = {}
-    all_hs_map = {h.code: h for h in db.query(HSCode).filter(HSCode.code.in_({r.hs_code for r in all_latest_imp})).all()} if all_latest_imp else {}
-    for r in all_latest_imp:
-        h_obj = all_hs_map.get(r.hs_code)
-        ch = h_obj.chapter if h_obj else r.hs_code[:2]
+    all_hs_map = {h.code: h for h in db.query(HSCode).all()}
+    for code, total in hs_totals:
+        h_obj = all_hs_map.get(code)
+        ch = h_obj.chapter if h_obj else code[:2]
         title = (h_obj.chapter_title or h_obj.sector or f"Chapter {ch}") if h_obj else f"Chapter {ch}"
         entry = chap_totals.setdefault(ch, {"chapter": f"Ch. {ch} · {title[:26]}", "value": 0.0, "codes": set()})
-        entry["value"] += round(r.trade_value_usd * fx, 2)
-        entry["codes"].add(r.hs_code)
+        entry["value"] += round((total or 0.0) * fx, 2)
+        entry["codes"].add(code)
     treemap_chapters = [
         {"chapter": v["chapter"], "value": round(v["value"], 2), "hs_count": len(v["codes"])}
         for v in sorted(chap_totals.values(), key=lambda x: x["value"], reverse=True)[:10]

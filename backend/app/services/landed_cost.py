@@ -8,7 +8,7 @@ from app.schemas.trade import (
     LandedCostRequest,
     LandedCostResponse,
 )
-from app.services.external_data import format_source_label, get_fx_multiplier, get_fx_timestamp
+from app.services.external_data import format_source_label, get_fx_multiplier, get_fx_timestamp, request_memo
 
 FREIGHT_USD_PER_KG_BY_DEST: dict[str, float] = {
     "AE": 0.22,
@@ -48,7 +48,8 @@ def _lane_preference(db: Session, origin: str, dest: str, hs_code: str) -> Prefe
                 PreferentialTariff.hs_code == hs_code)
         .first()
     )
-    if cached or not settings.enable_live_external_fetch:
+    # Live WITS lookups are for single-lane calculations only; bulk rankings (158+ markets) must stay offline.
+    if cached or not settings.enable_live_external_fetch or not db.info.get("allow_live_lane_lookup"):
         return cached
     from app.services import wits
 
@@ -84,6 +85,19 @@ def resolve_effective_tariff_with_meta(
     apply_preferential_fta: bool,
 ) -> tuple[float, float, str | None, str | None, str, str, str, str, str, str]:
     """Return tariff rates + provenance enforcing active effective_from/effective_to windows."""
+    return request_memo(
+        db, ("tariff", origin.upper(), dest.upper(), hs_code, apply_preferential_fta),
+        lambda: _resolve_effective_tariff_with_meta(db, origin, dest, hs_code, apply_preferential_fta),
+    )
+
+
+def _resolve_effective_tariff_with_meta(
+    db: Session,
+    origin: str,
+    dest: str,
+    hs_code: str,
+    apply_preferential_fta: bool,
+) -> tuple[float, float, str | None, str | None, str, str, str, str, str, str]:
     today_iso = date.today().isoformat()
     candidates = (
         db.query(TariffRate)
@@ -195,8 +209,8 @@ def calculate_landed_cost(db: Session, req: LandedCostRequest) -> LandedCostResp
     origin = req.origin_country.upper()
     dest = req.destination_country.upper()
 
-    dest_country = db.query(Country).filter(Country.iso2 == dest).first()
-    hs = db.query(HSCode).filter(HSCode.code == req.hs_code).first()
+    dest_country = request_memo(db, ("country", dest), lambda: db.query(Country).filter(Country.iso2 == dest).first())
+    hs = request_memo(db, ("hs", req.hs_code), lambda: db.query(HSCode).filter(HSCode.code == req.hs_code).first())
     obs = (
         db.query(TradeObservation)
         .filter(
@@ -229,14 +243,11 @@ def calculate_landed_cost(db: Session, req: LandedCostRequest) -> LandedCostResp
     docs_total = req.export_docs_total_usd if req.export_docs_total_usd is not None else 180.0
 
     # Lookup DB freight lane first, fallback to benchmark table
-    lane = (
-        db.query(FreightLane)
-        .filter(
-            FreightLane.origin_iso2 == origin,
-            FreightLane.destination_iso2 == dest,
-            FreightLane.mode == req.freight_mode,
-        )
-        .first()
+    lane = request_memo(
+        db, ("lane", origin, dest, req.freight_mode),
+        lambda: db.query(FreightLane)
+        .filter(FreightLane.origin_iso2 == origin, FreightLane.destination_iso2 == dest, FreightLane.mode == req.freight_mode)
+        .first(),
     )
     if lane:
         freight_rate = lane.rate_per_kg_usd

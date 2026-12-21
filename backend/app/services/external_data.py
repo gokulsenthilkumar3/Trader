@@ -119,11 +119,19 @@ async def get_server_fx_rates(db: Session, force_refresh: bool = False) -> dict:
     }
 
 
+def request_memo(db: Session, key: tuple, compute):
+    """Memoise a lookup for the lifetime of one DB session (= one API request), killing N+1 query loops."""
+    memo = db.info.setdefault("request_memo", {})
+    if key not in memo:
+        memo[key] = compute()
+    return memo[key]
+
+
 def get_fx_multiplier(db: Session, currency: str) -> float:
     cur = currency.upper()
     if cur == "USD" or not is_valid_iso4217(cur):
         return 1.0
-    row = db.query(FxRate).filter(FxRate.currency == cur).first()
+    row = request_memo(db, ("fx", cur), lambda: db.query(FxRate).filter(FxRate.currency == cur).first())
     return float(row.rate_from_usd) if row else 1.0
 
 
@@ -149,7 +157,7 @@ _FALLBACK_SOURCE_NAMES = {
 
 def format_source_label(db: Session, source_id: str, status: str = "official", retrieved_at: str = "") -> str:
     """Resolve raw source enum & timestamp to a clear human-readable provenance label."""
-    ds = db.query(DataSource).filter(DataSource.id == source_id).first()
+    ds = request_memo(db, ("ds", source_id), lambda: db.query(DataSource).filter(DataSource.id == source_id).first())
     name = ds.name if ds else _FALLBACK_SOURCE_NAMES.get(source_id, source_id.replace("_", " ").title())
     status_clean = (
         "official"

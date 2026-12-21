@@ -1242,6 +1242,7 @@ def get_report(
 @router.post("/landed-cost", response_model=LandedCostResponse, tags=["Financials"])
 @router.post("/landed-cost/calculate", response_model=LandedCostResponse, tags=["Financials"])
 def compute_landed_cost(req: LandedCostRequest, db: Session = Depends(get_db)):
+    db.info["allow_live_lane_lookup"] = True  # one lane: fetch its preferential rate from WITS if not cached yet
     return calculate_landed_cost(db, req)
 
 
