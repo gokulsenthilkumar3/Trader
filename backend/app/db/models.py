@@ -188,6 +188,46 @@ class TariffRate(Base):
     retrieved_at: Mapped[str] = mapped_column(String(32), default="")
 
 
+class MfnTariff(Base):
+    """Most-favoured-nation applied tariff per importer and HS6 (origin-independent), from WITS/TRAINS."""
+
+    __tablename__ = "mfn_tariffs"
+    __table_args__ = (Index("ix_mfn_lookup", "importer_iso2", "hs_code"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    importer_iso2: Mapped[str] = mapped_column(String(2), nullable=False)
+    hs_code: Mapped[str] = mapped_column(String(6), nullable=False)
+    year: Mapped[int] = mapped_column(Integer, nullable=False)
+    avg_pct: Mapped[float] = mapped_column(Float, nullable=False)  # simple average over national tariff lines
+    min_pct: Mapped[float | None] = mapped_column(Float, nullable=True)
+    max_pct: Mapped[float | None] = mapped_column(Float, nullable=True)
+    tariff_lines: Mapped[int] = mapped_column(Integer, default=0)
+    measure: Mapped[str] = mapped_column(String(16), default="reported")  # reported | aveestimated
+    reporter_code: Mapped[str] = mapped_column(String(8), default="")  # WITS reporter used (EU = 918)
+    source_id: Mapped[str] = mapped_column(String(64), default="WITS_TRAINS")
+    retrieved_at: Mapped[str] = mapped_column(String(32), default="")
+
+
+class PreferentialTariff(Base):
+    """Lane-specific (importer, exporter, HS6) tariff looked up lazily from WITS and cached, including
+    "no preference" outcomes so they are not refetched."""
+
+    __tablename__ = "preferential_tariffs"
+    __table_args__ = (Index("ix_pref_lookup", "importer_iso2", "exporter_iso2", "hs_code"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    importer_iso2: Mapped[str] = mapped_column(String(2), nullable=False)
+    exporter_iso2: Mapped[str] = mapped_column(String(2), nullable=False)
+    hs_code: Mapped[str] = mapped_column(String(6), nullable=False)
+    year: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    tariff_type: Mapped[str] = mapped_column(String(8), default="MFN")  # PRF (preferential) | MFN (no preference)
+    avg_pct: Mapped[float | None] = mapped_column(Float, nullable=True)
+    min_pct: Mapped[float | None] = mapped_column(Float, nullable=True)
+    max_pct: Mapped[float | None] = mapped_column(Float, nullable=True)
+    source_id: Mapped[str] = mapped_column(String(64), default="WITS_TRAINS")
+    retrieved_at: Mapped[str] = mapped_column(String(32), default="")
+
+
 class CountryNote(Base):
     """Country-level trade alerts, regulatory notices, and risk indicators."""
 
