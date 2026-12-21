@@ -22,6 +22,11 @@ EU27 = {
     "IT", "LV", "LT", "LU", "MT", "NL", "PL", "PT", "RO", "SK", "SI", "ES", "SE",
 }
 EU_REPORTER = "918"
+WITS_CODE_OVERRIDES = {"US": "840"}  # DB holds a non-standard code for the US
+
+
+def wits_code(iso2: str, m49: str) -> str:
+    return WITS_CODE_OVERRIDES.get(iso2, str(int(m49)))
 
 
 @dataclass
@@ -70,8 +75,11 @@ def parse_series(content: bytes) -> Iterator[TariffObs]:
 
 
 def fetch(reporter: str, partner: str = "000", product: str = "", measure: str = "reported",
-          start: int = 2019, end: int = 2025, timeout: float = 180.0) -> list[TariffObs]:
-    """One WITS call. Returns [] when the reporter has no data. Raises on transport errors."""
+          start: int = 2022, end: int = 2022, timeout: float = 180.0) -> list[TariffObs]:
+    """One WITS call. Returns [] when there is no such series. Raises on transport errors.
+
+    All-products calls must span a single year (multi-year wildcard responses are rejected with 413).
+    """
     url = f"{BASE}A.{reporter}.{partner}.{product}.{measure}/?startperiod={start}&endperiod={end}&format=JSON"
     for attempt in range(3):
         try:
@@ -85,3 +93,13 @@ def fetch(reporter: str, partner: str = "000", product: str = "", measure: str =
             return []  # no such series for this reporter/partner/product
         time.sleep(3 * (attempt + 1))
     raise RuntimeError(f"WITS request failed: {url}")
+
+
+def fetch_latest(reporter: str, partner: str = "000", product: str = "", measure: str = "reported",
+                 years: tuple[int, ...] = (2024, 2023, 2022, 2021, 2020, 2019)) -> list[TariffObs]:
+    """Newest year that has data (WITS lags 1-3 years and differs by country)."""
+    for y in years:
+        got = fetch(reporter, partner, product, measure, start=y, end=y)
+        if got:
+            return got
+    return []

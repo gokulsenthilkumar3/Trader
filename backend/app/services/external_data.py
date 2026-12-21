@@ -248,7 +248,7 @@ async def ingest_comtrade_public_preview(
 
     url = (
         f"https://comtradeapi.un.org/public/v1/preview/C/A/HS"
-        f"?reporterCode={int(country.m49_code)}&cmdCode={hs_code}&period={period}"
+        f"?reporterCode={comtrade_code(country)}&cmdCode={hs_code}&period={period}"
         f"&partnerCode=0&motCode=0&customsCode=C00&partner2Code=0"
     )
     now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%d")
@@ -494,6 +494,15 @@ async def prefetch_portfolio_hs_codes(db: Session, limit_hs: int = 4) -> dict:
     return {"prefetched": processed}
 
 
+# UN Comtrade uses its own reporter codes for a few economies (verified against the live API:
+# India 356 and USA 841/840 return no data, 699 and 842 do). Country.m49_code holds ISO numeric.
+COMTRADE_CODE_OVERRIDES = {"IN": "699", "US": "842", "IT": "381", "TW": "490"}
+
+
+def comtrade_code(country: "Country") -> int:
+    return int(COMTRADE_CODE_OVERRIDES.get(country.iso2, country.m49_code))
+
+
 async def ensure_bilateral_flows(
     db: Session,
     origin_iso2: str,
@@ -526,6 +535,7 @@ async def ensure_bilateral_flows(
         )
     }
     m49 = {c.iso2: c.m49_code for c in db.query(Country).filter(Country.iso2.in_(destinations)) if c.m49_code}
+    comtrade_code_by_iso = {c.iso2: comtrade_code(c) for c in db.query(Country).filter(Country.iso2.in_(destinations)) if c.m49_code}
     todo = [d for d in destinations if d not in have and d != origin and d in m49][:max_new_fetches]
     if not todo:
         return {"fetched": 0, "failed": 0}
@@ -536,7 +546,7 @@ async def ensure_bilateral_flows(
         """Comtrade's keyless preview allows ~1 call per 3s: go sequentially and retry on 429."""
         url = (
             "https://comtradeapi.un.org/public/v1/preview/C/A/HS"
-            f"?reporterCode={int(m49[dest])}&partnerCode={int(origin_c.m49_code)}&cmdCode={hs_code}"
+            f"?reporterCode={comtrade_code_by_iso[dest]}&partnerCode={comtrade_code(origin_c)}&cmdCode={hs_code}"
             f"&period={period}&flowCode=M&motCode=0&customsCode=C00&partner2Code=0"
         )
         for _ in range(4):

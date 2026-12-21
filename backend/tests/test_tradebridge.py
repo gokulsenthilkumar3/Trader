@@ -820,3 +820,31 @@ def test_session_revocation_password_change_and_reset(test_db_engine):
         assert client.post("/auth/password-reset/confirm", json={"token": tok, "new_password": "Br4nd!NewPassw0rd2"}).status_code == 400
         login = client.post("/auth/login", json={"email": "sess@example.com", "password": "Br4nd!NewPassw0rd"})
         assert login.status_code == 200
+
+
+def test_tariff_resolution_prefers_real_mfn_over_country_mean(test_db_engine):
+    from sqlalchemy.orm import sessionmaker
+
+    from app.db.models import MfnTariff, PreferentialTariff
+    from app.services.landed_cost import resolve_effective_tariff_with_meta
+
+    db = sessionmaker(bind=test_db_engine)()
+    try:
+        # no curated row for FR->JP on this code: falls back to the destination's country mean
+        _, eff, _, _, elig, status, *_ = resolve_effective_tariff_with_meta(db, "FR", "JP", "090111", True)
+        assert elig == "mfn_country_mean_fallback" and status == "official_fallback"
+
+        db.add(MfnTariff(importer_iso2="JP", hs_code="090111", year=2023, avg_pct=0.0, min_pct=0.0, max_pct=0.0))
+        db.add(MfnTariff(importer_iso2="JP", hs_code="300490", year=2023, avg_pct=4.0, min_pct=0.0, max_pct=6.0))
+        db.add(PreferentialTariff(importer_iso2="JP", exporter_iso2="IN", hs_code="300490", year=2023,
+                                  tariff_type="PRF", avg_pct=1.5, min_pct=0.0, max_pct=3.0))
+        db.commit()
+        mfn, eff, name, status_ag, elig, *_ = resolve_effective_tariff_with_meta(db, "FR", "JP", "090111", True)
+        assert (mfn, eff, elig) == (0.0, 0.0, "mfn_applied_hs6_average")
+        # cached preferential lane lowers the effective duty only when preferences are requested
+        mfn, eff, name, status_ag, elig, *_ = resolve_effective_tariff_with_meta(db, "IN", "JP", "300490", True)
+        assert (mfn, eff, status_ag) == (4.0, 1.5, "in_force") and "Preferential" in name
+        mfn, eff, *_ = resolve_effective_tariff_with_meta(db, "IN", "JP", "300490", False)
+        assert (mfn, eff) == (4.0, 4.0)
+    finally:
+        db.close()
