@@ -83,3 +83,7 @@ Other scripts: `scripts.reconcile_comtrade_world_rows --zip <BACI zip>` replaces
 ## Alerts
 
 `GET/POST/DELETE /v1/alerts` (also on the Integrations page): notify when the duty for a lane falls below or rises above a threshold, when a market's imports pass a USD threshold, or when a country's restriction status changes. Rules are re-checked whenever the list loads; email alerts send once, when a rule first triggers.
+
+## Trade advisor and the LLM
+
+The advisor always answers from structured records (rankings, tariffs, agreements, open RFQs). To let signed-in users get a plain-language answer to their exact question, set `ANTHROPIC_API_KEY` on the API (model defaults to `claude-sonnet-5-5`; override with `TRADEBRIDGE_LLM_MODEL`). The model receives only the question and the retrieved public trade figures, is told not to add numbers, and is limited to 30 calls per organization per hour. Anonymous requests never reach the LLM, and any provider error falls back to the deterministic answer. Note that this sends the question text to Anthropic.

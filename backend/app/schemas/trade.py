@@ -550,7 +550,7 @@ class NegotiationAnalysisResponse(BaseModel):
 
 
 class AdvisorQueryRequest(BaseModel):
-    question: str = Field(..., min_length=3)
+    question: str = Field(..., min_length=3, max_length=1500)
     origin_country: str = Field(default="IN", min_length=2, max_length=2)
     hs_code: HSCodeStr | None = None
     perspective: FinancialPerspective = "exporter"
@@ -560,6 +560,7 @@ class AdvisorQueryRequest(BaseModel):
 class AdvisorQueryResponse(BaseModel):
     question: str
     answer: str
+    engine: str = "deterministic"  # or the LLM model that worded the answer
     cited_records: list[dict]
     recommended_next_actions: list[str]
     grounding_note: str

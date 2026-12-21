@@ -3,7 +3,7 @@ import hashlib
 import math
 import secrets
 import uuid
-from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Header, HTTPException, Query, Request, UploadFile
 from fastapi.responses import Response
 from sqlalchemy import func
 from sqlalchemy.orm import Session
@@ -2191,8 +2191,23 @@ def assess_trade_risk(req: RiskAssessRequest, db: Session = Depends(get_db)):
 
 
 @router.post("/advisor/ask", response_model=AdvisorQueryResponse, tags=["AI Advisor"])
-def advisor_ask(req: AdvisorQueryRequest, db: Session = Depends(get_db)):
-    return answer_trade_question(db, req)
+def advisor_ask(
+    req: AdvisorQueryRequest,
+    db: Session = Depends(get_db),
+    authorization: str | None = Header(default=None),
+    x_user_id: str | None = Header(default=None),
+    x_org_id: str | None = Header(default=None),
+    x_role: str | None = Header(default=None),
+):
+    """Public deterministic answer; signed-in users also get LLM wording when the operator enabled it."""
+    org_id = None
+    try:
+        actor = get_actor_context(authorization, x_user_id, x_org_id, x_role, db)
+        if actor.auth_method == "jwt_bearer":
+            org_id = actor.org_id
+    except HTTPException:
+        org_id = None
+    return answer_trade_question(db, req, llm_org_id=org_id)
 
 
 @router.get("/external/providers-status", tags=["Data Provenance"])
