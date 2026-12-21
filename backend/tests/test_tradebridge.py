@@ -1070,3 +1070,25 @@ def test_rate_limiter_returns_429_with_retry_after_and_heavy_tier():
     wait = rl.check(req("/v1/opportunities/search"))
     assert wait is not None and 1 <= wait <= 61
     assert rl.check(req("/v1/countries")) is None  # cheap endpoints keep their own, larger budget
+
+
+def test_team_invitations_join_the_same_org_once_and_removal_revokes():
+    with TestClient(app) as client:
+        owner = client.post("/auth/register", json={
+            "email": "owner@teamco.example", "password": "Str0ng!Passw0rd", "full_name": "Owner One",
+            "company_name": "Team Co", "country_iso2": "IN", "dpdp_consent": True}).json()
+        oh = {"Authorization": f"Bearer {owner['access_token']}"}
+        inv = client.post("/team/invitations", headers=oh, json={"email": "mate@teamco.example"})
+        assert inv.status_code == 200, inv.text
+        link = inv.json()["dev_link"]
+        token = link.split("accept_invite=")[1]
+        body = {"token": token, "password": "Str0ng!Passw0rd", "full_name": "Team Mate", "dpdp_consent": True}
+        assert client.post("/auth/accept-invitation", json={**body, "token": token[:-4] + "AAAA"}).status_code == 400  # tampered
+        joined = client.post("/auth/accept-invitation", json=body)
+        assert joined.status_code == 200 and joined.json()["user"]["org_id"] == owner["user"]["org_id"]
+        assert client.post("/auth/accept-invitation", json=body).status_code == 409  # single use
+        mh = {"Authorization": f"Bearer {joined.json()['access_token']}"}
+        assert client.post("/team/invitations", headers=mh, json={"email": "x@teamco.example"}).status_code == 403  # not owner
+        assert len(client.get("/team", headers=oh).json()) == 2
+        assert client.delete(f"/team/{joined.json()['user']['id']}", headers=oh).status_code == 200
+        assert client.get("/auth/me", headers=mh).status_code == 401  # removed member's session is dead

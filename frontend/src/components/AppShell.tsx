@@ -69,8 +69,10 @@ export function AppShell({
   const [signupCountry, setSignupCountry] = useState("IN");
   const [signupRole, setSignupRole] = useState<"exporter" | "importer" | "distributor">("exporter");
   const [signupConsent, setSignupConsent] = useState(false);
-  const [authView, setAuthView] = useState<"main" | "forgot" | "reset">("main");
+  const [authView, setAuthView] = useState<"main" | "forgot" | "reset" | "invite">("main");
   const [resetToken, setResetToken] = useState("");
+  const [inviteToken, setInviteToken] = useState("");
+  const [inviteName, setInviteName] = useState("");
   const { toast } = useToast();
   const [convAmount, setConvAmount] = useState("1000");
   const [convFrom, setConvFrom] = useState("USD");
@@ -98,16 +100,25 @@ export function AppShell({
     const params = new URLSearchParams(window.location.search);
     const reset = params.get("reset_password");
     const verify = params.get("verify_email");
-    if (!reset && !verify) return;
+    const invite = params.get("accept_invite");
+    if (!reset && !verify && !invite) return;
     const clean = new URL(window.location.href);
     clean.searchParams.delete("reset_password");
     clean.searchParams.delete("verify_email");
+    clean.searchParams.delete("accept_invite");
     window.history.replaceState({}, "", clean.toString());
     if (reset) {
       // deferred: opening the dialog is a reaction to the URL, not state derived during render
       window.setTimeout(() => {
         setResetToken(reset);
         setAuthView("reset");
+        setLoginModalOpen(true);
+      }, 0);
+    }
+    if (invite) {
+      window.setTimeout(() => {
+        setInviteToken(invite);
+        setAuthView("invite");
         setLoginModalOpen(true);
       }, 0);
     }
@@ -138,6 +149,7 @@ export function AppShell({
     authUser,
     loginWithAccount,
     registerWithAccount,
+    acceptInvitation,
     logoutAccount,
   } = useWorkspace();
 
@@ -762,6 +774,43 @@ export function AppShell({
             <button type="button" onClick={() => setAuthView("main")} className="w-full text-center text-[11px] text-[var(--brand)] hover:underline">
               Back to sign in
             </button>
+          </div>
+        )}
+        {authView === "invite" && (
+          <div className="space-y-3.5">
+            <p className="text-[12px] text-[var(--ink-muted)]">
+              You were invited to join your company on TradeBridge. Choose a password to finish.
+            </p>
+            <InputField label="Your full name">
+              <input value={inviteName} onChange={(e) => setInviteName(e.target.value)} className={inputClass} />
+            </InputField>
+            <InputField label="Password (10+ characters, mix 3 of: a-z, A-Z, 0-9, symbols)">
+              <input type="password" autoComplete="new-password" value={loginPassword} onChange={(e) => setLoginPassword(e.target.value)} className={inputClass} />
+            </InputField>
+            <label className="flex items-start gap-2 text-[11px] text-[var(--ink-muted)]">
+              <input type="checkbox" checked={signupConsent} onChange={(e) => setSignupConsent(e.target.checked)} className="mt-0.5" />
+              I consent to processing of my data under the DPDP Act for trade-matching purposes.
+            </label>
+            <Button
+              variant="primary"
+              className="w-full"
+              loading={loginBusy}
+              disabled={!passwordOk || inviteName.trim().length < 2 || !signupConsent}
+              onClick={() => {
+                setLoginBusy(true);
+                void acceptInvitation({ token: inviteToken, password: loginPassword, full_name: inviteName, dpdp_consent: signupConsent })
+                  .then((u) => {
+                    toast({ title: `Welcome, ${u.full_name}`, description: "You joined your company's workspace.", tone: "success" });
+                    setLoginPassword("");
+                    setAuthView("main");
+                    setLoginModalOpen(false);
+                  })
+                  .catch((e: Error) => toast({ title: "Could not accept invitation", description: e.message, tone: "error" }))
+                  .finally(() => setLoginBusy(false));
+              }}
+            >
+              Join company
+            </Button>
           </div>
         )}
         {authView === "reset" && (

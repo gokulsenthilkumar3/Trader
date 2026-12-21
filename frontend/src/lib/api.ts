@@ -193,6 +193,12 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+  acceptInvitation: (payload: { token: string; password: string; full_name: string; dpdp_consent: boolean }) =>
+    request<AuthLoginResponse>("/auth/accept-invitation", { method: "POST", body: JSON.stringify(payload) }),
+  listTeam: () => request<{ id: string; email: string; full_name: string; role: string; is_active: boolean; email_verified: boolean }[]>("/team"),
+  inviteTeammate: (email: string) =>
+    request<{ invited: string; email_sent: boolean; dev_link?: string }>("/team/invitations", { method: "POST", body: JSON.stringify({ email }) }),
+  removeTeammate: (id: string) => request<{ removed: string }>(`/team/${encodeURIComponent(id)}`, { method: "DELETE" }),
   registerAccount: (payload: {
     email: string;
     password: string;
