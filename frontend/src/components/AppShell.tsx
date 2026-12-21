@@ -104,9 +104,12 @@ export function AppShell({
     clean.searchParams.delete("verify_email");
     window.history.replaceState({}, "", clean.toString());
     if (reset) {
-      setResetToken(reset);
-      setAuthView("reset");
-      setLoginModalOpen(true);
+      // deferred: opening the dialog is a reaction to the URL, not state derived during render
+      window.setTimeout(() => {
+        setResetToken(reset);
+        setAuthView("reset");
+        setLoginModalOpen(true);
+      }, 0);
     }
     if (verify) {
       api

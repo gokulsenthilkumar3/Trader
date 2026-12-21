@@ -137,7 +137,9 @@ function WorkspaceProviderInner({ children }: { children: React.ReactNode }) {
 
   // Restore the session after a reload, keep it fresh, and sign out cleanly when the server rejects the token.
   const startSessionRef = React.useRef(startSession);
-  startSessionRef.current = startSession;
+  useEffect(() => {
+    startSessionRef.current = startSession;
+  });
   useEffect(() => {
     if (DEV_AUTH) return;
     const stored = getStoredBearerToken();
