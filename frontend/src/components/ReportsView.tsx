@@ -70,7 +70,7 @@ const COLOR_SCALES: Record<string, { label: string; range: string[] }> = {
 };
 
 export function ReportsView() {
-  const { hsCode, originCountry, currency, setCurrency, openCountryDrawer } = useWorkspace();
+  const { hsCode, originCountry, currency, setCurrency, openCountryDrawer, isAuthenticated } = useWorkspace();
   const searchParams = useSearchParams();
   const shareParam = searchParams.get("share") || "";
   const queryClient = useQueryClient();
@@ -97,7 +97,7 @@ export function ReportsView() {
     queryFn: () => api.getCountries({ page: 1, pageSize: 300 }),
   });
   const fxQuery = useQuery({ queryKey: ["fx-rates"], queryFn: () => api.getFxRates() });
-  const savedQuery = useQuery({ queryKey: ["saved-reports"], queryFn: api.getSavedReports });
+  const savedQuery = useQuery({ queryKey: ["saved-reports"], queryFn: api.getSavedReports, enabled: isAuthenticated });
   const sharedQuery = useQuery({
     queryKey: ["shared-report", shareParam],
     queryFn: () => api.getSharedReport(shareParam),

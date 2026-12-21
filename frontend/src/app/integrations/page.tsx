@@ -50,6 +50,7 @@ export default function IntegrationsPage() {
   const integrationsQuery = useQuery({
     queryKey: ["integrations"],
     queryFn: api.listIntegrations,
+    enabled: isAuthenticated,
   });
 
   const readinessQuery = useQuery({
@@ -73,11 +74,13 @@ export default function IntegrationsPage() {
   const deliveriesQuery = useQuery({
     queryKey: ["webhook-deliveries"],
     queryFn: api.listWebhookDeliveries,
+    enabled: isAuthenticated,
   });
 
   const auditLogsQuery = useQuery({
     queryKey: ["audit-logs"],
     queryFn: api.listAuditLogs,
+    enabled: isAuthenticated,
   });
 
   const enqueueJobMutation = useMutation({
