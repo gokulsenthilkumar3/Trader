@@ -15,7 +15,8 @@ from app.db.database import Base, SessionLocal, engine
 from app.db.models import Country, PreferentialPartner
 from app.services import wits
 
-SENTINELS = ["100630", "870323", "610910", "030617", "520100", "300490", "721049", "850152"]
+SENTINELS = ["870323", "610910", "030617", "300490", "850152"]
+YEARS = (2021, 2020)  # preferential observations stop around 2021; multi-year wildcard calls are rejected
 
 
 def run(only: list[str] | None) -> None:
@@ -41,19 +42,19 @@ def run(only: list[str] | None) -> None:
         sampled = 0
         year = None
         for hs in SENTINELS:
-            try:
-                # preferential observations lag MFN by years, so look across a window
-                obs = wits.fetch(reporter, partner="", product=hs, measure="reported", start=2019, end=2023)
-            except Exception as exc:
-                print(f"  {reporter} {hs}: {exc}", flush=True)
-                continue
+            obs = []
+            for y in YEARS:
+                try:
+                    obs += wits.fetch(reporter, partner="", product=hs, measure="reported", start=y, end=y)
+                except Exception as exc:
+                    print(f"  {reporter} {hs} {y}: {exc}", flush=True)
             if not obs:
                 continue
             sampled += 1
             year = max(year or 0, max(o.year for o in obs))
-            for o in obs:
-                if o.tariff_type == "PREF" and o.partner in code_to_iso:
-                    counts[code_to_iso[o.partner]] = counts.get(code_to_iso[o.partner], 0) + 1
+            prefs = {code_to_iso[o.partner] for o in obs if o.tariff_type == "PREF" and o.partner in code_to_iso}
+            for p_iso in prefs:  # count each partner once per product, across both years
+                counts[p_iso] = counts.get(p_iso, 0) + 1
         if not sampled:
             print(f"[{n}/{len(targets)}] reporter {reporter} {isos[:3]}: no data", flush=True)
             continue
