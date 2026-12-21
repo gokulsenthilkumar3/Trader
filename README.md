@@ -56,6 +56,10 @@ Open `http://localhost:3000`. Next.js rewrites `/api/v1/*` to `http://127.0.0.1:
 - Set `TRADEBRIDGE_JWT_SECRET` to a random string of 32+ characters. The API refuses to start without one.
 - Users sign up at `POST /v1/auth/register`, which creates a new organization, and sign in at `POST /v1/auth/login`. Passwords are PBKDF2-hashed and repeated failed logins are throttled.
 - Registration can no longer join an existing organization. That needs an invitation flow, which is not built yet.
+- Sessions are revocable: `POST /v1/auth/logout` and `/auth/change-password` invalidate every token for the user, `/auth/refresh` renews one, and `/auth/password-reset/*` plus `/auth/verify-email` use single-use signed links. Set `RESEND_API_KEY` (and optionally `TRADEBRIDGE_MAIL_FROM`) to deliver them; without it, strict mode logs only that a mail was not sent, and dev mode logs the link.
+- A new company is `pending_kyb`. It can browse, but RFQs, quotations, listings and purchase orders need `verified_kyb`, which only a platform admin can grant (`POST /v1/companies/{id}/verify`).
+- The login throttle lives in process memory. Behind a reverse proxy set `TRADEBRIDGE_TRUST_PROXY_HEADERS=1` so the client IP comes from `X-Forwarded-For`; with several workers, put a shared rate limiter in front.
+- Demo data is `app/data/demo/demo_dataset.json`, validated by `app/services/demo_data.py`, and every demo company is flagged `DEMO_FICTIONAL`.
 - `demo_headers` mode and the dev `/auth/token` endpoint are for local development only.
 
 ## Full global trade coverage (no API key)
@@ -66,3 +70,16 @@ Open `http://localhost:3000`. Next.js rewrites `/api/v1/*` to `http://127.0.0.1:
 2. Run `uv run alembic upgrade head`, then `uv run python -m scripts.ingest_baci --zip <path>`. It takes about 10 minutes and the SQLite file grows to about 2.5 GB. Use PostgreSQL for production.
 
 BACI reports weight, not units, so unit prices are shown per kg unless a product's unit weight is known. Flows under $100k are not stored and count as "no meaningful trade". Rows from other sources are never overwritten.
+
+
+## Tariffs and trade agreements (no API key)
+
+`uv run python -m scripts.ingest_wits_tariffs` loads each country's applied MFN tariff at HS6 (simple average, minimum and maximum over national tariff lines) from World Bank WITS/TRAINS, one request per country. It takes about an hour for ~220 reporters. The EU is one reporter whose schedule is copied to the 27 member states. `uv run python -m scripts.ingest_wits_preferences` finds which partners each importer gives preferential rates to (FTAs, customs unions, GSP).
+
+Landed cost uses, in order: a curated row for the exact lane, the importer's WITS MFN rate, then the World Bank country mean (flagged as a fallback). A preferential rate for one lane is fetched from WITS the first time that lane is calculated and cached. WITS preferential data stops around 2021, rates are HS6 averages, and tariff-rate quotas and specific duties are not modelled, so confirm with a customs broker before quoting.
+
+Other scripts: `scripts.reconcile_comtrade_world_rows --zip <BACI zip>` replaces legacy Comtrade world rows with BACI figures. The country flag font in `frontend/public/fonts` is Twemoji (CC-BY 4.0).
+
+## Alerts
+
+`GET/POST/DELETE /v1/alerts` (also on the Integrations page): notify when the duty for a lane falls below or rises above a threshold, when a market's imports pass a USD threshold, or when a country's restriction status changes. Rules are re-checked whenever the list loads; email alerts send once, when a rule first triggers.
