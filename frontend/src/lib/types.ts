@@ -910,3 +910,13 @@ export interface AlertRuleItem {
   detail: string | null;
   checked_at: string | null;
 }
+
+export interface TradeOutlook {
+  hs_code: string;
+  destination: string;
+  history: { year: number; value_usd: number; weight_kg: number }[];
+  projection: { year: number; value_usd: number; low_usd: number; high_usd: number }[];
+  projection_method: string | null;
+  top_suppliers: { iso2: string; name: string; flag: string; value_usd: number; share_pct: number }[];
+  source: string;
+}

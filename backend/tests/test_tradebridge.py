@@ -1029,3 +1029,29 @@ def test_advisor_llm_wording_is_opt_in_grounded_and_fails_soft(test_db_engine, m
         monkeypatch.setattr(llm, "ask", lambda *a, **k: None)  # provider down: fall back, don't fail
         fallback = client.post("/v1/advisor/ask", json=body, headers=bearer)
         assert fallback.status_code == 200 and fallback.json()["engine"] == "deterministic"
+
+
+def test_trade_outlook_projection_is_transparent_extrapolation(test_db_engine):
+    from sqlalchemy.orm import sessionmaker
+
+    from app.db.models import TradeObservation
+
+    db = sessionmaker(bind=test_db_engine)()
+    for year, val in ((2022, 100e6), (2023, 110e6), (2024, 121e6)):
+        db.add(TradeObservation(reporter_iso2="AE", partner_iso2="WLD", flow="IMPORT", hs_code="720851", period=str(year),
+                                trade_value_usd=val, net_weight_kg=val / 10, quantity=0.0, quantity_unit="kg", yoy_growth_pct=10.0,
+                                supplier_concentration_hhi=0.2, import_dependency_pct=50.0, version=7, is_active=True,
+                                data_status="official", source="TEST", source_id="TEST"))
+    db.commit()
+    db.close()
+    with TestClient(app) as client:
+        res = client.get("/v1/trade/outlook?hs_code=720851&destination=AE")
+        assert res.status_code == 200, res.text
+        d = res.json()
+        assert [h["year"] for h in d["history"]] == [2022, 2023, 2024]
+        p1, p2 = d["projection"]
+        assert p1["year"] == 2025 and abs(p1["value_usd"] - 133.1e6) < 0.2e6 and abs(p2["value_usd"] - 146.4e6) < 0.3e6
+        assert p1["low_usd"] <= p1["value_usd"] <= p1["high_usd"]
+        assert "Not a forecast" in d["projection_method"]
+        assert client.get("/v1/trade/outlook?hs_code=720851&destination=ZZ").status_code == 404
+        assert client.get("/v1/trade/outlook?hs_code=72&destination=AE").status_code == 422

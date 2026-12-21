@@ -4,6 +4,7 @@ import type {
   AuthLoginResponse,
   AccountStatus,
   AlertRuleItem,
+  TradeOutlook,
   CompanyProfile,
   CountriesPaginatedResponse,
   CountryProfileResponse,
@@ -205,6 +206,8 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+  getTradeOutlook: (hs_code: string, destination: string) =>
+    request<TradeOutlook>(`/trade/outlook?hs_code=${encodeURIComponent(hs_code)}&destination=${encodeURIComponent(destination)}`),
   listAlerts: () => request<AlertRuleItem[]>("/alerts"),
   createAlert: (payload: {
     name: string;

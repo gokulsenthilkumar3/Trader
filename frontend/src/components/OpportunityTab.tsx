@@ -4,6 +4,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { EChartBox } from "@/components/EChartBox";
+import { OutlookPanel } from "@/components/OutlookPanel";
 import { useWorkspace } from "@/components/Providers";
 import {
   Badge,
@@ -872,6 +873,8 @@ export function OpportunityTab({
           </div>
         </div>
       )}
+
+      <OutlookPanel hsCode={hsCode} destination={destCountry} currency={currency} />
 
       {/* Sell-to-Any-Country Verdict & Next-Best-Actions */}
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">

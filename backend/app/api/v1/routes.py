@@ -2846,6 +2846,70 @@ def delete_alert(alert_id: str, db: Session = Depends(get_db), actor: ActorConte
     return {"ok": True}
 
 
+@router.get("/trade/outlook", tags=["Trade Intelligence"])
+def trade_outlook(
+    hs_code: str = Query(..., pattern=r"^\d{6}$"),
+    destination: str = Query(..., min_length=2, max_length=2),
+    db: Session = Depends(get_db),
+):
+    """Past (reported years), present (latest year, top suppliers) and a transparent projection for one market.
+
+    The projection is a straight extrapolation of the observed compound growth, with a range from the weakest to the
+    strongest observed year-on-year change. It is not a forecast: it ignores prices, tariffs, sanctions and shocks.
+    """
+    from app.db.models import BilateralTradeFlow
+
+    dest = destination.upper()
+    rows = (
+        db.query(TradeObservation)
+        .filter(TradeObservation.reporter_iso2 == dest, TradeObservation.hs_code == hs_code,
+                TradeObservation.flow == "IMPORT", TradeObservation.is_active.is_(True))
+        .order_by(TradeObservation.period.asc())
+        .all()
+    )
+    if not rows:
+        raise HTTPException(status_code=404, detail="No import data for this market and product")
+    history = [{"year": int(r.period), "value_usd": round(r.trade_value_usd), "weight_kg": round(r.net_weight_kg)} for r in rows]
+    values = [h["value_usd"] for h in history]
+    yoys = [(b / a - 1.0) for a, b in zip(values, values[1:]) if a > 0]
+    projection, method = [], None
+    if len(values) >= 3 and values[0] > 0 and all(v > 0 for v in values):
+        n = len(values) - 1
+        cagr = (values[-1] / values[0]) ** (1.0 / n) - 1.0
+        lo, hi = (min(yoys), max(yoys)) if yoys else (cagr, cagr)
+        last_year = history[-1]["year"]
+        for k in (1, 2):
+            projection.append({
+                "year": last_year + k,
+                "value_usd": round(values[-1] * (1 + cagr) ** k),
+                "low_usd": round(values[-1] * (1 + min(lo, cagr)) ** k),
+                "high_usd": round(values[-1] * (1 + max(hi, cagr)) ** k),
+            })
+        method = (f"Extrapolates the {cagr * 100:+.1f}% compound annual growth seen {history[0]['year']}-{last_year}; "
+                  f"the range uses the weakest ({lo * 100:+.1f}%) and strongest ({hi * 100:+.1f}%) year observed. "
+                  "Not a forecast: it ignores prices, tariffs, sanctions and shocks.")
+    latest = history[-1]["year"]
+    sup = (
+        db.query(BilateralTradeFlow.partner_iso2, BilateralTradeFlow.trade_value_usd)
+        .filter(BilateralTradeFlow.reporter_iso2 == dest, BilateralTradeFlow.hs_code == hs_code,
+                BilateralTradeFlow.period == str(latest), BilateralTradeFlow.is_active.is_(True))
+        .order_by(BilateralTradeFlow.trade_value_usd.desc())
+        .limit(8)
+        .all()
+    )
+    total = history[-1]["value_usd"] or 1
+    names = {c.iso2: c for c in db.query(Country).filter(Country.iso2.in_([x[0] for x in sup])).all()}
+    return {
+        "hs_code": hs_code, "destination": dest, "history": history, "projection": projection, "projection_method": method,
+        "top_suppliers": [
+            {"iso2": iso, "name": names[iso].name if iso in names else iso, "flag": names[iso].flag_emoji if iso in names else "",
+             "value_usd": round(v), "share_pct": round(v / total * 100, 1)}
+            for iso, v in sup
+        ],
+        "source": "CEPII BACI (reconciled UN Comtrade); suppliers under $100k are not listed",
+    }
+
+
 @router.get("/audit-logs", tags=["Security & Audit"])
 def list_audit_logs(
     db: Session = Depends(get_db),
