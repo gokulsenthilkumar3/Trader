@@ -923,3 +923,45 @@ def test_alert_rules_evaluate_and_are_tenant_scoped(test_db_engine):
         assert client.get("/v1/alerts", headers=other).json() == []
         assert client.delete(f"/v1/alerts/{a['id']}", headers=other).status_code == 403
         assert client.delete(f"/v1/alerts/{a['id']}", headers=exp).status_code == 200
+
+
+def test_demo_dataset_is_schema_valid_flagged_and_seedable(tmp_path):
+    import json
+
+    import pytest
+    from pydantic import ValidationError
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from app.db.database import Base
+    from app.db.models import Company, OrganizationUser, TradeOrder
+    from app.services.demo_data import DATASET_PATH, DemoDataset, load_demo_dataset, seed_demo
+
+    ds = load_demo_dataset()
+    assert all(c.data_provenance == "DEMO_FICTIONAL" for c in ds.companies)
+
+    # the schema rejects corrupted fixtures: bad HS code, unknown reference, wrong order total
+    raw = json.loads(DATASET_PATH.read_text(encoding="utf-8"))
+    bad = json.loads(json.dumps(raw))
+    bad["rfqs"][0]["hs_code"] = "85A"
+    with pytest.raises(ValidationError):
+        DemoDataset.model_validate(bad)
+    bad = json.loads(json.dumps(raw))
+    bad["orders"][0]["buyer_company_id"] = "comp_missing"
+    with pytest.raises(ValidationError):
+        DemoDataset.model_validate(bad)
+    bad = json.loads(json.dumps(raw))
+    bad["orders"][0]["total_contract_value_usd"] += 5
+    with pytest.raises(ValidationError):
+        DemoDataset.model_validate(bad)
+
+    eng = create_engine(f"sqlite:///{tmp_path/'demo.db'}")
+    Base.metadata.create_all(eng)
+    db = sessionmaker(bind=eng)()
+    added = seed_demo(db, "Tmp!Passw0rd-for-test")
+    assert added["companies"] == 7 and added["users"] == 4
+    assert seed_demo(db, "x") == {}  # idempotent: never duplicates
+    assert {c.data_provenance for c in db.query(Company)} == {"DEMO_FICTIONAL"}
+    assert db.query(TradeOrder).count() == 3
+    assert all(u.password_hash and "Tmp!Passw0rd" not in u.password_hash for u in db.query(OrganizationUser))
+    db.close()
