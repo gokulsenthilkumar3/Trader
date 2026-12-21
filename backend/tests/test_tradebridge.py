@@ -967,3 +967,31 @@ def test_demo_dataset_is_schema_valid_flagged_and_seedable(tmp_path):
     assert db.query(TradeOrder).count() == 3
     assert all(u.password_hash and "Tmp!Passw0rd" not in u.password_hash for u in db.query(OrganizationUser))
     db.close()
+
+
+def test_embargoed_destinations_are_blocked_and_sectoral_ones_warn(test_db_engine):
+    from sqlalchemy.orm import sessionmaker
+
+    from app.db.models import Country
+
+    db = sessionmaker(bind=test_db_engine)()
+    for iso2, iso3, name in (("KP", "PRK", "North Korea"), ("RU", "RUS", "Russia")):
+        if not db.query(Country).filter(Country.iso2 == iso2).first():
+            db.add(Country(iso2=iso2, iso3=iso3, m49_code="408" if iso2 == "KP" else "643", name=name, flag_emoji="", region="Other",
+                           currency="USD", fx_to_usd=1.0, standard_vat_pct=0.0, applied_tariff_mean_pct=5.0, import_gdp_pct=20.0,
+                           ease_of_entry_score=10.0, last_updated="2026-12-18"))
+    db.commit()
+    db.close()
+    imp = {"X-Org-Id": "comp_gb_midlands_eng", "X-Role": "importer"}
+    body = {"buyer_company_id": "comp_gb_midlands_eng", "hs_code": "850152", "title": "Screening test", "quantity": 10, "target_unit_price_usd": 5}
+    with TestClient(app) as client:
+        blocked = client.post("/v1/rfqs", headers=imp, json={**body, "destination_iso2": "KP"})
+        assert blocked.status_code == 422 and "blocked" in blocked.text.lower() and "not legal advice" in blocked.text.lower()
+        warned = client.post("/v1/rfqs", headers=imp, json={**body, "destination_iso2": "RU"})
+        assert warned.status_code == 200
+        assert warned.json()["restriction_warning"]["level"] == "sectoral"
+        clean = client.post("/v1/rfqs", headers=imp, json={**body, "destination_iso2": "GB"})
+        assert clean.status_code == 200 and clean.json()["restriction_warning"] is None
+        po = {"buyer_company_id": "comp_gb_midlands_eng", "supplier_company_id": "comp_in_kovai_motors", "hs_code": "850152",
+              "destination_iso2": "KP", "quantity": 1, "agreed_unit_price_usd": 1}
+        assert client.post("/v1/orders", headers=imp, json=po).status_code == 422
