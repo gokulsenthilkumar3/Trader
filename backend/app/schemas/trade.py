@@ -701,3 +701,19 @@ class AlertCreateRequest(BaseModel):
     @classmethod
     def _blank_to_none(cls, v):
         return v or None
+
+
+class InviteRequest(BaseModel):
+    email: str = Field(..., min_length=5, max_length=254, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+class AcceptInviteRequest(BaseModel):
+    token: str = Field(..., min_length=20, max_length=600)
+    password: str = Field(..., min_length=10, max_length=128)
+    full_name: str = Field(..., min_length=2, max_length=120)
+    dpdp_consent: bool = False
+
+    @field_validator("password")
+    @classmethod
+    def _password_strength(cls, v: str) -> str:
+        return _check_password_strength(v)

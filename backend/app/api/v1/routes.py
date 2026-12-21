@@ -14,6 +14,8 @@ from app.core.security import (
     assert_org_access,
     create_access_token,
     make_purpose_token,
+    make_invite_token,
+    read_invite_token,
     verify_purpose_token,
     send_email,
     login_throttle,
@@ -60,6 +62,8 @@ from app.schemas.trade import (
     AdvisorQueryResponse,
     AuthLoginRequest,
     AuthRegisterRequest,
+    InviteRequest,
+    AcceptInviteRequest,
     CompanyCreateRequest,
     CompanyProfile,
     CompetitorExporterRow,
@@ -201,6 +205,83 @@ def login_account(req: AuthLoginRequest, request: Request, db: Session = Depends
             "role": user.role,
         },
     }
+
+
+def _is_org_owner(db: Session, actor: ActorContext) -> bool:
+    """The organization's first account (its creator) or a platform admin may manage the team."""
+    if actor.role == "admin":
+        return True
+    first = (db.query(OrganizationUser).filter(OrganizationUser.org_id == actor.org_id)
+             .order_by(OrganizationUser.created_at.asc(), OrganizationUser.id.asc()).first())
+    return bool(first and first.id == actor.user_id)
+
+
+@router.get("/team", tags=["Security & Auth"])
+def list_team(db: Session = Depends(get_db), actor: ActorContext = Depends(get_actor_context)):
+    members = (db.query(OrganizationUser).filter(OrganizationUser.org_id == actor.org_id)
+               .order_by(OrganizationUser.created_at.asc()).all())
+    return [{"id": m.id, "email": m.email, "full_name": m.full_name, "role": m.role, "is_active": m.is_active,
+             "email_verified": m.email_verified_at is not None} for m in members]
+
+
+@router.post("/team/invitations", tags=["Security & Auth"])
+def invite_teammate(req: InviteRequest, db: Session = Depends(get_db), actor: ActorContext = Depends(get_actor_context)):
+    if not _is_org_owner(db, actor):
+        raise HTTPException(status_code=403, detail="Only the organization owner can invite teammates.")
+    email = req.email.strip().lower()
+    if db.query(OrganizationUser).filter(OrganizationUser.email == email).first():
+        raise HTTPException(status_code=409, detail="That email already has a TradeBridge account.")
+    org = db.query(Company).filter(Company.id == actor.org_id).first()
+    token = make_invite_token(actor.org_id, email)
+    link = f"{settings.public_web_url}/?accept_invite={token}"
+    sent = send_email(email, f"You are invited to join {org.name if org else 'a company'} on TradeBridge",
+                      f"You have been invited to join {org.name if org else 'a company'} on TradeBridge. "
+                      f"Accept within 7 days: {link}")
+    write_audit_log(db, actor, "INVITE_TEAMMATE", "organization_user", email, {"org_id": actor.org_id})
+    db.commit()
+    return {"invited": email, "email_sent": sent, "expires_in_days": 7,
+            **({"dev_link": link} if settings.auth_mode != "jwt_strict" and not sent else {})}
+
+
+@router.post("/auth/accept-invitation", tags=["Security & Auth"])
+def accept_invitation(req: AcceptInviteRequest, db: Session = Depends(get_db)):
+    if not req.dpdp_consent:
+        raise HTTPException(status_code=400, detail="Explicit DPDP Act data consent is required.")
+    org_id, email = read_invite_token(req.token)
+    org = db.query(Company).filter(Company.id == org_id).first()
+    if not org:
+        raise HTTPException(status_code=400, detail="This invitation is invalid or has expired.")
+    if db.query(OrganizationUser).filter(OrganizationUser.email == email).first():
+        raise HTTPException(status_code=409, detail="This invitation was already used. Sign in instead.")
+    user = OrganizationUser(
+        id=f"usr_{uuid.uuid4().hex[:8]}", email=email, full_name=req.full_name.strip(), org_id=org_id,
+        role=org.role if org.role in ("exporter", "importer", "distributor") else "exporter",
+        password_hash=hash_password(req.password), dpdp_consent_at=datetime.now(timezone.utc), is_active=True,
+        email_verified_at=datetime.now(timezone.utc),  # the invite link was delivered to this address
+    )
+    db.add(user)
+    actor = ActorContext(user_id=user.id, org_id=org_id, role=user.role, auth_method="password_jwt")
+    write_audit_log(db, actor, "ACCEPT_INVITATION", "organization_user", user.id, {"org_id": org_id})
+    db.commit()
+    token = create_access_token(user_id=user.id, org_id=user.org_id, role=user.role, token_version=user.token_version or 0)
+    return {"access_token": token, "token_type": "bearer",
+            "user": {"id": user.id, "email": user.email, "full_name": user.full_name, "org_id": user.org_id, "role": user.role}}
+
+
+@router.delete("/team/{user_id}", tags=["Security & Auth"])
+def remove_teammate(user_id: str, db: Session = Depends(get_db), actor: ActorContext = Depends(get_actor_context)):
+    if not _is_org_owner(db, actor):
+        raise HTTPException(status_code=403, detail="Only the organization owner can remove teammates.")
+    member = db.query(OrganizationUser).filter(OrganizationUser.id == user_id, OrganizationUser.org_id == actor.org_id).first()
+    if not member:
+        raise HTTPException(status_code=404, detail="No such teammate in your organization.")
+    if member.id == actor.user_id:
+        raise HTTPException(status_code=400, detail="You cannot remove your own account.")
+    member.is_active = False
+    member.token_version = (member.token_version or 0) + 1  # kills their live sessions
+    write_audit_log(db, actor, "REMOVE_TEAMMATE", "organization_user", member.id, {})
+    db.commit()
+    return {"removed": member.id}
 
 
 @router.post("/auth/register", tags=["Security & Auth"])

@@ -35,6 +35,7 @@ interface WorkspaceState {
   isAuthenticated: boolean;
   loginWithAccount: (email: string, password: string) => Promise<AuthSessionUser>;
   registerWithAccount: (payload: Parameters<typeof api.registerAccount>[0]) => Promise<AuthSessionUser>;
+  acceptInvitation: (payload: Parameters<typeof api.acceptInvitation>[0]) => Promise<AuthSessionUser>;
   logoutAccount: () => void;
 }
 
@@ -267,6 +268,7 @@ function WorkspaceProviderInner({ children }: { children: React.ReactNode }) {
         isAuthenticated: Boolean(authUser) || DEV_AUTH,
         loginWithAccount: async (email, password) => startSession(await api.loginAccount({ email, password })),
         registerWithAccount: async (payload) => startSession(await api.registerAccount(payload)),
+        acceptInvitation: async (payload) => startSession(await api.acceptInvitation(payload)),
         logoutAccount: () => {
           void api.logoutSession().catch(() => undefined); // revoke server-side, then clear locally
           setAuthUser(null);

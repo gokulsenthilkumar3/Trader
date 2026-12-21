@@ -306,6 +306,31 @@ def verify_purpose_token(purpose: str, token: str, db: Session) -> OrganizationU
     return user
 
 
+def make_invite_token(org_id: str, email: str, ttl_sec: int = 7 * 86400) -> str:
+    """Stateless signed invitation. Single-use because the invited email can only register once."""
+    import base64
+
+    exp = int(time.time()) + ttl_sec
+    payload = f"{org_id}|{email.strip().lower()}|{exp}"
+    sig = hmac.new(settings.jwt_secret.encode(), f"invite|{payload}".encode(), hashlib.sha256).hexdigest()
+    return base64.urlsafe_b64encode(f"{payload}|{sig}".encode()).decode()
+
+
+def read_invite_token(token: str) -> tuple[str, str]:
+    import base64
+
+    bad = HTTPException(status_code=400, detail="This invitation is invalid or has expired.")
+    try:
+        org_id, email, exp_s, sig = base64.urlsafe_b64decode(token.encode()).decode().split("|")
+        exp = int(exp_s)
+    except Exception as exc:
+        raise bad from exc
+    good = hmac.new(settings.jwt_secret.encode(), f"invite|{org_id}|{email}|{exp}".encode(), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(sig, good) or exp < time.time():
+        raise bad
+    return org_id, email
+
+
 def send_email(to: str, subject: str, body: str) -> bool:
     """Send via Resend when RESEND_API_KEY is configured; otherwise log (dev) and report False."""
     import logging
