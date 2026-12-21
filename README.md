@@ -57,3 +57,12 @@ Open `http://localhost:3000`. Next.js rewrites `/api/v1/*` to `http://127.0.0.1:
 - Users sign up at `POST /v1/auth/register`, which creates a new organization, and sign in at `POST /v1/auth/login`. Passwords are PBKDF2-hashed and repeated failed logins are throttled.
 - Registration can no longer join an existing organization. That needs an invitation flow, which is not built yet.
 - `demo_headers` mode and the dev `/auth/token` endpoint are for local development only.
+
+## Full global trade coverage (no API key)
+
+`scripts/ingest_baci.py` loads CEPII BACI, the reconciled UN Comtrade dataset: every country and all 6,897 HS6 codes, bilateral, for 2022 to 2024. The data is free and needs no key.
+
+1. Download `BACI_HS22_V202601.zip` (about 300 MB) from https://www.cepii.fr/CEPII/en/bdd_modele/bdd_modele_item.asp?id=37 and cite Gaulier & Zignago (2010).
+2. Run `uv run alembic upgrade head`, then `uv run python -m scripts.ingest_baci --zip <path>`. It takes about 10 minutes and the SQLite file grows to about 2.5 GB. Use PostgreSQL for production.
+
+BACI reports weight, not units, so unit prices are shown per kg unless a product's unit weight is known. Flows under $100k are not stored and count as "no meaningful trade". Rows from other sources are never overwritten.

@@ -871,6 +871,11 @@ def _prefetch_origin_flows(db: Session, req: OpportunitySearchRequest) -> dict:
             BilateralTradeFlow.period == period, BilateralTradeFlow.is_active.is_(True),
         )
     }
+    if db.query(BilateralTradeFlow.id).filter(
+        BilateralTradeFlow.source_id == "CEPII_BACI", BilateralTradeFlow.period == period
+    ).first():
+        # Full bilateral coverage is loaded; a market without a row traded under the BACI threshold.
+        return {"state": "complete", "have": len(have), "total": len(dests)}
     missing = [d for d in dests if d not in have]
     if not missing:
         return {"state": "complete", "have": len(have), "total": len(dests)}
