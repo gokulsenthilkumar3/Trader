@@ -1392,6 +1392,7 @@ def create_marketplace_listing(
     if not comp:
         raise HTTPException(status_code=404, detail="Company not found")
     assert_org_access(actor, {comp.tenant_id, comp.id}, "create listing for another organization")
+    require_verified_org(comp, actor, "publish a marketplace listing")
     listing = MarketplaceListing(
         id=f"lst_{uuid.uuid4().hex[:8]}",
         tenant_id=comp.tenant_id,
@@ -1505,7 +1506,11 @@ def verify_company_kyb(
     comp = db.query(Company).filter(Company.id == company_id).first()
     if not comp:
         raise HTTPException(status_code=404, detail="Company not found")
-    assert_org_access(actor, {comp.tenant_id, comp.id}, "verify KYB for another organization")
+    if actor.role != "admin":
+        raise HTTPException(
+            status_code=403,
+            detail="KYB verification is performed by a TradeBridge reviewer after document review; it cannot be self-approved.",
+        )
     comp.verification_status = "verified_kyb"
     comp.sanctions_status = "clear"
     comp.risk_score = min(comp.risk_score, 15.0)
@@ -1517,6 +1522,19 @@ def verify_company_kyb(
         "verification_status": comp.verification_status,
         "sanctions_status": comp.sanctions_status,
     }
+
+
+def require_verified_org(company: Company, actor: ActorContext, action: str) -> None:
+    """Unverified (pending_kyb) organizations may browse and draft but not transact."""
+    if actor.role == "admin":
+        return
+    if company.verification_status != "verified_kyb":
+        raise HTTPException(
+            status_code=403,
+            detail=f"Complete business verification (KYB) before you {action}. Status: {company.verification_status}.",
+        )
+    if company.sanctions_status not in (None, "clear"):
+        raise HTTPException(status_code=403, detail=f"Cannot {action}: sanctions screening status is '{company.sanctions_status}'.")
 
 
 @router.get("/rfqs", tags=["Buyer & Seller"])
@@ -1555,6 +1573,11 @@ def create_rfq(
     if not buyer:
         raise HTTPException(status_code=404, detail="Buyer company not found")
     assert_org_access(actor, {buyer.tenant_id, buyer.id}, "create an RFQ on behalf of another organization")
+    require_verified_org(buyer, actor, "publish an RFQ")
+    if not db.query(Country).filter(Country.iso2 == req.destination_iso2.upper()).first():
+        raise HTTPException(status_code=422, detail=f"Unknown destination country '{req.destination_iso2}'")
+    if not db.query(HSCode).filter(HSCode.code == req.hs_code).first():
+        raise HTTPException(status_code=422, detail=f"HS code '{req.hs_code}' is not in the HS6 reference list")
     rfq = RFQ(
         id=f"rfq_{uuid.uuid4().hex[:8]}",
         tenant_id=buyer.tenant_id,
@@ -1626,6 +1649,16 @@ def submit_quotation(
     if not supplier:
         raise HTTPException(status_code=404, detail="Supplier company not found")
     assert_org_access(actor, {supplier.tenant_id, supplier.id}, "submit quotation for another supplier")
+    require_verified_org(supplier, actor, "submit a quotation")
+    if rfq.status != "open":
+        raise HTTPException(status_code=409, detail=f"RFQ '{rfq.id}' is {rfq.status} and no longer accepts quotations.")
+    if supplier.id == rfq.buyer_company_id:
+        raise HTTPException(status_code=422, detail="A company cannot quote on its own RFQ.")
+    if db.query(Quotation).filter(Quotation.rfq_id == rfq.id, Quotation.supplier_company_id == supplier.id,
+                                   Quotation.status == "submitted").first():
+        raise HTTPException(status_code=409, detail="You already have an active quotation on this RFQ; withdraw it first.")
+    if req.confidential_floor_price_usd and req.confidential_floor_price_usd > req.quoted_unit_price_usd:
+        raise HTTPException(status_code=422, detail="Confidential floor price cannot exceed the quoted unit price.")
     q = Quotation(
         id=f"quote_{uuid.uuid4().hex[:8]}",
         tenant_id=supplier.tenant_id,
@@ -1658,8 +1691,13 @@ async def accept_quotation_and_issue_po(
     if not rfq:
         raise HTTPException(status_code=404, detail="Parent RFQ not found")
     assert_org_access(actor, {rfq.buyer_company_id, rfq.tenant_id}, "accept quotations on another organization's RFQ")
-    if rfq.status == "awarded":
-        raise HTTPException(status_code=409, detail=f"RFQ '{rfq.id}' has already been awarded.")
+    if rfq.status != "open":
+        raise HTTPException(status_code=409, detail=f"RFQ '{rfq.id}' is {rfq.status}; only open RFQs can be awarded.")
+    if quote.status not in ("submitted", "pending"):
+        raise HTTPException(status_code=409, detail=f"Quotation is {quote.status} and cannot be accepted.")
+    buyer_co = db.query(Company).filter(Company.id == rfq.buyer_company_id).first()
+    if buyer_co:
+        require_verified_org(buyer_co, actor, "award a quotation")
 
     other_quotes = db.query(Quotation).filter(Quotation.rfq_id == rfq.id).all()
     for sibling in other_quotes:
@@ -1821,6 +1859,21 @@ def create_trade_order(
         {req.buyer_company_id, req.supplier_company_id},
         "create a purchase order for unrelated organizations",
     )
+    if req.buyer_company_id == req.supplier_company_id:
+        raise HTTPException(status_code=422, detail="Buyer and supplier must be different companies.")
+    buyer_co = db.query(Company).filter(Company.id == req.buyer_company_id).first()
+    supplier_co = db.query(Company).filter(Company.id == req.supplier_company_id).first()
+    if not buyer_co or not supplier_co:
+        raise HTTPException(status_code=404, detail="Buyer or supplier company not found")
+    if actor.role != "admin" and actor.org_id != buyer_co.id and actor.org_id != buyer_co.tenant_id:
+        raise HTTPException(status_code=403, detail="Only the buyer can issue a purchase order; suppliers respond through quotations.")
+    require_verified_org(buyer_co, actor, "issue a purchase order")
+    if supplier_co.verification_status != "verified_kyb":
+        raise HTTPException(status_code=422, detail="The supplier has not completed business verification (KYB).")
+    if not db.query(Country).filter(Country.iso2 == req.destination_iso2.upper()).first():
+        raise HTTPException(status_code=422, detail=f"Unknown destination country '{req.destination_iso2}'")
+    if not db.query(HSCode).filter(HSCode.code == req.hs_code).first():
+        raise HTTPException(status_code=422, detail=f"HS code '{req.hs_code}' is not in the HS6 reference list")
     order = TradeOrder(
         id=f"po_tb_{uuid.uuid4().hex[:6]}",
         tenant_id=req.buyer_company_id,
@@ -1865,6 +1918,18 @@ def update_order_status(
         "update purchase order status for another organization",
     )
     prev = order.status
+    flow = ["po_issued", "coo_in_progress", "shipped", "completed"]
+    if actor.role != "admin":
+        if prev not in flow or flow.index(req.status) != flow.index(prev) + 1:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Invalid status transition {prev} -> {req.status}. Allowed next step: "
+                f"{flow[flow.index(prev) + 1] if prev in flow and flow.index(prev) + 1 < len(flow) else 'none (order is final)'}.",
+            )
+        if req.status in ("coo_in_progress", "shipped") and actor.org_id not in {order.supplier_company_id}:
+            raise HTTPException(status_code=403, detail="Only the supplier can mark production/shipping milestones.")
+        if req.status == "completed" and actor.org_id not in {order.buyer_company_id, order.tenant_id}:
+            raise HTTPException(status_code=403, detail="Only the buyer can confirm receipt and complete the order.")
     order.status = req.status
     write_audit_log(
         db, actor, "UPDATE_ORDER_STATUS", "trade_order", order.id, {"from": prev, "to": req.status}

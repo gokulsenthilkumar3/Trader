@@ -138,7 +138,7 @@ function HeroMarketCard({
             {market.origin_trade_status === "reported" && market.origin_share_pct != null && (
               <Badge tone="positive">Your share {market.origin_share_pct.toFixed(1)}%</Badge>
             )}
-            {market.origin_trade_status === "no_reported_trade" && <Badge tone="blue">New entrant</Badge>}
+            {market.origin_trade_status === "no_reported_trade" && <Badge tone="blue">Under $100k from you</Badge>}
             {market.restriction && <Badge tone="risk">{market.restriction.level} restrictions</Badge>}
           </div>
           {market.restriction && (

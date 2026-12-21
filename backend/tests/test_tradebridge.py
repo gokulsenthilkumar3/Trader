@@ -126,11 +126,25 @@ def test_tenant_isolation_bola_and_audit_logs(test_db_engine):
         assert own.status_code == 200
         assert "confidential_floor_price_usd" not in own.json()[0]
 
+        dup = client.post(
+            "/v1/quotes",
+            headers={"X-Org-Id": "comp_in_kovai_motors", "X-Role": "exporter", "X-User-Id": "u1"},
+            json={"rfq_id": "rfq_gb_motors_01", "supplier_company_id": "comp_in_kovai_motors", "quoted_unit_price_usd": 168.0},
+        )
+        assert dup.status_code == 409  # seed already holds an active quote from this supplier
+
+        new_rfq = client.post(
+            "/v1/rfqs",
+            headers={"X-Org-Id": "comp_gb_midlands_eng", "X-Role": "importer"},
+            json={"buyer_company_id": "comp_gb_midlands_eng", "hs_code": "850152", "title": "Fresh motors RFQ",
+                  "destination_iso2": "GB", "quantity": 500, "target_unit_price_usd": 150.0},
+        )
+        assert new_rfq.status_code == 200, new_rfq.text
         submit_ok = client.post(
             "/v1/quotes",
             headers={"X-Org-Id": "comp_in_kovai_motors", "X-Role": "exporter", "X-User-Id": "u1"},
             json={
-                "rfq_id": "rfq_gb_motors_01",
+                "rfq_id": new_rfq.json()["id"],
                 "supplier_company_id": "comp_in_kovai_motors",
                 "quoted_unit_price_usd": 168.0,
                 "confidential_floor_price_usd": 149.0,
@@ -721,3 +735,48 @@ def test_embargoed_market_hidden_by_default_and_origin_share_applied(test_db_eng
 
         gb = next(i for i in hidden["items"] if i["country_iso2"] == "GB")
         assert gb["origin_trade_status"] == "reported" and gb["origin_share_pct"] == 10.0
+
+
+def test_validation_and_business_rules(test_db_engine):
+    exp = {"X-Org-Id": "comp_in_kovai_motors", "X-Role": "exporter"}
+    imp = {"X-Org-Id": "comp_gb_midlands_eng", "X-Role": "importer"}
+    with TestClient(app) as client:
+        # malformed HS code / currency / country are rejected by schema
+        assert client.post("/v1/rfqs", headers=imp, json={
+            "buyer_company_id": "comp_gb_midlands_eng", "hs_code": "85A152", "title": "bad hs",
+            "destination_iso2": "GB", "quantity": 10, "target_unit_price_usd": 5}).status_code == 422
+        assert client.post("/v1/rfqs", headers=imp, json={
+            "buyer_company_id": "comp_gb_midlands_eng", "hs_code": "850152", "title": "bad dest",
+            "destination_iso2": "ZZ", "quantity": 10, "target_unit_price_usd": 5}).status_code == 422
+        assert client.post("/opportunities/search", json={"origin_country": "IN", "hs_code": "12"}).status_code == 422
+        # weak password
+        assert client.post("/auth/register", json={
+            "email": "a@b.co", "password": "alllowercase1", "full_name": "A B",
+            "company_name": "Acme", "country_iso2": "IN", "dpdp_consent": True}).status_code == 422
+        # a company cannot self-approve KYB
+        assert client.post("/v1/companies/comp_in_kovai_motors/verify", headers=exp).status_code == 403
+        # supplier cannot issue a PO; buyer cannot skip order milestones
+        po = {"buyer_company_id": "comp_gb_midlands_eng", "supplier_company_id": "comp_in_kovai_motors",
+              "hs_code": "850152", "destination_iso2": "GB", "quantity": 10, "agreed_unit_price_usd": 100}
+        assert client.post("/v1/orders", headers=exp, json=po).status_code == 403
+        made = client.post("/v1/orders", headers=imp, json=po)
+        assert made.status_code == 200, made.text
+        oid = made.json()["id"]
+        skip = client.patch(f"/v1/orders/{oid}/status", headers=exp, json={"status": "shipped"})
+        assert skip.status_code == 409
+        assert client.patch(f"/v1/orders/{oid}/status", headers=imp, json={"status": "coo_in_progress"}).status_code == 403
+        assert client.patch(f"/v1/orders/{oid}/status", headers=exp, json={"status": "coo_in_progress"}).status_code == 200
+
+
+def test_pending_kyb_company_cannot_transact(test_db_engine):
+    with TestClient(app) as client:
+        reg = client.post("/auth/register", json={
+            "email": "newco@example.com", "password": "Str0ng!Passw0rd", "full_name": "New Co",
+            "company_name": "New Co Exports", "country_iso2": "IN", "role": "exporter", "dpdp_consent": True})
+        assert reg.status_code == 200, reg.text
+        tok = reg.json()["access_token"]
+        me = client.get("/auth/me", headers={"Authorization": f"Bearer {tok}"}).json()
+        org = me.get("org_id") or me.get("organization_id")
+        r = client.post("/v1/marketplace/listings", headers={"Authorization": f"Bearer {tok}"}, json={
+            "company_id": org, "category": "physical_goods", "subcategory": "motors", "title": "Motors", "price_usd": 10})
+        assert r.status_code == 403 and "verification" in r.text.lower()

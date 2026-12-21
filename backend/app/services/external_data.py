@@ -559,12 +559,29 @@ async def ensure_bilateral_flows(
         for d in todo:
             results.append(await one(client, d))
 
-    fetched = failed = 0
+    fetched = failed = unreported = 0
     for dest, recs in results:
         if recs is None:
             failed += 1
             continue
         val = sum(float(r.get("primaryValue") or 0.0) for r in recs)
+        if not recs:
+            # An empty answer is only evidence of "no trade" when the destination demonstrably
+            # reported imports of this product for the period; otherwise it is simply unreported.
+            reported = (
+                db.query(TradeObservation.id)
+                .filter(
+                    TradeObservation.reporter_iso2 == dest,
+                    TradeObservation.hs_code == hs_code,
+                    TradeObservation.flow == "IMPORT",
+                    TradeObservation.period == period,
+                    TradeObservation.is_active.is_(True),
+                )
+                .first()
+            )
+            if not reported:
+                unreported += 1
+                continue
         db.add(
             BilateralTradeFlow(
                 reporter_iso2=dest, partner_iso2=origin, hs_code=hs_code, period=period,
@@ -576,4 +593,4 @@ async def ensure_bilateral_flows(
         )
         fetched += 1
     db.commit()
-    return {"fetched": fetched, "failed": failed}
+    return {"fetched": fetched, "failed": failed, "unreported": unreported}

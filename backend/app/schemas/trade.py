@@ -1,5 +1,9 @@
-from typing import Generic, Literal, TypeVar
-from pydantic import BaseModel, Field
+from typing import Annotated, Generic, Literal, TypeVar
+from pydantic import BaseModel, Field, StringConstraints, field_validator
+
+HSCodeStr = Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"^\d{6}$")]
+CurrencyStr = Annotated[str, StringConstraints(strip_whitespace=True, to_upper=True, pattern=r"^[A-Za-z]{3}$")]
+Iso2Str = Annotated[str, StringConstraints(strip_whitespace=True, to_upper=True, pattern=r"^[A-Za-z]{2}$")]
 
 T = TypeVar("T")
 
@@ -164,7 +168,7 @@ class ScoringWeights(BaseModel):
 
 class OpportunitySearchRequest(BaseModel):
     origin_country: str = Field(default="IN", min_length=2, max_length=2)
-    hs_code: str = Field(..., description="6-digit HS code")
+    hs_code: HSCodeStr = Field(..., description="6-digit HS code")
     quantity: int = Field(default=1000, ge=1)
     exporter_unit_price_usd: float | None = Field(default=None, gt=0)
     target_markets: list[str] | None = Field(default=None)
@@ -275,14 +279,14 @@ class OpportunitySearchResponse(BaseModel):
 class LandedCostRequest(BaseModel):
     origin_country: str = Field(default="IN", min_length=2, max_length=2)
     destination_country: str = Field(default="DE", min_length=2, max_length=2)
-    hs_code: str = Field(default="850152")
+    hs_code: HSCodeStr = Field(default="850152")
     quantity: int = Field(default=1000, ge=1)
     unit_factory_cost_usd: float = Field(default=120.0, gt=0)
     unit_weight_kg: float = Field(default=18.0, gt=0)
     incoterm: IncotermType = "CIF"
     apply_preferential_fta: bool = True
     include_recoverable_vat: bool = False
-    display_currency: str = "USD"
+    display_currency: CurrencyStr = "USD"
     target_buyer_selling_price_usd: float | None = Field(default=None, gt=0)
     cbam_carbon_price_eur_per_ton: float = Field(default=75.0, ge=0)
     verified_emissions_tco2_per_ton: float | None = Field(default=None, ge=0)
@@ -405,7 +409,7 @@ class CompanyCreateRequest(BaseModel):
     country_iso2: str = Field(default="IN", min_length=2, max_length=2)
     role: Literal["exporter", "importer", "distributor", "hybrid", "institutional"] = "exporter"
     business_type: str = "Manufacturer"
-    hs_codes: list[str] = Field(default_factory=list)
+    hs_codes: list[HSCodeStr] = Field(default_factory=list)
     certifications: list[str] = Field(default_factory=list)
     iec_or_reg_id: str = Field(default="")
     gstin_or_tax_id: str = Field(default="")
@@ -443,9 +447,9 @@ class MarketplaceListingCreateRequest(BaseModel):
     subcategory: str = Field(..., min_length=2)
     title: str = Field(..., min_length=3)
     description: str = ""
-    hs_code: str | None = None
-    price_usd: float = Field(..., gt=0)
-    currency: str = "USD"
+    hs_code: HSCodeStr | None = None
+    price_usd: float = Field(..., gt=0, le=1e9)
+    currency: CurrencyStr = "USD"
     unit: str = "unit"
     buyer_countries: list[str] = Field(default_factory=list)
     certifications: list[str] = Field(default_factory=list)
@@ -453,10 +457,10 @@ class MarketplaceListingCreateRequest(BaseModel):
 
 class RFQCreateRequest(BaseModel):
     buyer_company_id: str
-    hs_code: str
-    title: str
-    destination_iso2: str
-    quantity: int = Field(gt=0)
+    hs_code: HSCodeStr
+    title: str = Field(..., min_length=3, max_length=200)
+    destination_iso2: Iso2Str
+    quantity: int = Field(gt=0, le=1_000_000_000)
     target_unit_price_usd: float = Field(gt=0)
     incoterm: IncotermType = "CIF"
     required_certifications: list[str] = Field(default_factory=list)
@@ -477,9 +481,9 @@ class TradeOrderCreateRequest(BaseModel):
     rfq_id: str | None = None
     buyer_company_id: str
     supplier_company_id: str
-    hs_code: str
-    destination_iso2: str
-    quantity: int = Field(gt=0)
+    hs_code: HSCodeStr
+    destination_iso2: Iso2Str
+    quantity: int = Field(gt=0, le=1_000_000_000)
     agreed_unit_price_usd: float = Field(gt=0)
     incoterm: IncotermType = "CIF"
     payment_terms: str = "30% Advance / 70% Irrevocable L/C"
@@ -514,8 +518,8 @@ class MatchCandidate(BaseModel):
 
 
 class NegotiationAnalysisRequest(BaseModel):
-    hs_code: str
-    destination_iso2: str
+    hs_code: HSCodeStr
+    destination_iso2: Iso2Str
     seller_quoted_unit_price_usd: float = Field(gt=0)
     buyer_target_unit_price_usd: float = Field(gt=0)
     confidential_seller_floor_usd: float | None = Field(default=None, gt=0)
@@ -537,7 +541,7 @@ class NegotiationAnalysisResponse(BaseModel):
 class AdvisorQueryRequest(BaseModel):
     question: str = Field(..., min_length=3)
     origin_country: str = Field(default="IN", min_length=2, max_length=2)
-    hs_code: str | None = None
+    hs_code: HSCodeStr | None = None
     perspective: FinancialPerspective = "exporter"
     org_id: str | None = None
 
@@ -625,13 +629,21 @@ class AuthLoginRequest(BaseModel):
 
 
 class AuthRegisterRequest(BaseModel):
-    email: str = Field(..., min_length=5)
-    password: str = Field(..., min_length=8)
+    email: str = Field(..., min_length=5, max_length=254, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+    password: str = Field(..., min_length=10, max_length=128)
     full_name: str = Field(..., min_length=2)
     company_name: str = Field(..., min_length=2, max_length=160)
     country_iso2: str = Field(..., min_length=2, max_length=2)
     role: Literal["exporter", "importer", "distributor"] = "exporter"
     dpdp_consent: bool = False
+
+    @field_validator("password")
+    @classmethod
+    def _password_strength(cls, v: str) -> str:
+        classes = sum([any(c.islower() for c in v), any(c.isupper() for c in v), any(c.isdigit() for c in v), any(not c.isalnum() for c in v)])
+        if classes < 3:
+            raise ValueError("Password must mix at least three of: lowercase, uppercase, digits, symbols")
+        return v
 
 
 class QuoteAcceptRequest(BaseModel):
