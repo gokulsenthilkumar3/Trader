@@ -200,3 +200,32 @@ class InMemoryRateLimiter:
             raise HTTPException(status_code=429, detail="Rate limit exceeded. Retry shortly.")
         recent.append(now)
         self._hits[ip] = recent
+
+
+class LoginThrottle:
+    """Per (email, IP) failed-login lockout to slow credential stuffing / brute force."""
+
+    def __init__(self, max_failures: int = 5, window_sec: int = 900) -> None:
+        self.max_failures = max_failures
+        self.window_sec = window_sec
+        self._failures: dict[str, list[float]] = defaultdict(list)
+
+    def _key(self, email: str, request: Request) -> str:
+        ip = request.client.host if request.client else "unknown"
+        return f"{email.strip().lower()}|{ip}"
+
+    def check(self, email: str, request: Request) -> None:
+        key = self._key(email, request)
+        cutoff = time.monotonic() - self.window_sec
+        self._failures[key] = [t for t in self._failures[key] if t >= cutoff]
+        if len(self._failures[key]) >= self.max_failures:
+            raise HTTPException(status_code=429, detail="Too many failed sign-in attempts. Try again later.")
+
+    def record_failure(self, email: str, request: Request) -> None:
+        self._failures[self._key(email, request)].append(time.monotonic())
+
+    def reset(self, email: str, request: Request) -> None:
+        self._failures.pop(self._key(email, request), None)
+
+
+login_throttle = LoginThrottle()

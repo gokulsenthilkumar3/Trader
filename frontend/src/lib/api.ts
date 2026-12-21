@@ -114,7 +114,8 @@ export const api = {
     email: string;
     password: string;
     full_name: string;
-    org_id: string;
+    company_name: string;
+    country_iso2: string;
     role: string;
     dpdp_consent: boolean;
   }) =>

@@ -36,6 +36,7 @@ from app.main import app
 @pytest.fixture(scope="session")
 def test_db_engine():
     settings.enable_live_external_fetch = False
+    settings.auth_mode = "demo_headers"  # tests use demo headers unless a test opts into jwt_strict
     fd, path = tempfile.mkstemp(suffix=".db")
     os.close(fd)
     engine = create_engine(f"sqlite:///{path}", connect_args={"check_same_thread": False}, future=True)

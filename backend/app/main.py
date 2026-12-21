@@ -56,6 +56,7 @@ async def _background_prefetch_worker() -> None:
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     """Ensure schema tables exist on startup using only live database records."""
+    settings.assert_auth_config_safe()
     Base.metadata.create_all(bind=engine)
     prefetch_task = asyncio.create_task(_background_prefetch_worker())
     try:

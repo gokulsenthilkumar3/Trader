@@ -32,6 +32,7 @@ interface WorkspaceState {
   closeCountryDrawer: () => void;
   authUser: AuthSessionUser | null;
   loginWithAccount: (email: string, password: string) => Promise<AuthSessionUser>;
+  registerWithAccount: (payload: Parameters<typeof api.registerAccount>[0]) => Promise<AuthSessionUser>;
   logoutAccount: () => void;
 }
 
@@ -115,6 +116,18 @@ function WorkspaceProviderInner({ children }: { children: React.ReactNode }) {
       else params.delete(k);
     }
     router.replace(`${pathname}?${params.toString()}`, { scroll: false });
+  };
+
+  const startSession = (res: Awaited<ReturnType<typeof api.loginAccount>>) => {
+    setAuthUser(res.user);
+    setActorContext(res.user.org_id, res.user.role, res.user.id);
+    setBearerToken(res.access_token);
+    const nextOrgVal = `${res.user.org_id}|${res.user.role}`;
+    setActorOrgState(nextOrgVal);
+    const mappedRole: FinancialPerspective = res.user.role === "importer" ? "importer" : "exporter";
+    setPerspectiveState(mappedRole);
+    syncUrl({ org: nextOrgVal, role: mappedRole });
+    return res.user;
   };
 
   const setHsCode = (v: string) => {
@@ -212,19 +225,8 @@ function WorkspaceProviderInner({ children }: { children: React.ReactNode }) {
         openCountryDrawer: (iso2) => setDrawerCountryIso(iso2.toUpperCase()),
         closeCountryDrawer: () => setDrawerCountryIso(null),
         authUser,
-        loginWithAccount: async (email, password) => {
-          const res = await api.loginAccount({ email, password });
-          setAuthUser(res.user);
-          setActorContext(res.user.org_id, res.user.role, res.user.id);
-          setBearerToken(res.access_token);
-          const nextOrgVal = `${res.user.org_id}|${res.user.role}`;
-          setActorOrgState(nextOrgVal);
-          const mappedRole: FinancialPerspective =
-            res.user.role === "importer" ? "importer" : "exporter";
-          setPerspectiveState(mappedRole);
-          syncUrl({ org: nextOrgVal, role: mappedRole });
-          return res.user;
-        },
+        loginWithAccount: async (email, password) => startSession(await api.loginAccount({ email, password })),
+        registerWithAccount: async (payload) => startSession(await api.registerAccount(payload)),
         logoutAccount: () => {
           setAuthUser(null);
           setBearerToken(null);

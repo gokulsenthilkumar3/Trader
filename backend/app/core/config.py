@@ -16,8 +16,8 @@ class Settings(BaseSettings):
         "http://127.0.0.1:3001",
     ]
 
-    auth_mode: str = "demo_headers"  # demo_headers | jwt_strict
-    jwt_secret: str = "tradebridge-dev-secret-change-in-production"
+    auth_mode: str = "jwt_strict"  # jwt_strict (default) | demo_headers (local dev only)
+    jwt_secret: str = "tradebridge-dev-secret-change-in-production"  # must be overridden in jwt_strict
     jwt_issuer: str = "https://auth.tradebridge.local"
     jwt_audience: str = "tradebridge-api"
 
@@ -38,6 +38,18 @@ class Settings(BaseSettings):
     external_http_timeout_sec: float = 8.0
 
     model_config = SettingsConfigDict(env_file=".env", env_prefix="TRADEBRIDGE_", extra="ignore")
+
+
+    def assert_auth_config_safe(self) -> None:
+        """Refuse to boot in strict mode with a missing/default/short signing secret."""
+        if self.auth_mode != "jwt_strict":
+            return
+        if self.jwt_secret == "tradebridge-dev-secret-change-in-production" or len(self.jwt_secret) < 32:
+            raise RuntimeError(
+                "TRADEBRIDGE_JWT_SECRET must be set to a random value of at least 32 characters "
+                "when TRADEBRIDGE_AUTH_MODE=jwt_strict (e.g. `python -c \"import secrets;print(secrets.token_urlsafe(48))\"`). "
+                "For local dev only, set TRADEBRIDGE_AUTH_MODE=demo_headers."
+            )
 
 
 settings = Settings()

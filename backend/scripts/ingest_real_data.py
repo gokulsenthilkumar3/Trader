@@ -5,6 +5,8 @@ Run from backend/:
 """
 
 from datetime import datetime, timezone
+import os
+import secrets
 import sys
 import uuid
 
@@ -88,7 +90,8 @@ CHAPTER_SECTOR_MAP = {
 }
 
 
-def run_ingestion() -> None:
+def run_ingestion(seed_demo: bool = False) -> None:
+    """Ingest real reference data. Fictional demo tenants/listings/orders/users load only when seed_demo=True."""
     Base.metadata.create_all(bind=engine)
     db = SessionLocal()
     now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%d")
@@ -597,7 +600,7 @@ def run_ingestion() -> None:
             ])
             db.commit()
 
-        if db.query(Company).count() == 0:
+        if seed_demo and db.query(Company).count() == 0:
             companies = [
                 Company(
                     id="comp_in_kovai_motors", tenant_id="comp_in_kovai_motors",
@@ -704,7 +707,7 @@ def run_ingestion() -> None:
                         comp.hs_codes = [d_hs] + list(comp.hs_codes or [])
             db.commit()
 
-        if db.query(Product).count() == 0:
+        if seed_demo and db.query(Product).count() == 0:
             db.add_all([
                 Product(id="prod_kovai_ie3", company_id="comp_in_kovai_motors", name="7.5 kW IE3 3-Phase Induction Motor", hs_code="850152", origin_iso2="IN", unit_price_usd=138.0, unit_weight_kg=42.0, quantity_unit="u", moq_units=50, certifications=["ISO 9001", "CE", "IE3 Efficiency"]),
                 Product(id="prod_bharat_vfd", company_id="comp_in_bharat_power", name="15 kW Industrial VFD / Static Converter", hs_code="850440", origin_iso2="IN", unit_price_usd=210.0, unit_weight_kg=14.0, quantity_unit="u", moq_units=100, certifications=["ISO 9001", "CE", "UL", "RoHS"]),
@@ -712,7 +715,7 @@ def run_ingestion() -> None:
             ])
             db.commit()
 
-        if db.query(MarketplaceListing).count() == 0:
+        if seed_demo and db.query(MarketplaceListing).count() == 0:
             listings = [
                 # Physical Goods
                 MarketplaceListing(id="lst_phys_01", tenant_id="comp_in_kovai_motors", company_id="comp_in_kovai_motors", listing_type="offer", category="physical_goods", subcategory="machinery", title="7.5 kW IE3 Multi-Phase Industrial AC Motors", description="Cast-iron frame IE3 motors eligible for 0% UK CETA & UAE CEPA duty with Electronic CoO.", hs_code="850152", price_usd=138.0, currency="USD", unit="unit", origin_iso2="IN", buyer_countries=["GB", "DE", "AE", "US"], certifications=["CE", "UL", "IE3 Efficiency"]),
@@ -738,7 +741,7 @@ def run_ingestion() -> None:
             db.add_all(listings)
             db.commit()
 
-        if db.query(RFQ).count() == 0:
+        if seed_demo and db.query(RFQ).count() == 0:
             db.add_all([
                 RFQ(id="rfq_gb_motors_01", tenant_id="comp_gb_midlands_eng", buyer_company_id="comp_gb_midlands_eng", hs_code="850152", title="1,200 units IE3 Multi-Phase AC Motors (5.5–11 kW)", destination_iso2="GB", quantity=1200, target_unit_price_usd=162.0, incoterm="CIF", required_certifications=["CE", "ISO 9001"], delivery_window_days=40, status="open"),
                 RFQ(id="rfq_de_drives_02", tenant_id="comp_de_rhein_ind", buyer_company_id="comp_de_rhein_ind", hs_code="850152", title="2,000 units Industrial AC Motors 400V IE3", destination_iso2="DE", quantity=2000, target_unit_price_usd=155.0, incoterm="CIF", required_certifications=["CE", "IE3 Efficiency"], delivery_window_days=45, status="open"),
@@ -746,7 +749,7 @@ def run_ingestion() -> None:
             ])
             db.commit()
 
-        if db.query(Quotation).count() == 0:
+        if seed_demo and db.query(Quotation).count() == 0:
             db.add(
                 Quotation(
                     id="quote_kovai_01", tenant_id="comp_in_kovai_motors", rfq_id="rfq_gb_motors_01",
@@ -757,7 +760,7 @@ def run_ingestion() -> None:
             )
             db.commit()
 
-        if db.query(TradeOrder).count() == 0:
+        if seed_demo and db.query(TradeOrder).count() == 0:
             db.add_all([
                 TradeOrder(id="po_tb_2026_001", tenant_id="comp_gb_midlands_eng", rfq_id="rfq_gb_motors_01", buyer_company_id="comp_gb_midlands_eng", supplier_company_id="comp_in_kovai_motors", hs_code="850152", destination_iso2="GB", quantity=500, agreed_unit_price_usd=166.0, incoterm="CIF", total_contract_value_usd=83000.0, payment_terms="30% Advance / 70% Irrevocable L/C at Sight", documents_checklist={"commercial_invoice": "ready", "packing_list": "ready", "electronic_coo_uk_ceta": "submitted_dgft", "marine_insurance_policy": "pending", "bill_of_lading": "pending"}, status="coo_in_progress", order_month="2026-10"),
                 TradeOrder(id="po_tb_2026_002", tenant_id="comp_de_rhein_ind", rfq_id="rfq_de_drives_02", buyer_company_id="comp_de_rhein_ind", supplier_company_id="comp_in_bharat_power", hs_code="850440", destination_iso2="DE", quantity=400, agreed_unit_price_usd=215.0, incoterm="CIF", total_contract_value_usd=86000.0, payment_terms="Irrevocable L/C 60 Days", documents_checklist={"commercial_invoice": "ready", "packing_list": "ready", "ce_declaration": "ready", "bill_of_lading": "ready"}, status="shipped", order_month="2026-11"),
@@ -785,7 +788,7 @@ def run_ingestion() -> None:
             db.add(UserPreference(tenant_id="default", theme="light", accent="teal", density="comfortable", default_hs_code="850152", default_currency="USD"))
             db.commit()
 
-        if db.query(SavedReport).count() == 0:
+        if seed_demo and db.query(SavedReport).count() == 0:
             db.add(
                 SavedReport(
                     id="rep_exec_export_desk",
@@ -812,7 +815,10 @@ def run_ingestion() -> None:
             )
             db.commit()
 
-        if db.query(OrganizationUser).count() == 0:
+        if seed_demo and db.query(OrganizationUser).count() == 0:
+            demo_password = os.environ.get("TRADEBRIDGE_DEMO_PASSWORD") or secrets.token_urlsafe(12)
+            if not os.environ.get("TRADEBRIDGE_DEMO_PASSWORD"):
+                print(f"Demo users created. Generated password for all demo accounts: {demo_password}")
             now_dt = datetime.now(timezone.utc)
             db.add_all([
                 OrganizationUser(
@@ -821,7 +827,7 @@ def run_ingestion() -> None:
                     full_name="Arjun Kumar (Kovai Drives)",
                     org_id="comp_in_kovai_motors",
                     role="exporter",
-                    password_hash=hash_password("TradeBridge!2026"),
+                    password_hash=hash_password(demo_password),
                     dpdp_consent_at=now_dt,
                 ),
                 OrganizationUser(
@@ -830,7 +836,7 @@ def run_ingestion() -> None:
                     full_name="Claire Bennett (Midlands Eng)",
                     org_id="comp_gb_midlands_eng",
                     role="importer",
-                    password_hash=hash_password("TradeBridge!2026"),
+                    password_hash=hash_password(demo_password),
                     dpdp_consent_at=now_dt,
                 ),
                 OrganizationUser(
@@ -839,7 +845,7 @@ def run_ingestion() -> None:
                     full_name="Lukas Weber (RheinWerk GmbH)",
                     org_id="comp_de_rhein_ind",
                     role="importer",
-                    password_hash=hash_password("TradeBridge!2026"),
+                    password_hash=hash_password(demo_password),
                     dpdp_consent_at=now_dt,
                 ),
                 OrganizationUser(
@@ -848,7 +854,7 @@ def run_ingestion() -> None:
                     full_name="Platform Compliance Admin",
                     org_id="platform_admin",
                     role="admin",
-                    password_hash=hash_password("AdminBridge!2026"),
+                    password_hash=hash_password(demo_password),
                     dpdp_consent_at=now_dt,
                 ),
             ])
@@ -860,5 +866,5 @@ def run_ingestion() -> None:
 
 
 if __name__ == "__main__":
-    run_ingestion()
+    run_ingestion(seed_demo="--demo" in sys.argv)
     sys.exit(0)

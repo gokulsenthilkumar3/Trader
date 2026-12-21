@@ -58,9 +58,15 @@ export function AppShell({
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const [converterOpen, setConverterOpen] = useState(false);
   const [loginModalOpen, setLoginModalOpen] = useState(false);
-  const [loginEmail, setLoginEmail] = useState("exporter@kovai.in");
-  const [loginPassword, setLoginPassword] = useState("TradeBridge!2026");
+  const [loginEmail, setLoginEmail] = useState("");
+  const [loginPassword, setLoginPassword] = useState("");
   const [loginBusy, setLoginBusy] = useState(false);
+  const [signupMode, setSignupMode] = useState(false);
+  const [signupName, setSignupName] = useState("");
+  const [signupCompany, setSignupCompany] = useState("");
+  const [signupCountry, setSignupCountry] = useState("IN");
+  const [signupRole, setSignupRole] = useState<"exporter" | "importer" | "distributor">("exporter");
+  const [signupConsent, setSignupConsent] = useState(false);
   const { toast } = useToast();
   const [convAmount, setConvAmount] = useState("1000");
   const [convFrom, setConvFrom] = useState("USD");
@@ -94,6 +100,7 @@ export function AppShell({
     setAccent,
     authUser,
     loginWithAccount,
+    registerWithAccount,
     logoutAccount,
   } = useWorkspace();
 
@@ -685,71 +692,113 @@ export function AppShell({
       <Modal
         open={loginModalOpen}
         onClose={() => setLoginModalOpen(false)}
-        title="Sign in with Organization Account"
-        subtitle="Authenticate via PBKDF2 verification and verified HS256 JWT Bearer session"
+        title={signupMode ? "Create an Organization Account" : "Sign in with Organization Account"}
+        subtitle="Passwords are verified server-side (PBKDF2) and sessions use signed JWT Bearer tokens"
       >
         <div className="space-y-3.5">
-          <div className="flex flex-wrap gap-1.5 text-[11px]">
-            <button
-              type="button"
-              onClick={() => {
-                setLoginEmail("exporter@kovai.in");
-                setLoginPassword("TradeBridge!2026");
-              }}
-              className="rounded-full border border-[var(--line)] bg-[var(--surface-2)] px-2.5 py-1 text-[var(--ink)] hover:border-[var(--brand)]"
-            >
-              Exporter (Kovai Drives)
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setLoginEmail("buyer@midlands.co.uk");
-                setLoginPassword("TradeBridge!2026");
-              }}
-              className="rounded-full border border-[var(--line)] bg-[var(--surface-2)] px-2.5 py-1 text-[var(--ink)] hover:border-[var(--brand)]"
-            >
-              Buyer (Midlands Eng UK)
-            </button>
-          </div>
+          {signupMode && (
+            <>
+              <InputField label="Your full name">
+                <input value={signupName} onChange={(e) => setSignupName(e.target.value)} className={inputClass} />
+              </InputField>
+              <InputField label="Company name">
+                <input value={signupCompany} onChange={(e) => setSignupCompany(e.target.value)} className={inputClass} />
+              </InputField>
+              <div className="grid grid-cols-2 gap-3">
+                <InputField label="Country (ISO-2)">
+                  <input
+                    maxLength={2}
+                    value={signupCountry}
+                    onChange={(e) => setSignupCountry(e.target.value.toUpperCase())}
+                    className={inputClass}
+                  />
+                </InputField>
+                <InputField label="Role">
+                  <select
+                    value={signupRole}
+                    onChange={(e) => setSignupRole(e.target.value as typeof signupRole)}
+                    className={inputClass}
+                  >
+                    <option value="exporter">Exporter</option>
+                    <option value="importer">Importer</option>
+                    <option value="distributor">Distributor</option>
+                  </select>
+                </InputField>
+              </div>
+            </>
+          )}
           <InputField label="Work email">
             <input
               type="email"
+              autoComplete="username"
               value={loginEmail}
               onChange={(e) => setLoginEmail(e.target.value)}
               className={inputClass}
             />
           </InputField>
-          <InputField label="Password">
+          <InputField label={signupMode ? "Password (min 8 characters)" : "Password"}>
             <input
               type="password"
+              autoComplete={signupMode ? "new-password" : "current-password"}
               value={loginPassword}
               onChange={(e) => setLoginPassword(e.target.value)}
               className={inputClass}
             />
           </InputField>
+          {signupMode && (
+            <label className="flex items-start gap-2 text-[11px] text-[var(--ink-muted)]">
+              <input
+                type="checkbox"
+                checked={signupConsent}
+                onChange={(e) => setSignupConsent(e.target.checked)}
+                className="mt-0.5"
+              />
+              I consent to processing of my data under the DPDP Act for trade-matching purposes.
+            </label>
+          )}
           <Button
             variant="primary"
             className="w-full"
             loading={loginBusy}
+            disabled={signupMode && !signupConsent}
             onClick={() => {
               setLoginBusy(true);
-              void loginWithAccount(loginEmail, loginPassword)
+              const action = signupMode
+                ? registerWithAccount({
+                    email: loginEmail,
+                    password: loginPassword,
+                    full_name: signupName,
+                    company_name: signupCompany,
+                    country_iso2: signupCountry,
+                    role: signupRole,
+                    dpdp_consent: signupConsent,
+                  })
+                : loginWithAccount(loginEmail, loginPassword);
+              void action
                 .then((u) => {
                   toast({
                     title: `Signed in as ${u.full_name}`,
                     description: `Verified JWT active for ${u.org_id} (${u.role})`,
                     tone: "success",
                   });
+                  setLoginPassword("");
                   setLoginModalOpen(false);
                 })
                 .catch((err: Error) => {
-                  toast({ title: "Sign-in failed", description: err.message, tone: "error" });
+                  toast({ title: signupMode ? "Sign-up failed" : "Sign-in failed", description: err.message, tone: "error" });
                 })
                 .finally(() => setLoginBusy(false));
             }}
           >
-            Sign in &amp; Issue JWT
+            {signupMode ? "Create account" : "Sign in"}
           </Button>
+          <button
+            type="button"
+            onClick={() => setSignupMode((m) => !m)}
+            className="w-full text-center text-[11px] text-[var(--brand)] hover:underline"
+          >
+            {signupMode ? "Already have an account? Sign in" : "New organization? Create an account"}
+          </button>
         </div>
       </Modal>
     </div>

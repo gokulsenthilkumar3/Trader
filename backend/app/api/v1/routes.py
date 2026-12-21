@@ -3,7 +3,7 @@ import hashlib
 import math
 import secrets
 import uuid
-from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import Response
 from sqlalchemy import func
 from sqlalchemy.orm import Session
@@ -13,6 +13,7 @@ from app.core.security import (
     ActorContext,
     assert_org_access,
     create_access_token,
+    login_throttle,
     get_actor_context,
     hash_password,
     verify_password,
@@ -158,12 +159,15 @@ def issue_dev_jwt_token(
 
 
 @router.post("/auth/login", tags=["Security & Auth"])
-def login_account(req: AuthLoginRequest, db: Session = Depends(get_db)):
+def login_account(req: AuthLoginRequest, request: Request, db: Session = Depends(get_db)):
     """Authenticate an organization user via PBKDF2 password check and issue a verified Bearer JWT."""
     email_norm = req.email.strip().lower()
+    login_throttle.check(email_norm, request)
     user = db.query(OrganizationUser).filter(OrganizationUser.email == email_norm).first()
     if not user or not user.is_active or not verify_password(req.password, user.password_hash):
+        login_throttle.record_failure(email_norm, request)
         raise HTTPException(status_code=401, detail="Invalid email or password.")
+    login_throttle.reset(email_norm, request)
     token = create_access_token(user_id=user.id, org_id=user.org_id, role=user.role)
     actor = ActorContext(user_id=user.id, org_id=user.org_id, role=user.role, auth_method="password_jwt")
     write_audit_log(db, actor, "LOGIN_SUCCESS", "organization_user", user.id, {"email": email_norm})
@@ -189,16 +193,31 @@ def register_account(req: AuthRegisterRequest, db: Session = Depends(get_db)):
     email_norm = req.email.strip().lower()
     if db.query(OrganizationUser).filter(OrganizationUser.email == email_norm).first():
         raise HTTPException(status_code=409, detail="An account with that email already exists.")
-    if req.org_id != "platform_admin":
-        comp = db.query(Company).filter(Company.id == req.org_id).first()
-        if not comp:
-            raise HTTPException(status_code=404, detail=f"Organization '{req.org_id}' not found.")
+    iso2 = req.country_iso2.strip().upper()
+    if not db.query(Country).filter(Country.iso2 == iso2).first():
+        raise HTTPException(status_code=400, detail=f"Unknown country '{iso2}'.")
+    # Registration always provisions a NEW organization; joining an existing tenant would
+    # let anyone read its data, so that requires an invitation flow instead.
+    org_id = f"comp_{uuid.uuid4().hex[:10]}"
+    db.add(
+        Company(
+            id=org_id,
+            tenant_id=org_id,
+            name=req.company_name.strip(),
+            country_iso2=iso2,
+            role=req.role,
+            verification_status="pending_kyb",
+            dpdp_consent_verified=True,
+            data_provenance="SELF_REGISTERED",
+            last_updated=datetime.now(timezone.utc).strftime("%Y-%m-%d"),
+        )
+    )
 
     user = OrganizationUser(
         id=f"usr_{uuid.uuid4().hex[:8]}",
         email=email_norm,
         full_name=req.full_name.strip(),
-        org_id=req.org_id,
+        org_id=org_id,
         role=req.role,
         password_hash=hash_password(req.password),
         dpdp_consent_at=datetime.now(timezone.utc),

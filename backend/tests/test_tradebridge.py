@@ -509,7 +509,8 @@ def test_org_user_register_login_dpdp_and_metrics(test_db_engine):
                 "email": "nodpdp@midlands.co.uk",
                 "password": "StrongPassword!123",
                 "full_name": "No Consent",
-                "org_id": "comp_gb_midlands_eng",
+                "company_name": "Midlands Motion & Gear Ltd",
+                "country_iso2": "GB",
                 "role": "importer",
                 "dpdp_consent": False,
             },
@@ -522,17 +523,29 @@ def test_org_user_register_login_dpdp_and_metrics(test_db_engine):
                 "email": "buyer.lead@midlands.co.uk",
                 "password": "StrongPassword!123",
                 "full_name": "Midlands Procurement Lead",
-                "org_id": "comp_gb_midlands_eng",
+                "company_name": "Midlands Motion & Gear Ltd",
+                "country_iso2": "GB",
                 "role": "importer",
                 "dpdp_consent": True,
             },
         )
         assert reg_ok.status_code == 200
         tok = reg_ok.json()["access_token"]
+        new_org = reg_ok.json()["user"]["org_id"]
+        assert new_org.startswith("comp_") and new_org != "comp_gb_midlands_eng"
 
         me = client.get("/v1/auth/me", headers={"Authorization": f"Bearer {tok}"})
         assert me.status_code == 200
-        assert me.json()["org_id"] == "comp_gb_midlands_eng"
+        assert me.json()["org_id"] == new_org
+
+        bad_country = client.post(
+            "/v1/auth/register",
+            json={
+                "email": "x@nowhere.example", "password": "StrongPassword!123", "full_name": "Bad Country",
+                "company_name": "Nowhere Co", "country_iso2": "ZZ", "role": "importer", "dpdp_consent": True,
+            },
+        )
+        assert bad_country.status_code == 400
 
         bad_login = client.post(
             "/v1/auth/login",
@@ -639,3 +652,22 @@ def test_quote_accept_to_po_ssrf_webhook_blocking_and_delivery(test_db_engine):
             d["event_type"] == "tradebridge.order.created" and d["signature_header"].startswith("t=")
             for d in deliveries.json()
         )
+
+
+def test_login_throttle_locks_after_repeated_failures(test_db_engine):
+    with TestClient(app) as client:
+        for _ in range(5):
+            r = client.post("/v1/auth/login", json={"email": "victim@example.com", "password": "wrong-password"})
+            assert r.status_code == 401
+        locked = client.post("/v1/auth/login", json={"email": "victim@example.com", "password": "wrong-password"})
+        assert locked.status_code == 429
+
+
+def test_strict_mode_rejects_default_jwt_secret():
+    import pytest
+    from app.core.config import Settings
+
+    with pytest.raises(RuntimeError):
+        Settings(auth_mode="jwt_strict").assert_auth_config_safe()
+    Settings(auth_mode="jwt_strict", jwt_secret="x" * 40).assert_auth_config_safe()
+    Settings(auth_mode="demo_headers").assert_auth_config_safe()
