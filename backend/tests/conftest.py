@@ -127,3 +127,11 @@ def test_db_engine():
     engine.dispose()
     if os.path.exists(path):
         os.remove(path)
+
+
+@pytest.fixture(autouse=True)
+def _reset_rate_limiter():
+    from app.main import rate_limiter
+
+    rate_limiter._hits.clear()
+    yield

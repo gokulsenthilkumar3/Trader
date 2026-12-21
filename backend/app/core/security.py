@@ -194,22 +194,44 @@ def write_audit_log(
     )
 
 
-class InMemoryRateLimiter:
-    """Simple sliding-window per-IP rate limiter for API protection."""
+HEAVY_PATHS = ("/opportunities/search", "/reports", "/tariffs/compare", "/landed-cost", "/advisor/ask", "/trade/outlook",
+               "/exports", "/ingestion")
 
-    def __init__(self, max_per_minute: int = 180) -> None:
+
+class InMemoryRateLimiter:
+    """Sliding-window per-IP limiter with a tighter budget for expensive endpoints.
+
+    `check` returns None when allowed, else the seconds to wait. In process memory: with several workers each keeps its
+    own count, so put a shared limiter in front when scaling out (see README).
+    """
+
+    def __init__(self, max_per_minute: int = 180, heavy_per_minute: int = 30) -> None:
         self.max_per_minute = max_per_minute
+        self.heavy_per_minute = heavy_per_minute
         self._hits: dict[str, list[float]] = defaultdict(list)
 
-    def check(self, request: Request) -> None:
-        ip = request.client.host if request.client else "unknown"
+    @staticmethod
+    def is_heavy(path: str) -> bool:
+        return any(h in path for h in HEAVY_PATHS)
+
+    def check(self, request: Request) -> int | None:
+        if request.method == "OPTIONS":
+            return None
+        ip = LoginThrottle.client_ip(request)
         now = time.monotonic()
         cutoff = now - 60.0
-        recent = [t for t in self._hits[ip] if t >= cutoff]
-        if len(recent) >= self.max_per_minute:
-            raise HTTPException(status_code=429, detail="Rate limit exceeded. Retry shortly.")
-        recent.append(now)
-        self._hits[ip] = recent
+        for key, limit in ((ip, self.max_per_minute), (f"{ip}|heavy", self.heavy_per_minute)):
+            if key.endswith("|heavy") and not self.is_heavy(request.url.path):
+                continue
+            recent = [t for t in self._hits[key] if t >= cutoff]
+            if len(recent) >= limit:
+                self._hits[key] = recent
+                return max(1, int(60 - (now - recent[0])) + 1)
+            recent.append(now)
+            self._hits[key] = recent
+        if len(self._hits) > 20000:  # bound memory under address churn
+            self._hits = defaultdict(list, {k: v for k, v in self._hits.items() if v and v[-1] >= cutoff})
+        return None
 
 
 class LoginThrottle:
