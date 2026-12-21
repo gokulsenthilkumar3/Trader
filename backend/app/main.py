@@ -34,7 +34,7 @@ from app.services.storage_service import storage_health
 
 logger = logging.getLogger("tradebridge.api")
 
-rate_limiter = InMemoryRateLimiter(max_per_minute=settings.rate_limit_per_minute, heavy_per_minute=max(10, settings.rate_limit_per_minute // 6))
+rate_limiter = InMemoryRateLimiter(max_per_minute=settings.rate_limit_per_minute, heavy_per_minute=max(10, settings.rate_limit_per_minute // 4))
 
 
 async def _background_prefetch_worker() -> None:
