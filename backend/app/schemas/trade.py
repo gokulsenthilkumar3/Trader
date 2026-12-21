@@ -191,6 +191,8 @@ class OpportunitySearchRequest(BaseModel):
     weights: ScoringWeights | None = None
     volume_focus: bool = False
     include_restricted: bool = False
+    min_market_import_usd: float = Field(default=250_000.0, ge=0, le=1e12, description="Ignore markets importing less than this per year")
+    price_outlier_factor: float = Field(default=4.0, ge=1.5, le=100.0, description="Hide margins when a market's unit value is this many times above/below the global median")
 
 
 class OpportunityVerdict(BaseModel):
@@ -681,3 +683,18 @@ class PasswordResetConfirm(BaseModel):
 
 class TokenOnly(BaseModel):
     token: str
+
+
+class AlertCreateRequest(BaseModel):
+    name: str = Field(..., min_length=2, max_length=160)
+    kind: Literal["tariff_below", "tariff_above", "market_import_above", "restriction_change"]
+    destination_iso2: Iso2Str
+    origin_iso2: Iso2Str | None = None
+    hs_code: HSCodeStr | None = None
+    threshold: float | None = Field(default=None, ge=0, le=1e13)
+    channel: Literal["in_app", "email"] = "in_app"
+
+    @field_validator("origin_iso2", "hs_code", mode="after")
+    @classmethod
+    def _blank_to_none(cls, v):
+        return v or None

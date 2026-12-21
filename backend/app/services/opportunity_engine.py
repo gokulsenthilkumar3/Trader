@@ -100,7 +100,7 @@ def find_export_opportunities(
     )
     if not req.target_markets:
         # Tiny markets produce unstable unit values; an explicit target list bypasses this floor.
-        obs_query = obs_query.filter(TradeObservation.trade_value_usd >= MIN_MARKET_IMPORT_USD)
+        obs_query = obs_query.filter(TradeObservation.trade_value_usd >= req.min_market_import_usd)
     if req.target_markets:
         targets = [c.upper() for c in req.target_markets]
         obs_query = obs_query.filter(TradeObservation.reporter_iso2.in_(targets))
@@ -274,7 +274,7 @@ def find_export_opportunities(
         row_missing = cost_basis == "missing"
         raw = _raw_unit_value(obs)
         med = uv_median.get(raw[0]) if raw else None
-        unit_outlier = bool(raw and med and (raw[1] > OUTLIER_FACTOR * med or raw[1] < med / OUTLIER_FACTOR))
+        unit_outlier = bool(raw and med and (raw[1] > req.price_outlier_factor * med or raw[1] < med / req.price_outlier_factor))
         if unit_outlier:
             row_missing = True  # reported unit value is far from the global median: likely a different product mix
         row_cost = cost_unit
@@ -416,7 +416,7 @@ def find_export_opportunities(
                 OpportunitySignal(
                     code="UNIT_VALUE_OUTLIER",
                     label="Unit value outlier",
-                    detail=f"{country.name}'s reported unit value (${raw[1]:,.2f}/{raw[0]}) is more than {OUTLIER_FACTOR:.0f}x away from the global median (${med:,.2f}). Margin hidden; check product comparability.",
+                    detail=f"{country.name}'s reported unit value (${raw[1]:,.2f}/{raw[0]}) is more than {req.price_outlier_factor:.0f}x away from the global median (${med:,.2f}). Margin hidden; check product comparability.",
                     severity="caution",
                 )
             )
@@ -672,7 +672,8 @@ def find_export_opportunities(
             None if margin_rows == 0 else max((r.scores.margin_pct for r in all_results), default=0.0)
         ),
         "price_basis": "per_kg" if price_bases == {"per_kg"} else ("mixed" if len(price_bases) > 1 else "per_unit"),
-        "min_market_import_usd": MIN_MARKET_IMPORT_USD,
+        "min_market_import_usd": req.min_market_import_usd,
+        "price_outlier_factor": req.price_outlier_factor,
         "excluded_restricted_countries": sorted(set(excluded_restricted)),
         "origin_restriction": origin_restriction.model_dump() if origin_restriction else None,
         "origin_data_coverage": f"{len(bilateral)} of {len(observations)} markets have origin-specific trade data",
