@@ -34,7 +34,7 @@ class TariffObs:
     hs_code: str
     partner: str
     year: int
-    tariff_type: str  # MFN | PRF | ...
+    tariff_type: str  # MFN | PREF
     avg: float
     min: float | None
     max: float | None
@@ -49,8 +49,11 @@ def _fl(v: str | None) -> float | None:
 
 
 def parse_series(content: bytes) -> Iterator[TariffObs]:
-    """Stream-parse SDMX generic XML; yields the latest observation per (product, partner)."""
-    best: dict[tuple[str, str], TariffObs] = {}
+    """Stream-parse SDMX generic XML; yields the latest observation per (product, partner, tariff type).
+
+    TARIFFTYPE is MFN or PREF (preferential). Preferential data lags MFN by a couple of years, so both are kept.
+    """
+    best: dict[tuple[str, str, str], TariffObs] = {}
     for _, el in ET.iterparse(io.BytesIO(content), events=("end",)):
         if el.tag != f"{G}Series":
             continue
@@ -67,9 +70,11 @@ def parse_series(content: bytes) -> Iterator[TariffObs]:
                 avg=val, min=_fl(attrs.get("MIN_RATE")), max=_fl(attrs.get("MAX_RATE")),
                 lines=int(float(attrs.get("TOTALNOOFLINES") or 0)),
             )
-            cur = best.get((product, partner))
+            tt = "PREF" if o.tariff_type in ("PRF", "PREF") else o.tariff_type
+            o.tariff_type = tt
+            cur = best.get((product, partner, tt))
             if cur is None or o.year > cur.year:
-                best[(product, partner)] = o
+                best[(product, partner, tt)] = o
         el.clear()
     yield from best.values()
 

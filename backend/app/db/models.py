@@ -220,10 +220,27 @@ class PreferentialTariff(Base):
     exporter_iso2: Mapped[str] = mapped_column(String(2), nullable=False)
     hs_code: Mapped[str] = mapped_column(String(6), nullable=False)
     year: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    tariff_type: Mapped[str] = mapped_column(String(8), default="MFN")  # PRF (preferential) | MFN (no preference)
+    tariff_type: Mapped[str] = mapped_column(String(8), default="MFN")  # PREF (preferential) | MFN (no preference)
     avg_pct: Mapped[float | None] = mapped_column(Float, nullable=True)
     min_pct: Mapped[float | None] = mapped_column(Float, nullable=True)
     max_pct: Mapped[float | None] = mapped_column(Float, nullable=True)
+    source_id: Mapped[str] = mapped_column(String(64), default="WITS_TRAINS")
+    retrieved_at: Mapped[str] = mapped_column(String(32), default="")
+
+
+class PreferentialPartner(Base):
+    """An importer grants at least one preferential (below-MFN) tariff line to this partner, observed in
+    WITS/TRAINS. Covers FTAs, customs unions, GSP and other unilateral schemes (scheme names are not in the feed)."""
+
+    __tablename__ = "preferential_partners"
+    __table_args__ = (Index("ix_pref_partner", "importer_iso2", "partner_iso2"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    importer_iso2: Mapped[str] = mapped_column(String(2), nullable=False)
+    partner_iso2: Mapped[str] = mapped_column(String(2), nullable=False)
+    sample_products_with_preference: Mapped[int] = mapped_column(Integer, default=0)
+    sample_size: Mapped[int] = mapped_column(Integer, default=0)
+    year: Mapped[int | None] = mapped_column(Integer, nullable=True)
     source_id: Mapped[str] = mapped_column(String(64), default="WITS_TRAINS")
     retrieved_at: Mapped[str] = mapped_column(String(32), default="")
 

@@ -910,6 +910,9 @@ def get_trade_flows(
 
 
 _origin_fetch_inflight: set[tuple[str, str]] = set()
+_origin_fetch_lock = __import__("threading").Lock()
+_origin_fetch_gate = __import__("threading").Semaphore(1)  # Comtrade's keyless preview allows ~1 call / 3 s in total
+MAX_QUEUED_ORIGIN_FETCHES = 6
 
 
 def _origin_fetch_worker(origin: str, hs_code: str, period: str, dests: list[str]) -> None:
@@ -920,12 +923,16 @@ def _origin_fetch_worker(origin: str, hs_code: str, period: str, dests: list[str
 
     db = SessionLocal()
     try:
-        asyncio.run(ensure_bilateral_flows(db, origin, hs_code, period, dests))
+        with _origin_fetch_gate:  # one fetch job at a time process-wide, others wait their turn
+            asyncio.run(ensure_bilateral_flows(db, origin, hs_code, period, dests))
     except Exception:
-        pass
+        import logging
+
+        logging.getLogger("tradebridge.fetch").exception("origin flow prefetch failed (%s %s)", origin, hs_code)
     finally:
         db.close()
-        _origin_fetch_inflight.discard((origin, hs_code))
+        with _origin_fetch_lock:
+            _origin_fetch_inflight.discard((origin, hs_code))
 
 
 def _prefetch_origin_flows(db: Session, req: OpportunitySearchRequest) -> dict:
@@ -968,9 +975,12 @@ def _prefetch_origin_flows(db: Session, req: OpportunitySearchRequest) -> dict:
     if not missing:
         return {"state": "complete", "have": len(have), "total": len(dests)}
     key = (origin, req.hs_code)
-    if key not in _origin_fetch_inflight:
-        _origin_fetch_inflight.add(key)
-        threading.Thread(target=_origin_fetch_worker, args=(origin, req.hs_code, period, missing), daemon=True).start()
+    with _origin_fetch_lock:
+        if key not in _origin_fetch_inflight:
+            if len(_origin_fetch_inflight) >= MAX_QUEUED_ORIGIN_FETCHES:
+                return {"state": "busy", "have": len(have), "total": len(dests)}
+            _origin_fetch_inflight.add(key)
+            threading.Thread(target=_origin_fetch_worker, args=(origin, req.hs_code, period, missing), daemon=True).start()
     return {"state": "loading", "have": len(have), "total": len(dests)}
 
 
@@ -1351,6 +1361,50 @@ def compare_tariffs(
                 retrieved_at=d_ret,
             )
         )
+    # Every other importer: real WITS MFN schedule (+ cached lane preference / known preferential partners).
+    from app.db.models import MfnTariff, PreferentialPartner, PreferentialTariff
+
+    curated = {i.importer_iso2 for i in items}
+    origin_u = origin.upper()
+    pref_lane = {
+        r.importer_iso2: r
+        for r in db.query(PreferentialTariff).filter(
+            PreferentialTariff.exporter_iso2 == origin_u, PreferentialTariff.hs_code == hs_code)
+    }
+    pref_partner = {
+        r.importer_iso2: r
+        for r in db.query(PreferentialPartner).filter(PreferentialPartner.partner_iso2 == origin_u)
+    }
+    for m in db.query(MfnTariff).filter(MfnTariff.hs_code == hs_code):
+        if m.importer_iso2 in curated or m.importer_iso2 == origin_u:
+            continue
+        imp = country_map.get(m.importer_iso2)
+        eff, pref_pct, ag_name, ag_status, elig = m.avg_pct, None, None, None, "mfn_applied_hs6_average"
+        lane = pref_lane.get(m.importer_iso2)
+        if apply_preferential_fta and lane and lane.tariff_type == "PREF" and lane.avg_pct is not None and lane.avg_pct < m.avg_pct:
+            eff = pref_pct = lane.avg_pct
+            ag_name, ag_status, elig = "Preferential scheme (WITS/TRAINS lane data)", "in_force", "verify_origin_rule"
+        elif m.importer_iso2 in pref_partner:
+            pp = pref_partner[m.importer_iso2]
+            ag_name = f"{imp.name if imp else m.importer_iso2} grants preferences to {origin_u} ({pp.sample_products_with_preference}/{pp.sample_size} sampled lines); check this product's rate"
+            elig = "verify_origin_rule"
+        items.append(
+            TariffComparisonItem(
+                exporter_iso2=origin_u, importer_iso2=m.importer_iso2,
+                importer_name=imp.name if imp else m.importer_iso2, flag_emoji=imp.flag_emoji if imp else "",
+                region=imp.region if imp else "", hs_code=hs_code,
+                mfn_duty_pct=round(m.avg_pct, 2), preferential_duty_pct=pref_pct, effective_duty_pct=round(eff, 2),
+                duty_saving_pct_points=round(max(0.0, m.avg_pct - eff), 2),
+                agreement_id=None, agreement_name=ag_name, agreement_status=ag_status, effective_from=str(m.year),
+                eligibility_status=elig, rule_of_origin="", required_certificates=[], ntm_requirements=[],
+                quota_note="Tariff-rate quotas and specific duties are not reflected in the HS6 average",
+                cbam_covered=bool(hs and hs.cbam_covered and m.importer_iso2 in {"DE", "FR", "IT", "ES", "NL", "BE"}),
+                data_status="official", source=m.source_id,
+                source_label=f"World Bank WITS/TRAINS applied tariff, HS6 simple average ({m.year}); range {m.min_pct}-{m.max_pct}%",
+                retrieved_at=m.retrieved_at,
+            )
+        )
+    items.sort(key=lambda i: (i.effective_duty_pct, i.importer_name))
     cache_service.set_json(cache_key, [i.model_dump(mode="json") for i in items], ttl_seconds=180)
     return items
 
