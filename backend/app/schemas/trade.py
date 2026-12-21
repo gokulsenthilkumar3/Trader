@@ -616,9 +616,10 @@ class AuthRegisterRequest(BaseModel):
     email: str = Field(..., min_length=5)
     password: str = Field(..., min_length=8)
     full_name: str = Field(..., min_length=2)
-    org_id: str = Field(..., min_length=2)
-    role: Literal["exporter", "importer", "distributor", "analyst"] = "exporter"
-    dpdp_consent: bool = True
+    company_name: str = Field(..., min_length=2, max_length=160)
+    country_iso2: str = Field(..., min_length=2, max_length=2)
+    role: Literal["exporter", "importer", "distributor"] = "exporter"
+    dpdp_consent: bool = False
 
 
 class QuoteAcceptRequest(BaseModel):

@@ -134,7 +134,10 @@ test.describe("TradeBridge Multi-Tab Verification", () => {
     await page.getByRole("button", { name: "Open organization profile and desk preferences" }).click();
     await page.getByRole("button", { name: /Sign in with JWT/i }).click();
     await expect(page.getByText("Sign in with Organization Account")).toBeVisible();
-    await page.getByRole("button", { name: /Sign in & Issue JWT/i }).click();
+    // Requires a demo-seeded backend: `python -m scripts.ingest_real_data --demo` with TRADEBRIDGE_DEMO_PASSWORD set
+    await page.getByLabel("Work email").fill("exporter@kovai.in");
+    await page.getByLabel("Password").fill(process.env.TRADEBRIDGE_DEMO_PASSWORD ?? "");
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
     await expect(page.getByText(/Signed in as Arjun Kumar/)).toBeVisible();
 
     // Check Marketplace RFQs & Accept Quote button

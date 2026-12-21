@@ -45,3 +45,15 @@ pnpm dev
 ```
 
 Open `http://localhost:3000`. Next.js rewrites `/api/v1/*` to `http://127.0.0.1:8000/v1/*`.
+
+
+## Real data and real login
+
+**Data.** `uv run python -m scripts.ingest_real_data` loads only real reference data: World Bank / UN Comtrade countries and HS2022 nomenclature, multi-year Comtrade trade flows, live FX rates, FTAs and tariffs. It creates no companies, listings, RFQs, orders or users. To load the fictional demo tenants too, add `--demo`. Set `TRADEBRIDGE_DEMO_PASSWORD`, or a random password is printed once.
+
+**Login.** The API defaults to `TRADEBRIDGE_AUTH_MODE=jwt_strict`:
+
+- Set `TRADEBRIDGE_JWT_SECRET` to a random string of 32+ characters. The API refuses to start without one.
+- Users sign up at `POST /v1/auth/register`, which creates a new organization, and sign in at `POST /v1/auth/login`. Passwords are PBKDF2-hashed and repeated failed logins are throttled.
+- Registration can no longer join an existing organization. That needs an invitation flow, which is not built yet.
+- `demo_headers` mode and the dev `/auth/token` endpoint are for local development only.
