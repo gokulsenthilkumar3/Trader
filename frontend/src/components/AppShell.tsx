@@ -6,6 +6,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
 import { CountryDrawer } from "@/components/CountryDrawer";
 import { AccentName, useWorkspace } from "@/components/Providers";
+import { ApiStatusBanner } from "@/components/ApiStatusBanner";
 import { Button, InputField, Modal, SelectCombobox, SelectOption, Tooltip, inputClass, useToast } from "@/components/ui";
 import { api } from "@/lib/api";
 import { formatConvertedAmount, formatShortDate } from "@/lib/format";
@@ -661,6 +662,7 @@ export function AppShell({
           </div>
         </header>
 
+        <ApiStatusBanner />
         <main className="w-full flex-1 px-4 pb-16 pt-6 lg:px-7">
           <div className="mb-6 grid grid-cols-1 items-end gap-3 lg:grid-cols-12">
             <div className="lg:col-span-8">

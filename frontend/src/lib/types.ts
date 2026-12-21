@@ -235,7 +235,11 @@ export interface OpportunitySearchResponse {
     active_fta_count: number;
     pending_fta_count: number;
     high_vol_low_comp_count: number;
-    best_margin_pct: number;
+    best_margin_pct: number | null;
+    cost_basis?: "user_input" | "comtrade_origin_export_unit_value" | "missing";
+    cost_unit_usd?: number | null;
+    cost_warning?: string | null;
+    benchmark_note?: string;
     top_country: string | null;
     top_country_flag: string | null;
     top_country_iso2: string | null;
