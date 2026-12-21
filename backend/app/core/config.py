@@ -23,7 +23,7 @@ class Settings(BaseSettings):
     jwt_issuer: str = "https://auth.tradebridge.local"
     jwt_audience: str = "tradebridge-api"
 
-    rate_limit_per_minute: int = 180
+    rate_limit_per_minute: int = 600
     redis_url: str = "redis://localhost:6379/0"
     cache_ttl_seconds: int = 300
     document_storage_backend: str = "local"  # local | s3
