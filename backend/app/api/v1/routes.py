@@ -13,6 +13,9 @@ from app.core.security import (
     ActorContext,
     assert_org_access,
     create_access_token,
+    make_purpose_token,
+    verify_purpose_token,
+    send_email,
     login_throttle,
     get_actor_context,
     hash_password,
@@ -47,6 +50,10 @@ from app.db.models import (
     WebhookDelivery,
 )
 from app.schemas.trade import (
+    PasswordChangeRequest,
+    PasswordResetConfirm,
+    PasswordResetRequest,
+    TokenOnly,
     AdvisorQueryRequest,
     AdvisorQueryResponse,
     AuthLoginRequest,
@@ -168,7 +175,7 @@ def login_account(req: AuthLoginRequest, request: Request, db: Session = Depends
         login_throttle.record_failure(email_norm, request)
         raise HTTPException(status_code=401, detail="Invalid email or password.")
     login_throttle.reset(email_norm, request)
-    token = create_access_token(user_id=user.id, org_id=user.org_id, role=user.role)
+    token = create_access_token(user_id=user.id, org_id=user.org_id, role=user.role, token_version=user.token_version or 0)
     actor = ActorContext(user_id=user.id, org_id=user.org_id, role=user.role, auth_method="password_jwt")
     write_audit_log(db, actor, "LOGIN_SUCCESS", "organization_user", user.id, {"email": email_norm})
     db.commit()
@@ -227,7 +234,12 @@ def register_account(req: AuthRegisterRequest, db: Session = Depends(get_db)):
     actor = ActorContext(user_id=user.id, org_id=user.org_id, role=user.role, auth_method="password_jwt")
     write_audit_log(db, actor, "REGISTER_USER", "organization_user", user.id, {"org_id": user.org_id})
     db.commit()
-    token = create_access_token(user_id=user.id, org_id=user.org_id, role=user.role)
+    send_email(
+        user.email,
+        "Confirm your TradeBridge email",
+        f"Welcome to TradeBridge. Confirm your email: {settings.public_web_url}/?verify_email={make_purpose_token('verify_email', user, 86400)}",
+    )
+    token = create_access_token(user_id=user.id, org_id=user.org_id, role=user.role, token_version=user.token_version or 0)
     return {
         "access_token": token,
         "token_type": "bearer",
@@ -239,6 +251,82 @@ def register_account(req: AuthRegisterRequest, db: Session = Depends(get_db)):
             "role": user.role,
         },
     }
+
+
+def _session_payload(user: OrganizationUser) -> dict:
+    return {
+        "access_token": create_access_token(user_id=user.id, org_id=user.org_id, role=user.role, token_version=user.token_version or 0),
+        "token_type": "bearer",
+        "user": {"id": user.id, "email": user.email, "full_name": user.full_name, "org_id": user.org_id, "role": user.role,
+                 "email_verified": user.email_verified_at is not None},
+    }
+
+
+@router.post("/auth/logout", tags=["Security & Auth"])
+def logout(db: Session = Depends(get_db), actor: ActorContext = Depends(get_actor_context)):
+    """Revoke every outstanding token for this user."""
+    user = db.query(OrganizationUser).filter(OrganizationUser.id == actor.user_id).first()
+    if user:
+        user.token_version = (user.token_version or 0) + 1
+        write_audit_log(db, actor, "LOGOUT", "organization_user", user.id, {})
+        db.commit()
+    return {"ok": True}
+
+
+@router.post("/auth/refresh", tags=["Security & Auth"])
+def refresh_token(db: Session = Depends(get_db), actor: ActorContext = Depends(get_actor_context)):
+    """Exchange a still-valid token for a fresh one (call before expiry)."""
+    user = db.query(OrganizationUser).filter(OrganizationUser.id == actor.user_id).first()
+    if not user or not user.is_active:
+        raise HTTPException(status_code=401, detail="Session is no longer valid.")
+    return _session_payload(user)
+
+
+@router.post("/auth/change-password", tags=["Security & Auth"])
+def change_password(req: PasswordChangeRequest, request: Request, db: Session = Depends(get_db),
+                    actor: ActorContext = Depends(get_actor_context)):
+    user = db.query(OrganizationUser).filter(OrganizationUser.id == actor.user_id).first()
+    if not user:
+        raise HTTPException(status_code=401, detail="Not signed in as an account user.")
+    login_throttle.check(user.email, request)
+    if not verify_password(req.current_password, user.password_hash):
+        login_throttle.record_failure(user.email, request)
+        raise HTTPException(status_code=403, detail="Current password is incorrect.")
+    user.password_hash = hash_password(req.new_password)
+    user.token_version = (user.token_version or 0) + 1  # signs out every other session
+    write_audit_log(db, actor, "CHANGE_PASSWORD", "organization_user", user.id, {})
+    db.commit()
+    return _session_payload(user)
+
+
+@router.post("/auth/password-reset/request", tags=["Security & Auth"])
+def password_reset_request(req: PasswordResetRequest, request: Request, db: Session = Depends(get_db)):
+    """Always answers the same way so it cannot be used to discover registered emails."""
+    email_norm = req.email.strip().lower()
+    login_throttle.check(email_norm, request)
+    login_throttle.record_failure(email_norm, request)  # counts toward the rate limit
+    user = db.query(OrganizationUser).filter(OrganizationUser.email == email_norm, OrganizationUser.is_active.is_(True)).first()
+    if user:
+        send_email(user.email, "Reset your TradeBridge password",
+                   f"Reset link (valid 30 minutes): {settings.public_web_url}/?reset_password={make_purpose_token('reset_password', user, 1800)}")
+    return {"ok": True, "message": "If that email is registered, a reset link has been sent."}
+
+
+@router.post("/auth/password-reset/confirm", tags=["Security & Auth"])
+def password_reset_confirm(req: PasswordResetConfirm, db: Session = Depends(get_db)):
+    user = verify_purpose_token("reset_password", req.token, db)
+    user.password_hash = hash_password(req.new_password)
+    user.token_version = (user.token_version or 0) + 1
+    db.commit()
+    return {"ok": True}
+
+
+@router.post("/auth/verify-email", tags=["Security & Auth"])
+def verify_email(req: TokenOnly, db: Session = Depends(get_db)):
+    user = verify_purpose_token("verify_email", req.token, db)
+    user.email_verified_at = user.email_verified_at or datetime.now(timezone.utc)
+    db.commit()
+    return {"ok": True}
 
 
 @router.get("/countries", response_model=CountriesPaginatedResponse, tags=["Reference"])

@@ -780,3 +780,43 @@ def test_pending_kyb_company_cannot_transact(test_db_engine):
         r = client.post("/v1/marketplace/listings", headers={"Authorization": f"Bearer {tok}"}, json={
             "company_id": org, "category": "physical_goods", "subcategory": "motors", "title": "Motors", "price_usd": 10})
         assert r.status_code == 403 and "verification" in r.text.lower()
+
+
+def test_session_revocation_password_change_and_reset(test_db_engine):
+    from app.core.security import make_purpose_token
+    from sqlalchemy.orm import sessionmaker
+
+    from app.db.models import OrganizationUser
+
+    SessionLocal = sessionmaker(bind=test_db_engine)
+
+    with TestClient(app) as client:
+        reg = client.post("/auth/register", json={
+            "email": "sess@example.com", "password": "Str0ng!Passw0rd", "full_name": "Sess User",
+            "company_name": "Sess Co", "country_iso2": "IN", "dpdp_consent": True})
+        assert reg.status_code == 200, reg.text
+        h = {"Authorization": f"Bearer {reg.json()['access_token']}"}
+        assert client.get("/auth/me", headers=h).status_code == 200
+        # change password signs out the old token and returns a fresh one
+        bad = client.post("/auth/change-password", headers=h, json={"current_password": "nope", "new_password": "An0ther!Passw0rd"})
+        assert bad.status_code == 403
+        ch = client.post("/auth/change-password", headers=h, json={"current_password": "Str0ng!Passw0rd", "new_password": "An0ther!Passw0rd"})
+        assert ch.status_code == 200
+        assert client.get("/auth/me", headers=h).status_code == 401  # old session revoked
+        h2 = {"Authorization": f"Bearer {ch.json()['access_token']}"}
+        assert client.get("/auth/me", headers=h2).status_code == 200
+        # logout revokes
+        assert client.post("/auth/logout", headers=h2).status_code == 200
+        assert client.get("/auth/me", headers=h2).status_code == 401
+        # reset request never reveals whether the email exists
+        a = client.post("/auth/password-reset/request", json={"email": "sess@example.com"}).json()
+        b = client.post("/auth/password-reset/request", json={"email": "ghost@example.com"}).json()
+        assert a == b
+        # reset token is single use
+        with SessionLocal() as db:
+            user = db.query(OrganizationUser).filter(OrganizationUser.email == "sess@example.com").first()
+            tok = make_purpose_token("reset_password", user, 600)
+        assert client.post("/auth/password-reset/confirm", json={"token": tok, "new_password": "Br4nd!NewPassw0rd"}).status_code == 200
+        assert client.post("/auth/password-reset/confirm", json={"token": tok, "new_password": "Br4nd!NewPassw0rd2"}).status_code == 400
+        login = client.post("/auth/login", json={"email": "sess@example.com", "password": "Br4nd!NewPassw0rd"})
+        assert login.status_code == 200

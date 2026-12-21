@@ -18,6 +18,8 @@ class Settings(BaseSettings):
 
     auth_mode: str = "jwt_strict"  # jwt_strict (default) | demo_headers (local dev only)
     jwt_secret: str = "tradebridge-dev-secret-change-in-production"  # must be overridden in jwt_strict
+    trust_proxy_headers: bool = False  # honour X-Forwarded-For for client IP (only behind a trusted proxy)
+    public_web_url: str = "http://localhost:3000"
     jwt_issuer: str = "https://auth.tradebridge.local"
     jwt_audience: str = "tradebridge-api"
 
