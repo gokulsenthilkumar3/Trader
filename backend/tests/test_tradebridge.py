@@ -839,11 +839,13 @@ def test_tariff_resolution_prefers_real_mfn_over_country_mean(test_db_engine):
         db.add(PreferentialTariff(importer_iso2="JP", exporter_iso2="IN", hs_code="300490", year=2023,
                                   tariff_type="PREF", avg_pct=1.5, min_pct=0.0, max_pct=3.0))
         db.commit()
+        db.info.clear()  # lookups are memoised per request; this test spans several "requests"
         mfn, eff, name, status_ag, elig, *_ = resolve_effective_tariff_with_meta(db, "FR", "JP", "090111", True)
         assert (mfn, eff, elig) == (0.0, 0.0, "mfn_applied_hs6_average")
         # cached preferential lane lowers the effective duty only when preferences are requested
         mfn, eff, name, status_ag, elig, *_ = resolve_effective_tariff_with_meta(db, "IN", "JP", "300490", True)
         assert (mfn, eff, status_ag) == (4.0, 1.5, "in_force") and "Preferential" in name
+        db.info.clear()
         mfn, eff, *_ = resolve_effective_tariff_with_meta(db, "IN", "JP", "300490", False)
         assert (mfn, eff) == (4.0, 4.0)
     finally:
