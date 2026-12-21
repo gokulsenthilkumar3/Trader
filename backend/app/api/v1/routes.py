@@ -1104,7 +1104,8 @@ def list_saved_reports(
 ):
     rows = db.query(SavedReport).order_by(SavedReport.created_at.desc()).all()
     if actor.role != "admin":
-        rows = [r for r in rows if r.tenant_id == actor.org_id or r.is_shared]
+        # shared reports are reachable through their share link only; they are not listed to other tenants
+        rows = [r for r in rows if r.tenant_id == actor.org_id]
     return [
         {
             "id": r.id,

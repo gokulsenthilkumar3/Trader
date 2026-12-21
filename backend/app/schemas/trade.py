@@ -602,7 +602,7 @@ class SavedReportCreateRequest(BaseModel):
     name: str = Field(..., min_length=2)
     description: str = ""
     config_json: dict = Field(default_factory=dict)
-    is_shared: bool = True
+    is_shared: bool = False  # sharing is opt-in: anyone holding the share link can read the report
 
 
 class IntegrationCreateRequest(BaseModel):

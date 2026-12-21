@@ -932,7 +932,7 @@ export function ReportsView() {
                 saveMutation.mutate({
                   name: dashboardName,
                   description: dashboardDesc,
-                  is_shared: true,
+                  is_shared: false,
                   config_json: {
                     subTab,
                     colorScale,
