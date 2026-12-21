@@ -2132,7 +2132,7 @@ async def trigger_comtrade_preview_ingestion(
 
 
 @router.get("/ingestion/snapshots", tags=["Data Provenance"])
-def list_ingestion_snapshots(db: Session = Depends(get_db)):
+def list_ingestion_snapshots(db: Session = Depends(get_db), actor: ActorContext = Depends(get_actor_context)):
     snaps = db.query(RawIngestionSnapshot).order_by(RawIngestionSnapshot.retrieved_at.desc()).limit(20).all()
     return [
         {
@@ -2208,7 +2208,7 @@ def enqueue_background_ingestion(
 
 
 @router.get("/ingestion/jobs", tags=["Data Provenance"])
-def list_ingestion_jobs(db: Session = Depends(get_db)):
+def list_ingestion_jobs(db: Session = Depends(get_db), actor: ActorContext = Depends(get_actor_context)):
     """List background/on-demand ingestion jobs and live cache telemetry."""
     jobs = db.query(IngestionJob).order_by(IngestionJob.started_at.desc()).limit(25).all()
     return {
@@ -2389,7 +2389,10 @@ def download_vault_document(
 async def trigger_portfolio_prefetch(
     limit_hs: int = Query(default=4, ge=1, le=10),
     db: Session = Depends(get_db),
+    actor: ActorContext = Depends(get_actor_context),
 ):
+    if actor.role != "admin":
+        raise HTTPException(status_code=403, detail="Only platform administrators can trigger bulk prefetch.")
     return await prefetch_portfolio_hs_codes(db, limit_hs=limit_hs)
 
 

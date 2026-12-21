@@ -615,10 +615,10 @@ class IntegrationCreateRequest(BaseModel):
 
 class ExportTableRequest(BaseModel):
     format: Literal["csv", "xlsx", "pdf", "ics"]
-    title: str = "TradeBridge Report"
-    subtitle: str = ""
-    summary_lines: list[str] = Field(default_factory=list)
-    rows: list[dict] = Field(default_factory=list)
+    title: str = Field(default="TradeBridge Report", max_length=200)
+    subtitle: str = Field(default="", max_length=300)
+    summary_lines: list[str] = Field(default_factory=list, max_length=50)
+    rows: list[dict] = Field(default_factory=list, max_length=20000)
 
 
 class OrderStatusUpdateRequest(BaseModel):

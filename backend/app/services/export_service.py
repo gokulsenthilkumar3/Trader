@@ -4,6 +4,13 @@ import zipfile
 from xml.sax.saxutils import escape
 
 
+def _csv_safe(v):
+    """Neutralise spreadsheet formula injection (cells starting = + - @ tab CR are executed by Excel)."""
+    if isinstance(v, str) and v[:1] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + v
+    return v
+
+
 def generate_csv_bytes(rows: list[dict]) -> bytes:
     if not rows:
         return b"No data\n"
@@ -12,7 +19,7 @@ def generate_csv_bytes(rows: list[dict]) -> bytes:
     writer = csv.DictWriter(buf, fieldnames=headers)
     writer.writeheader()
     for row in rows:
-        writer.writerow({k: row.get(k, "") for k in headers})
+        writer.writerow({k: _csv_safe(row.get(k, "")) for k in headers})
     return buf.getvalue().encode("utf-8-sig")
 
 

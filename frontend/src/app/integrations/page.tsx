@@ -36,7 +36,7 @@ import {
 type IntKind = "api_key" | "webhook" | "scheduled_report" | "google_sheets" | "outlook";
 
 export default function IntegrationsPage() {
-  const { hsCode, originCountry, currency } = useWorkspace();
+  const { hsCode, originCountry, currency, isAuthenticated } = useWorkspace();
   const queryClient = useQueryClient();
   const { toast } = useToast();
 
@@ -60,6 +60,7 @@ export default function IntegrationsPage() {
   const jobsQuery = useQuery({
     queryKey: ["ingestion-jobs"],
     queryFn: api.listIngestionJobs,
+    enabled: isAuthenticated,
     refetchInterval: 10_000,
   });
 
