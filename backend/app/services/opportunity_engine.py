@@ -26,6 +26,9 @@ def _clamp(value: float, low: float = 0.0, high: float = 100.0) -> float:
 
 MIN_MARKET_IMPORT_USD = 250_000.0
 OUTLIER_FACTOR = 4.0
+# An HS6 line mixes many products; if the market's average customs unit value is more than this multiple of
+# the seller's own unit cost the two are almost certainly not the same product (size/grade mix), not an arbitrage.
+PRICE_COMPARABILITY_MAX = 3.0
 
 
 def _raw_unit_value(o: TradeObservation) -> tuple[str, float] | None:
@@ -284,6 +287,11 @@ def find_export_opportunities(
                 row_cost = round(origin_exp_unit, 2)
             else:
                 row_missing = True
+        price_incomparable = bool(
+            not row_missing and row_cost and row_cost > 0 and benchmark_unit > PRICE_COMPARABILITY_MAX * row_cost
+        )
+        if price_incomparable:
+            row_missing = True
         baseline_factory_unit = benchmark_unit if row_missing else row_cost  # missing: customs-value proxy only
 
         lc = calculate_landed_cost(
@@ -391,6 +399,15 @@ def find_export_opportunities(
                     code="UNTAPPED_MARKET",
                     label="Untapped market",
                     detail=f"No meaningful {origin_u} exports of this product to {country.name} in {latest_period} (under $100k reported), so you would be a new entrant.",
+                    severity="caution",
+                )
+            )
+        if price_incomparable:
+            signals.append(
+                OpportunitySignal(
+                    code="PRICE_NOT_COMPARABLE",
+                    label="Prices not like-for-like",
+                    detail=f"{country.name}'s average import unit value (${benchmark_unit:,.2f}) is over {PRICE_COMPARABILITY_MAX:.0f}x your unit cost (${row_cost:,.2f}). HS {req.hs_code} mixes products of different size/grade, so the margin is hidden. Compare against a quote or price list for your exact product.",
                     severity="caution",
                 )
             )

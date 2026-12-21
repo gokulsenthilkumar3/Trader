@@ -368,7 +368,10 @@ def run_ingestion(seed_demo: bool = False) -> None:
                                 prev = raw_records_by_key.get(key)
                                 if not prev or val > prev["val"]:
                                     net_w = float(rec.get("netWgt") or 0.0)
-                                    qty = float(rec.get("qty") or 0.0)
+                                    # Comtrade imputes quantities for some reporters at a flat unit value
+                                    # (e.g. three countries all showing $937.22/unit). Imputed quantities are
+                                    # not observations, so fall back to weight instead.
+                                    qty = 0.0 if rec.get("isQtyEstimated") else float(rec.get("qty") or 0.0)
                                     raw_records_by_key[key] = {
                                         "val": val,
                                         "net_w": net_w,
@@ -385,12 +388,10 @@ def run_ingestion(seed_demo: bool = False) -> None:
             yoy = (
                 round(((rec["val"] - prev_rec["val"]) / prev_rec["val"]) * 100.0, 1)
                 if prev_rec and prev_rec["val"] > 0
-                else 6.5
+                else 0.0  # unknown (no prior year loaded), never a made-up growth rate
             )
             c_obj = db.query(Country).filter(Country.iso2 == iso).first()
             imp_dep = c_obj.import_gdp_pct if c_obj else 45.0
-            if iso in {"AE", "SG", "AU", "GB", "OM"}:
-                imp_dep = max(imp_dep, 74.0)
 
             existing = (
                 db.query(TradeObservation)
@@ -418,7 +419,7 @@ def run_ingestion(seed_demo: bool = False) -> None:
                         quantity=round(rec["qty"], 2),
                         quantity_unit="u",
                         yoy_growth_pct=yoy,
-                        supplier_concentration_hhi=0.36 if iso in {"US", "AU", "BR", "VN"} else 0.25,
+                        supplier_concentration_hhi=0.25,  # neutral placeholder: real HHI needs partner data (loaded by ingest_baci)
                         import_dependency_pct=imp_dep,
                         seasonal_peak_quarter="Q2-Q4",
                         version=1,

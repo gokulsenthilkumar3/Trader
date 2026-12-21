@@ -848,3 +848,38 @@ def test_tariff_resolution_prefers_real_mfn_over_country_mean(test_db_engine):
         assert (mfn, eff) == (4.0, 4.0)
     finally:
         db.close()
+
+
+def test_cross_tenant_access_is_denied_everywhere(test_db_engine):
+    gb = {"X-Org-Id": "comp_gb_midlands_eng", "X-Role": "importer"}
+    outsider = {"X-Org-Id": "comp_us_heartland_mfg", "X-Role": "importer"}
+    with TestClient(app) as client:
+        # create an order only GB/Kovai are party to
+        po = {"buyer_company_id": "comp_gb_midlands_eng", "supplier_company_id": "comp_in_kovai_motors",
+              "hs_code": "850152", "destination_iso2": "GB", "quantity": 5, "agreed_unit_price_usd": 100}
+        oid = client.post("/v1/orders", headers=gb, json=po).json()["id"]
+        # outsider cannot see it in listings, nor modify it
+        listed = client.get("/v1/orders", headers=outsider).json()
+        ids = {o["id"] for o in listed.get("items", listed.get("orders", []))}
+        assert oid not in ids
+        assert client.patch(f"/v1/orders/{oid}/status", headers=outsider, json={"status": "coo_in_progress"}).status_code == 403
+        assert client.post(f"/v1/orders/{oid}/documents", headers=outsider,
+                           json={"document_name": "bill_of_lading", "status": "ready"}).status_code == 403
+        # outsider cannot accept quotes on GB's RFQ, nor read its quotes, nor impersonate GB to create RFQs/orders
+        quotes = client.get("/v1/rfqs/rfq_gb_motors_01/quotes", headers=gb).json()
+        assert quotes
+        assert client.post(f"/v1/quotes/{quotes[0]['id']}/accept", headers=outsider).status_code == 403
+        assert client.get("/v1/rfqs/rfq_gb_motors_01/quotes", headers=outsider).status_code == 403
+        assert client.post("/v1/rfqs", headers=outsider, json={
+            "buyer_company_id": "comp_gb_midlands_eng", "hs_code": "850152", "title": "spoof",
+            "destination_iso2": "GB", "quantity": 1, "target_unit_price_usd": 1}).status_code == 403
+        assert client.post("/v1/orders", headers=outsider, json=po).status_code == 403
+        # private resources are scoped to the caller's org
+        assert client.post("/v1/reports/saved", headers=gb, json={"name": "private", "config_json": {}}).status_code in (200, 201)
+        names = {r["name"] for r in client.get("/v1/reports/saved", headers=outsider).json()}
+        assert "private" not in names
+        # internals and admin actions are not open to ordinary tenants
+        assert client.post("/v1/ingestion/prefetch", headers=outsider).status_code == 403
+        assert client.get("/v1/audit-logs", headers=outsider).status_code == 200
+        logs = client.get("/v1/audit-logs", headers=outsider).json()
+        assert all(l.get("tenant_id", "comp_us_heartland_mfg") == "comp_us_heartland_mfg" for l in logs)
