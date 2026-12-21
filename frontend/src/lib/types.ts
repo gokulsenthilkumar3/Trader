@@ -172,7 +172,18 @@ export interface OpportunitySignal {
   severity: "positive" | "caution" | "risk";
 }
 
+export interface RestrictionNotice {
+  level: "embargo" | "sectoral" | "targeted";
+  regimes: string[];
+  summary: string;
+  sources: string[];
+}
+
 export interface MarketOpportunityResult {
+  origin_import_value_usd?: number | null;
+  origin_share_pct?: number | null;
+  origin_trade_status?: "reported" | "no_reported_trade" | "not_available";
+  restriction?: RestrictionNotice | null;
   country_iso2: string;
   country_iso3: string;
   country_name: string;
@@ -240,6 +251,10 @@ export interface OpportunitySearchResponse {
     cost_unit_usd?: number | null;
     cost_warning?: string | null;
     benchmark_note?: string;
+    origin_data_state?: "loading" | "complete" | "disabled" | "no_data";
+    origin_data_note?: string;
+    excluded_restricted_countries?: string[];
+    origin_restriction?: RestrictionNotice | null;
     top_country: string | null;
     top_country_flag: string | null;
     top_country_iso2: string | null;

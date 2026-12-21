@@ -179,6 +179,7 @@ class OpportunitySearchRequest(BaseModel):
     pageSize: int = Field(default=8, ge=1, le=200)
     weights: ScoringWeights | None = None
     volume_focus: bool = False
+    include_restricted: bool = False
 
 
 class OpportunityVerdict(BaseModel):
@@ -213,6 +214,13 @@ class OpportunitySignal(BaseModel):
     severity: Literal["positive", "caution", "risk"]
 
 
+class RestrictionNotice(BaseModel):
+    level: Literal["embargo", "sectoral", "targeted"]
+    regimes: list[str]
+    summary: str
+    sources: list[str]
+
+
 class MarketOpportunityResult(BaseModel):
     country_iso2: str
     country_iso3: str
@@ -241,6 +249,10 @@ class MarketOpportunityResult(BaseModel):
     source_updated_at: str
     classification_version: str
     sparkline: list[float]
+    origin_import_value_usd: float | None = None  # what the origin already sells into this market (reported)
+    origin_share_pct: float | None = None
+    origin_trade_status: Literal["reported", "no_reported_trade", "not_available"] = "not_available"
+    restriction: RestrictionNotice | None = None
     scores: OpportunityScoreBreakdown
     signals: list[OpportunitySignal]
     verdict: OpportunityVerdict | None = None

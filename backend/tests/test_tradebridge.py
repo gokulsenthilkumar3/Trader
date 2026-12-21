@@ -693,3 +693,31 @@ def test_opportunity_margin_never_uses_fabricated_cost(test_db_engine):
     missing = search("AE")  # no product and no export observation: no margin invented
     assert missing["cost_basis"] == "missing"
     assert missing["best_margin_pct"] is None
+
+
+def test_embargoed_market_hidden_by_default_and_origin_share_applied(test_db_engine):
+    from app.db.models import BilateralTradeFlow, Country, TradeObservation
+
+    Session = next(iter(app.dependency_overrides.values()))
+    gen = Session()
+    db = next(gen)
+    try:
+        db.add(Country(iso2="KP", iso3="PRK", m49_code="408", name="North Korea", flag_emoji="", region="East Asia & Pacific", currency="KPW", fx_to_usd=1.0, standard_vat_pct=0.0, applied_tariff_mean_pct=5.0, import_gdp_pct=10.0, ease_of_entry_score=10.0, last_updated="2026-12-18"))
+        db.add(TradeObservation(reporter_iso2="KP", partner_iso2="WLD", flow="IMPORT", hs_code="850152", period="2023", trade_value_usd=9_000_000, net_weight_kg=1_000_000, quantity=50_000, data_status="official", source="UN_COMTRADE_API", source_updated_at="2026-12-18"))
+        db.add(BilateralTradeFlow(reporter_iso2="GB", partner_iso2="IN", hs_code="850152", period="2023", trade_value_usd=48_000_000, has_trade=True))
+        db.commit()
+    finally:
+        db.close()
+
+    body = {"origin_country": "IN", "hs_code": "850152", "quantity": 100, "page": 1, "pageSize": 20}
+    with TestClient(app) as client:
+        hidden = client.post("/opportunities/search", json={**body, "search": ""}).json()
+        assert "KP" not in [i["country_iso2"] for i in hidden["items"]]
+        assert "KP" in hidden["summary"]["excluded_restricted_countries"]
+
+        shown = client.post("/opportunities/search", json={**body, "include_restricted": True}).json()
+        kp = next(i for i in shown["items"] if i["country_iso2"] == "KP")
+        assert kp["restriction"]["level"] == "embargo"
+
+        gb = next(i for i in hidden["items"] if i["country_iso2"] == "GB")
+        assert gb["origin_trade_status"] == "reported" and gb["origin_share_pct"] == 10.0

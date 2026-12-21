@@ -135,7 +135,15 @@ function HeroMarketCard({
             <span>Vol #{market.volume_rank || "—"}</span>
             {isPrimaryBenchmark && <Badge tone="blue">US Benchmark</Badge>}
             {market.high_volume_low_competition && <Badge tone="positive">High-Vol Low-Comp</Badge>}
+            {market.origin_trade_status === "reported" && market.origin_share_pct != null && (
+              <Badge tone="positive">Your share {market.origin_share_pct.toFixed(1)}%</Badge>
+            )}
+            {market.origin_trade_status === "no_reported_trade" && <Badge tone="blue">New entrant</Badge>}
+            {market.restriction && <Badge tone="risk">{market.restriction.level} restrictions</Badge>}
           </div>
+          {market.restriction && (
+            <div className="mt-1.5 text-[11px] text-[var(--bad)]">{market.restriction.summary}</div>
+          )}
         </div>
 
         <div className="relative flex h-12 w-12 shrink-0 items-center justify-center">
@@ -290,6 +298,7 @@ export function OpportunityTab({
         weights: showSliders ? weights : undefined,
         volume_focus: volumeFocus,
       }),
+    refetchInterval: (q) => (q.state.data?.summary?.origin_data_state === "loading" ? 6000 : false),
   });
 
   const allMarketsQuery = useQuery({
@@ -768,6 +777,19 @@ export function OpportunityTab({
               ? "Enter your unit cost to see margin"
               : `After freight, duty & CBAM (${perspective.replace(/_/g, " ")})`}
           </div>
+          {summary?.origin_data_note && (
+            <div className="mt-2 text-[11px] text-[var(--brand)]">{summary.origin_data_note}</div>
+          )}
+          {summary?.origin_restriction && (
+            <div className="mt-2 rounded-lg border border-red-300/60 bg-red-50 p-2 text-[11px] text-red-900">
+              Your origin country is under {summary.origin_restriction.level} restrictions: {summary.origin_restriction.summary}
+            </div>
+          )}
+          {!!summary?.excluded_restricted_countries?.length && (
+            <div className="mt-2 text-[11px] text-[var(--muted)]">
+              Hidden (embargoed, not tradable): {summary.excluded_restricted_countries.join(", ")}.
+            </div>
+          )}
           {summary?.benchmark_note && (
             <div className="mt-2 text-[11px] text-[var(--muted)]">{summary.benchmark_note}</div>
           )}

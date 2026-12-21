@@ -821,6 +821,66 @@ def get_trade_flows(
     return result
 
 
+_origin_fetch_inflight: set[tuple[str, str]] = set()
+
+
+def _origin_fetch_worker(origin: str, hs_code: str, period: str, dests: list[str]) -> None:
+    import asyncio
+
+    from app.db.database import SessionLocal
+    from app.services.external_data import ensure_bilateral_flows
+
+    db = SessionLocal()
+    try:
+        asyncio.run(ensure_bilateral_flows(db, origin, hs_code, period, dests))
+    except Exception:
+        pass
+    finally:
+        db.close()
+        _origin_fetch_inflight.discard((origin, hs_code))
+
+
+def _prefetch_origin_flows(db: Session, req: OpportunitySearchRequest) -> dict:
+    """Start (once) a background fill of origin->destination flows; never blocks the search."""
+    import threading
+
+    from app.db.models import BilateralTradeFlow, TradeObservation
+
+    if not settings.enable_live_external_fetch:
+        return {"state": "disabled"}
+    origin = req.origin_country.upper()
+    period = (
+        db.query(func.max(TradeObservation.period))
+        .filter(TradeObservation.hs_code == req.hs_code, TradeObservation.flow == "IMPORT", TradeObservation.is_active.is_(True))
+        .scalar()
+    )
+    if not period:
+        return {"state": "no_data"}
+    dests = [
+        r[0]
+        for r in db.query(TradeObservation.reporter_iso2).filter(
+            TradeObservation.hs_code == req.hs_code, TradeObservation.flow == "IMPORT",
+            TradeObservation.period == period, TradeObservation.is_active.is_(True),
+        )
+        if r[0] != origin
+    ]
+    have = {
+        r[0]
+        for r in db.query(BilateralTradeFlow.reporter_iso2).filter(
+            BilateralTradeFlow.partner_iso2 == origin, BilateralTradeFlow.hs_code == req.hs_code,
+            BilateralTradeFlow.period == period, BilateralTradeFlow.is_active.is_(True),
+        )
+    }
+    missing = [d for d in dests if d not in have]
+    if not missing:
+        return {"state": "complete", "have": len(have), "total": len(dests)}
+    key = (origin, req.hs_code)
+    if key not in _origin_fetch_inflight:
+        _origin_fetch_inflight.add(key)
+        threading.Thread(target=_origin_fetch_worker, args=(origin, req.hs_code, period, missing), daemon=True).start()
+    return {"state": "loading", "have": len(have), "total": len(dests)}
+
+
 @router.post("/opportunities/search", response_model=OpportunitySearchResponse, tags=["Opportunities"])
 def search_opportunities(req: OpportunitySearchRequest, db: Session = Depends(get_db)):
     import json
@@ -830,8 +890,15 @@ def search_opportunities(req: OpportunitySearchRequest, db: Session = Depends(ge
     cached = cache_service.get_json(cache_key)
     if cached is not None:
         return OpportunitySearchResponse(**cached)
+    coverage = _prefetch_origin_flows(db, req)
     res = find_export_opportunities(db, req)
-    cache_service.set_json(cache_key, res.model_dump(mode="json"), ttl_seconds=120)
+    res.summary["origin_data_state"] = coverage.get("state")
+    if coverage.get("state") == "loading":
+        res.summary["origin_data_note"] = (
+            f"Loading your existing sales into each market from UN Comtrade ({coverage['have']} of {coverage['total']} done). "
+            "Rankings will update automatically."
+        )
+    cache_service.set_json(cache_key, res.model_dump(mode="json"), ttl_seconds=5 if coverage.get("state") == "loading" else 120)
     return res
 
 
