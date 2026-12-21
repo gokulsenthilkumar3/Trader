@@ -1682,6 +1682,22 @@ def verify_company_kyb(
     }
 
 
+def screen_destination(iso2: str) -> dict | None:
+    """Embargoed destinations cannot be transacted on the platform; sectoral/targeted regimes return a warning."""
+    from app.services.restrictions import get_restriction, load_registry
+
+    r = get_restriction(iso2)
+    if not r:
+        return None
+    if r.level == "embargo":
+        raise HTTPException(
+            status_code=422,
+            detail=f"Trade with {iso2.upper()} is blocked on TradeBridge ({', '.join(r.regimes)}): {r.summary} "
+            f"This is a screening aid, not legal advice. Registry reviewed {load_registry().last_reviewed}.",
+        )
+    return {"level": r.level, "regimes": r.regimes, "summary": r.summary, "sources": r.sources}
+
+
 def require_verified_org(company: Company, actor: ActorContext, action: str) -> None:
     """Unverified (pending_kyb) organizations may browse and draft but not transact."""
     if actor.role == "admin":
@@ -1736,6 +1752,7 @@ def create_rfq(
         raise HTTPException(status_code=422, detail=f"Unknown destination country '{req.destination_iso2}'")
     if not db.query(HSCode).filter(HSCode.code == req.hs_code).first():
         raise HTTPException(status_code=422, detail=f"HS code '{req.hs_code}' is not in the HS6 reference list")
+    rfq_restriction = screen_destination(req.destination_iso2)
     rfq = RFQ(
         id=f"rfq_{uuid.uuid4().hex[:8]}",
         tenant_id=buyer.tenant_id,
@@ -1754,7 +1771,7 @@ def create_rfq(
     write_audit_log(db, actor, "CREATE_RFQ", "rfq", rfq.id, {"hs_code": rfq.hs_code})
     db.commit()
     db.refresh(rfq)
-    return {"id": rfq.id, "status": rfq.status, "title": rfq.title}
+    return {"id": rfq.id, "status": rfq.status, "title": rfq.title, "restriction_warning": rfq_restriction}
 
 
 @router.get("/rfqs/{rfq_id}/quotes", tags=["Buyer & Seller"])
@@ -1856,6 +1873,7 @@ async def accept_quotation_and_issue_po(
     buyer_co = db.query(Company).filter(Company.id == rfq.buyer_company_id).first()
     if buyer_co:
         require_verified_org(buyer_co, actor, "award a quotation")
+    screen_destination(rfq.destination_iso2)  # sanctions may have changed since the RFQ was published
 
     other_quotes = db.query(Quotation).filter(Quotation.rfq_id == rfq.id).all()
     for sibling in other_quotes:
@@ -2032,6 +2050,7 @@ def create_trade_order(
         raise HTTPException(status_code=422, detail=f"Unknown destination country '{req.destination_iso2}'")
     if not db.query(HSCode).filter(HSCode.code == req.hs_code).first():
         raise HTTPException(status_code=422, detail=f"HS code '{req.hs_code}' is not in the HS6 reference list")
+    order_restriction = screen_destination(req.destination_iso2)
     order = TradeOrder(
         id=f"po_tb_{uuid.uuid4().hex[:6]}",
         tenant_id=req.buyer_company_id,
@@ -2057,7 +2076,8 @@ def create_trade_order(
     db.add(order)
     write_audit_log(db, actor, "CREATE_ORDER", "trade_order", order.id, {"value_usd": order.total_contract_value_usd})
     db.commit()
-    return {"id": order.id, "total_contract_value_usd": order.total_contract_value_usd, "status": order.status}
+    return {"id": order.id, "total_contract_value_usd": order.total_contract_value_usd, "status": order.status,
+            "restriction_warning": order_restriction}
 
 
 @router.patch("/orders/{order_id}/status", tags=["Trade Execution"])
