@@ -118,6 +118,30 @@ class TradeObservation(Base):
     source_updated_at: Mapped[str] = mapped_column(String(32), default="")
 
 
+class BilateralTradeFlow(Base):
+    """Reported merchandise flow from a partner (the exporter) into a reporter (the importing market)."""
+
+    __tablename__ = "bilateral_trade_flows"
+    __table_args__ = (
+        Index("ix_bilateral_lookup", "partner_iso2", "hs_code", "period"),
+        Index("uq_bilateral_version", "reporter_iso2", "partner_iso2", "hs_code", "period", "version", unique=True),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    reporter_iso2: Mapped[str] = mapped_column(ForeignKey("countries.iso2"), index=True)  # importing market
+    partner_iso2: Mapped[str] = mapped_column(ForeignKey("countries.iso2"), index=True)  # supplying country
+    hs_code: Mapped[str] = mapped_column(ForeignKey("hs_codes.code"), index=True)
+    period: Mapped[str] = mapped_column(String(16))
+    trade_value_usd: Mapped[float] = mapped_column(Float, nullable=False)  # 0.0 with has_trade=False means "no reported trade"
+    has_trade: Mapped[bool] = mapped_column(Boolean, default=True)
+    net_weight_kg: Mapped[float] = mapped_column(Float, default=0.0)
+    quantity: Mapped[float] = mapped_column(Float, default=0.0)
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
+    source_id: Mapped[str] = mapped_column(String(64), default="UN_COMTRADE_PUBLIC_PREVIEW")
+    retrieved_at: Mapped[str] = mapped_column(String(32), default="")
+
+
 class TradeAgreement(Base):
     __tablename__ = "trade_agreements"
 

@@ -2,8 +2,10 @@ import math
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from app.db.models import Company, Country, HSCode, Product, RFQ, TradeObservation
+from app.db.models import BilateralTradeFlow, Company, Country, HSCode, Product, RFQ, TradeObservation
+from app.services.restrictions import get_restriction
 from app.schemas.trade import (
+    RestrictionNotice,
     IncotermType,
     LandedCostRequest,
     MarketOpportunityResult,
@@ -86,6 +88,18 @@ def find_export_opportunities(
         obs_query = obs_query.filter(TradeObservation.reporter_iso2.in_(targets))
 
     observations = obs_query.all()
+
+    origin_restriction = get_restriction(origin_u)
+    bilateral = {
+        b.reporter_iso2: b
+        for b in db.query(BilateralTradeFlow).filter(
+            BilateralTradeFlow.partner_iso2 == origin_u,
+            BilateralTradeFlow.hs_code == req.hs_code,
+            BilateralTradeFlow.period == latest_period,
+            BilateralTradeFlow.is_active.is_(True),
+        )
+    }
+    excluded_restricted: list[str] = []
     max_import_val = max((o.trade_value_usd for o in observations), default=1.0)
     max_import_qty = max(
         ((o.quantity if o.quantity > 0 else o.net_weight_kg) for o in observations),
@@ -239,6 +253,17 @@ def find_export_opportunities(
         if req.fta_only and ag_status != "in_force":
             continue
 
+        dest_restriction = get_restriction(country.iso2)
+        if dest_restriction and dest_restriction.level == "embargo" and not req.include_restricted:
+            excluded_restricted.append(country.iso2)
+            continue
+        bil = bilateral.get(country.iso2)
+        origin_value = bil.trade_value_usd if bil else None
+        origin_share = (
+            round(bil.trade_value_usd / obs.trade_value_usd * 100.0, 2) if bil and obs.trade_value_usd > 0 else None
+        )
+        origin_status = "not_available" if not bil else ("reported" if bil.has_trade else "no_reported_trade")
+
         # 8 Normalized Factor Scores (0-100 each)
         f_demand = _clamp((obs.trade_value_usd / max_import_val) * 100.0, 10.0, 100.0)
         f_growth = _clamp(50.0 + obs.yoy_growth_pct * 2.2, 5.0, 100.0)
@@ -270,8 +295,9 @@ def find_export_opportunities(
         )
         profitability_score = _clamp(0.65 * f_price + 0.35 * _clamp(45.0 + margin_pct * 1.5), 5.0, 99.0)
 
+        access_bonus = min(8.0, (origin_share or 0.0) * 0.8)  # demonstrated supply into this market
         overall_score = round(
-            (
+            min(100.0, access_bonus + (
                 weights.demand * f_demand
                 + weights.growth * f_growth
                 + weights.volume * f_volume
@@ -281,12 +307,39 @@ def find_export_opportunities(
                 + weights.logistics * f_logistics
                 + weights.risk * f_risk
             )
-            / weight_sum,
+            / weight_sum),
             1,
         )
 
         # Hidden opportunity signals
         signals: list[OpportunitySignal] = []
+        if origin_status == "reported" and origin_share is not None:
+            signals.append(
+                OpportunitySignal(
+                    code="ESTABLISHED_SUPPLIER" if origin_share >= 5.0 else "FOOTHOLD",
+                    label="Established supplier" if origin_share >= 5.0 else "Existing foothold",
+                    detail=f"{origin_u} already supplied ${origin_value / 1e6:.2f}M ({origin_share:.1f}% of {country.name}'s imports) in {latest_period}.",
+                    severity="positive",
+                )
+            )
+        elif origin_status == "no_reported_trade":
+            signals.append(
+                OpportunitySignal(
+                    code="UNTAPPED_MARKET",
+                    label="Untapped market",
+                    detail=f"No reported {origin_u} exports of this product to {country.name} in {latest_period}, so you would be a new entrant.",
+                    severity="caution",
+                )
+            )
+        if dest_restriction:
+            signals.append(
+                OpportunitySignal(
+                    code="TRADE_RESTRICTION",
+                    label=f"{dest_restriction.level.title()} restrictions",
+                    detail=dest_restriction.summary,
+                    severity="risk",
+                )
+            )
         vol_rank = qty_rank_map.get(country.iso2, 99)
         val_rank = val_rank_map.get(country.iso2, 99)
         high_vol_low_comp = vol_rank <= max(4, math.ceil(len(observations) * 0.4)) and (
@@ -463,6 +516,10 @@ def find_export_opportunities(
                 source_label=format_source_label(db, obs.source_id or obs.source, obs.data_status, obs.source_updated_at),
                 source_updated_at=obs.source_updated_at,
                 classification_version=obs.classification_version,
+                origin_import_value_usd=origin_value,
+                origin_share_pct=origin_share,
+                origin_trade_status=origin_status,
+                restriction=RestrictionNotice(**dest_restriction.model_dump()) if dest_restriction else None,
                 sparkline=hist_by_country.get(country.iso2, [round(obs.trade_value_usd / 1e6, 2)]),
                 scores=OpportunityScoreBreakdown(
                     market_attractiveness=market_attractiveness,
@@ -525,6 +582,9 @@ def find_export_opportunities(
         "best_margin_pct": (
             None if cost_basis == "missing" else max((r.scores.margin_pct for r in all_results), default=0.0)
         ),
+        "excluded_restricted_countries": sorted(set(excluded_restricted)),
+        "origin_restriction": origin_restriction.model_dump() if origin_restriction else None,
+        "origin_data_coverage": f"{len(bilateral)} of {len(observations)} markets have origin-specific trade data",
         "cost_basis": cost_basis,
         "cost_unit_usd": cost_unit if cost_basis != "missing" else None,
         "cost_warning": cost_warning,

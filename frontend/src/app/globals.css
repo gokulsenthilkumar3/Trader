@@ -1,3 +1,11 @@
+/* Windows doesn't render flag emoji; this polyfill draws them from a country-flag font. */
+@font-face {
+  font-family: "Twemoji Country Flags";
+  unicode-range: U+1F1E6-1F1FF, U+1F3F4, U+E0062-E007F;
+  src: url("https://cdn.jsdelivr.net/npm/country-flag-emoji-polyfill@0.1/dist/TwemojiCountryFlags.woff2") format("woff2");
+  font-display: swap;
+}
+
 @import "tailwindcss";
 
 :root,
@@ -60,7 +68,7 @@
 body {
   background: var(--bg);
   color: var(--ink);
-  font-family: "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-family: "Twemoji Country Flags", "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   font-feature-settings: "cv02", "cv03", "cv04", "cv11";
   transition: background-color 0.25s var(--ease), color 0.25s var(--ease);
 }
@@ -69,19 +77,19 @@ h1,
 h2,
 h3,
 .font-display {
-  font-family: "Fraunces", Georgia, serif;
+  font-family: "Twemoji Country Flags", "Fraunces", Georgia, serif;
   letter-spacing: -0.015em;
 }
 
 .hero-display {
-  font-family: "Fraunces", Georgia, serif;
+  font-family: "Twemoji Country Flags", "Fraunces", Georgia, serif;
   font-size: clamp(2.35rem, 3.2vw, 3.25rem);
   line-height: 1.05;
   letter-spacing: -0.025em;
 }
 
 .hero-metric {
-  font-family: "Fraunces", Georgia, serif;
+  font-family: "Twemoji Country Flags", "Fraunces", Georgia, serif;
   font-size: clamp(2.25rem, 3vw, 3.15rem);
   line-height: 1.05;
   letter-spacing: -0.02em;
