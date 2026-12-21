@@ -39,14 +39,14 @@ def run(only: list[str] | None, refresh: bool) -> None:
         if iso2 in wits.EU27:
             targets.setdefault(wits.EU_REPORTER, []).append(iso2)
         elif c.m49_code:
-            targets.setdefault(str(int(c.m49_code)), []).append(iso2)
+            targets.setdefault(wits.wits_code(iso2, c.m49_code), []).append(iso2)
 
     for n, (reporter, isos) in enumerate(sorted(targets.items()), 1):
         if not refresh and all(i in done for i in isos):
             continue
         try:
-            reported = wits.fetch(reporter, measure="reported")
-            ave = wits.fetch(reporter, measure="aveestimated")
+            reported = wits.fetch_latest(reporter, measure="reported")
+            ave = wits.fetch_latest(reporter, measure="aveestimated")
         except Exception as exc:  # keep going; the run can be repeated for the failed ones
             print(f"[{n}/{len(targets)}] reporter {reporter} {isos[:3]} FAILED: {exc}", flush=True)
             continue
