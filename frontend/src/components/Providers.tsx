@@ -4,7 +4,7 @@ import React, { createContext, Suspense, useContext, useEffect, useState } from 
 import { QueryClient, QueryClientProvider, useMutation, useQuery } from "@tanstack/react-query";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { ToastProvider } from "@/components/ui/Toast";
-import { api, setActorContext, setBearerToken } from "@/lib/api";
+import { api, getStoredBearerToken, SESSION_EXPIRED_EVENT, setActorContext, setBearerToken } from "@/lib/api";
 import type { AuthSessionUser, FinancialPerspective, OrganizationSummary } from "@/lib/types";
 
 export type ThemeMode = "light" | "dark";
@@ -135,6 +135,38 @@ function WorkspaceProviderInner({ children }: { children: React.ReactNode }) {
     return res.user;
   };
 
+  // Restore the session after a reload, keep it fresh, and sign out cleanly when the server rejects the token.
+  const startSessionRef = React.useRef(startSession);
+  startSessionRef.current = startSession;
+  useEffect(() => {
+    if (DEV_AUTH) return;
+    const stored = getStoredBearerToken();
+    if (stored) {
+      setBearerToken(stored);
+      api
+        .refreshSession()
+        .then((res) => startSessionRef.current(res))
+        .catch(() => setBearerToken(null));
+    }
+    const onExpired = () => {
+      setAuthUser(null);
+      setBearerToken(null);
+    };
+    window.addEventListener(SESSION_EXPIRED_EVENT, onExpired);
+    return () => window.removeEventListener(SESSION_EXPIRED_EVENT, onExpired);
+  }, []);
+
+  useEffect(() => {
+    if (!authUser || DEV_AUTH) return;
+    const id = window.setInterval(() => {
+      api
+        .refreshSession()
+        .then((res) => setBearerToken(res.access_token))
+        .catch(() => undefined);
+    }, 40 * 60 * 1000); // tokens last 60 minutes
+    return () => window.clearInterval(id);
+  }, [authUser]);
+
   const setHsCode = (v: string) => {
     setHsCodeState(v);
     syncUrl({ hs: v });
@@ -234,6 +266,7 @@ function WorkspaceProviderInner({ children }: { children: React.ReactNode }) {
         loginWithAccount: async (email, password) => startSession(await api.loginAccount({ email, password })),
         registerWithAccount: async (payload) => startSession(await api.registerAccount(payload)),
         logoutAccount: () => {
+          void api.logoutSession().catch(() => undefined); // revoke server-side, then clear locally
           setAuthUser(null);
           setBearerToken(null);
         },

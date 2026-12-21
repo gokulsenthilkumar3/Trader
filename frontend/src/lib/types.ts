@@ -839,6 +839,20 @@ export interface AuthSessionUser {
   role: string;
 }
 
+export interface AccountStatus {
+  user_id: string;
+  org_id: string;
+  role: string;
+  auth_mode: string;
+  email: string | null;
+  full_name: string | null;
+  email_verified: boolean;
+  company_name: string | null;
+  company_country: string | null;
+  verification_status: string | null;
+  can_transact: boolean;
+}
+
 export interface AuthLoginResponse {
   access_token: string;
   token_type: string;

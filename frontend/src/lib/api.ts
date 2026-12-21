@@ -2,6 +2,7 @@ import type {
   AdvisorQueryResponse,
   AuditLogItem,
   AuthLoginResponse,
+  AccountStatus,
   CompanyProfile,
   CountriesPaginatedResponse,
   CountryProfileResponse,
@@ -68,9 +69,31 @@ export function setActorContext(orgId: string, role: string, userId = "demo_user
   };
 }
 
+const TOKEN_KEY = "tb.session";
+
 export function setBearerToken(token: string | null) {
   activeBearerToken = token;
+  // sessionStorage: survives reloads but not closing the tab, and is never sent anywhere except the API.
+  if (typeof window !== "undefined") {
+    try {
+      if (token) window.sessionStorage.setItem(TOKEN_KEY, token);
+      else window.sessionStorage.removeItem(TOKEN_KEY);
+    } catch {
+      /* storage may be unavailable (private mode) */
+    }
+  }
 }
+
+export function getStoredBearerToken(): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    return window.sessionStorage.getItem(TOKEN_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export const SESSION_EXPIRED_EVENT = "tb:session-expired";
 
 export const API_FAILURE_EVENT = "tb:api-failure";
 export type ApiFailureDetail = { feature: string; reason: string; ok: boolean };
@@ -88,6 +111,38 @@ function reportApiSuccess(path: string) {
     window.dispatchEvent(new CustomEvent<ApiFailureDetail>(API_FAILURE_EVENT, { detail: { feature: featureOf(path), reason: "", ok: true } }));
 }
 
+export class ApiError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+    this.name = "ApiError";
+  }
+}
+
+/** Turn FastAPI error bodies (string detail or 422 validation arrays) into one readable sentence. */
+function friendlyDetail(status: number, body: string): string {
+  try {
+    const parsed = JSON.parse(body) as { detail?: unknown };
+    const d = parsed.detail;
+    if (typeof d === "string") return d;
+    if (Array.isArray(d)) {
+      return d
+        .map((e: { loc?: unknown[]; msg?: string }) => {
+          const field = Array.isArray(e.loc) ? String(e.loc[e.loc.length - 1] ?? "") : "";
+          const msg = (e.msg ?? "invalid value").replace(/^Value error, /, "");
+          return field && field !== "body" ? `${field.replace(/_/g, " ")}: ${msg}` : msg;
+        })
+        .join("; ");
+    }
+  } catch {
+    /* not JSON */
+  }
+  if (status === 429) return "Too many requests. Please wait a moment and try again.";
+  if (status >= 500) return "The server had a problem. Please try again shortly.";
+  return body.slice(0, 200) || `Request failed (${status})`;
+}
+
 async function request<T>(path: string, init?: RequestInit, absolute = false): Promise<T> {
   const url = absolute ? path : `${API_BASE}${path}`;
   const isFormData = typeof FormData !== "undefined" && init?.body instanceof FormData;
@@ -98,17 +153,22 @@ async function request<T>(path: string, init?: RequestInit, absolute = false): P
     ...((init?.headers as Record<string, string>) ?? {}),
   };
   let res: Response;
+  const startedAt = Date.now();
   try {
     res = await fetch(url, { ...init, headers });
   } catch (err) {
     reportApiFailure(path, "unreachable");
     throw err;
   }
+  if (res.status === 401 && activeBearerToken && !path.startsWith("/auth/login")) {
+    if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent(SESSION_EXPIRED_EVENT));
+  }
   if (res.status >= 500) reportApiFailure(path, String(res.status));
+  else if (Date.now() - startedAt > 15_000) reportApiFailure(path, "slow");
   else reportApiSuccess(path);
   if (!res.ok) {
     const body = await res.text();
-    throw new Error(`API ${res.status}: ${body}`);
+    throw new ApiError(res.status, friendlyDetail(res.status, body));
   }
   return res.json() as Promise<T>;
 }
@@ -144,6 +204,17 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+  refreshSession: () => request<AuthLoginResponse>("/auth/refresh", { method: "POST" }),
+  logoutSession: () => request<{ ok: boolean }>("/auth/logout", { method: "POST" }),
+  getAccount: () => request<AccountStatus>("/auth/me"),
+  changePassword: (payload: { current_password: string; new_password: string }) =>
+    request<AuthLoginResponse>("/auth/change-password", { method: "POST", body: JSON.stringify(payload) }),
+  requestPasswordReset: (email: string) =>
+    request<{ ok: boolean; message: string }>("/auth/password-reset/request", { method: "POST", body: JSON.stringify({ email }) }),
+  confirmPasswordReset: (token: string, new_password: string) =>
+    request<{ ok: boolean }>("/auth/password-reset/confirm", { method: "POST", body: JSON.stringify({ token, new_password }) }),
+  verifyEmail: (token: string) =>
+    request<{ ok: boolean }>("/auth/verify-email", { method: "POST", body: JSON.stringify({ token }) }),
   getProducts: (params?: { search?: string; chapter?: string; page?: number; pageSize?: number }) => {
     const qs = new URLSearchParams();
     if (params?.search) qs.set("search", params.search);
