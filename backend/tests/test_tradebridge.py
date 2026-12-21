@@ -995,3 +995,37 @@ def test_embargoed_destinations_are_blocked_and_sectoral_ones_warn(test_db_engin
         po = {"buyer_company_id": "comp_gb_midlands_eng", "supplier_company_id": "comp_in_kovai_motors", "hs_code": "850152",
               "destination_iso2": "KP", "quantity": 1, "agreed_unit_price_usd": 1}
         assert client.post("/v1/orders", headers=imp, json=po).status_code == 422
+
+
+def test_advisor_llm_wording_is_opt_in_grounded_and_fails_soft(test_db_engine, monkeypatch):
+    from app.services import llm
+
+    seen = {}
+
+    def fake_ask(question, facts, timeout=45.0):
+        seen["facts"], seen["question"] = facts, question
+        return "Worded answer from facts."
+
+    with TestClient(app) as client:
+        reg = client.post("/auth/register", json={
+            "email": "llm@example.com", "password": "Str0ng!Passw0rd", "full_name": "Llm User",
+            "company_name": "Llm Co", "country_iso2": "IN", "dpdp_consent": True}).json()
+        bearer = {"Authorization": f"Bearer {reg['access_token']}"}
+        body = {"question": "Which market should I target for motors?", "origin_country": "IN", "hs_code": "850152"}
+
+        # no key configured: deterministic for everyone
+        monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+        assert client.post("/v1/advisor/ask", json=body, headers=bearer).json()["engine"] == "deterministic"
+
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+        monkeypatch.setattr(llm, "ask", fake_ask)
+        anon = client.post("/v1/advisor/ask", json=body).json()
+        assert anon["engine"] == "deterministic"  # anonymous users never trigger paid LLM calls
+        signed = client.post("/v1/advisor/ask", json=body, headers=bearer).json()
+        assert signed["engine"] == llm.model_name() and signed["answer"] == "Worded answer from facts."
+        assert "850152" in seen["facts"] and "Cited records" in seen["facts"]  # grounded in retrieved records
+        assert "Llm Co" not in seen["facts"] and "llm@example.com" not in seen["facts"]  # no account data leaves
+
+        monkeypatch.setattr(llm, "ask", lambda *a, **k: None)  # provider down: fall back, don't fail
+        fallback = client.post("/v1/advisor/ask", json=body, headers=bearer)
+        assert fallback.status_code == 200 and fallback.json()["engine"] == "deterministic"

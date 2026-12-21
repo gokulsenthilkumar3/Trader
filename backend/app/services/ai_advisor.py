@@ -8,6 +8,7 @@ from app.schemas.trade import (
     AdvisorQueryResponse,
     OpportunitySearchRequest,
 )
+from app.services import llm
 from app.services.opportunity_engine import find_export_opportunities
 
 
@@ -66,7 +67,7 @@ def get_advisor_suggested_prompts(
     return prompts[:4]
 
 
-def answer_trade_question(db: Session, req: AdvisorQueryRequest) -> AdvisorQueryResponse:
+def answer_trade_question(db: Session, req: AdvisorQueryRequest, llm_org_id: str | None = None) -> AdvisorQueryResponse:
     """Grounded Trade Advisor: retrieves structured DB facts & calculations, never fabricates."""
     q_lower = req.question.lower()
 
@@ -200,17 +201,35 @@ def answer_trade_question(db: Session, req: AdvisorQueryRequest) -> AdvisorQuery
             f"7. **Verified Opted-In Buyer Demand:** {len(open_rfqs)} open RFQ(s) currently active in the marketplace."
         )
 
+    answer_text = "\n\n".join(lines)
+    note = (
+        "All figures above are retrieved directly from TradeBridge's structured trade, tariff, "
+        "and opted-in RFQ tables."
+    )
+    engine = "deterministic"
+    if llm_org_id and llm.configured():
+        if not llm.within_quota(llm_org_id):
+            note += " (AI wording skipped: hourly limit reached.)"
+        else:
+            import json
+
+            facts = answer_text + "\n\nCited records (JSON): " + json.dumps(cited, default=str)
+            wording = llm.ask(req.question, facts)
+            if wording:
+                answer_text, engine = wording, llm.model_name()
+                note = (
+                    f"Worded by {engine} from the cited TradeBridge records only (the model was told not to add numbers). "
+                    "Check key figures against the cited records before relying on them."
+                )
     return AdvisorQueryResponse(
         question=req.question,
-        answer="\n\n".join(lines),
+        answer=answer_text,
+        engine=engine,
         cited_records=cited,
         recommended_next_actions=[
             "Run a Landed Cost simulation with your exact FOB price and Incoterm 2020.",
             "Verify Rules of Origin & required product certifications before quoting.",
             f"Check {len(open_rfqs)} open buyer RFQ(s) in the Marketplace tab." if open_rfqs else "Publish your verified company profile to receive matching buyer RFQs.",
         ],
-        grounding_note=(
-            "All figures above are retrieved directly from TradeBridge's structured trade, tariff, "
-            "and opted-in RFQ tables."
-        ),
+        grounding_note=note,
     )
