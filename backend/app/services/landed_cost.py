@@ -59,7 +59,8 @@ def _lane_preference(db: Session, origin: str, dest: str, hs_code: str) -> Prefe
     reporter = wits.EU_REPORTER if dest in wits.EU27 else wits.wits_code(dest, imp.m49_code)
     partner = wits.EU_REPORTER if origin in wits.EU27 else wits.wits_code(origin, exp.m49_code)
     try:
-        obs = [o for o in wits.fetch_latest(reporter, partner, hs_code, "reported", years=(2023, 2022, 2021)) if o.partner == partner]
+        obs = [o for o in wits.fetch(reporter, partner, hs_code, "reported", start=2019, end=2023) if o.partner == partner]
+        obs.sort(key=lambda o: (o.tariff_type != "PREF", -o.year))  # a preferential observation wins over MFN
     except Exception:
         return None  # transient failure: do not cache, fall back to MFN this time
     pref = obs[0] if obs else None
@@ -111,7 +112,7 @@ def resolve_effective_tariff_with_meta(
             eligibility = "mfn_applied_hs6_average"
             if apply_preferential_fta:
                 pref = _lane_preference(db, origin.upper(), dest.upper(), hs_code)
-                if pref and pref.tariff_type == "PRF" and pref.avg_pct is not None and pref.avg_pct < effective:
+                if pref and pref.tariff_type == "PREF" and pref.avg_pct is not None and pref.avg_pct < effective:
                     effective = pref.avg_pct
                     agreement_name = "Preferential scheme (per WITS/TRAINS lane data)"
                     agreement_status = "in_force"
