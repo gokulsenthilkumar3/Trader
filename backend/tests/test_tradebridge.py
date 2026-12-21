@@ -1055,3 +1055,18 @@ def test_trade_outlook_projection_is_transparent_extrapolation(test_db_engine):
         assert "Not a forecast" in d["projection_method"]
         assert client.get("/v1/trade/outlook?hs_code=720851&destination=ZZ").status_code == 404
         assert client.get("/v1/trade/outlook?hs_code=72&destination=AE").status_code == 422
+
+
+def test_rate_limiter_returns_429_with_retry_after_and_heavy_tier():
+    from starlette.requests import Request
+
+    from app.core.security import InMemoryRateLimiter
+
+    def req(path):
+        return Request({"type": "http", "method": "GET", "path": path, "headers": [], "client": ("9.9.9.9", 1), "query_string": b""})
+
+    rl = InMemoryRateLimiter(max_per_minute=100, heavy_per_minute=3)
+    assert [rl.check(req("/v1/opportunities/search")) for _ in range(3)] == [None, None, None]
+    wait = rl.check(req("/v1/opportunities/search"))
+    assert wait is not None and 1 <= wait <= 61
+    assert rl.check(req("/v1/countries")) is None  # cheap endpoints keep their own, larger budget
