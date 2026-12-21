@@ -68,17 +68,10 @@ def find_export_opportunities(
     hs = db.query(HSCode).filter(HSCode.code == req.hs_code).first()
     hs_title = hs.title if hs else f"HS {req.hs_code}"
 
+    # The seller's cost comes only from the request. (It used to fall back to whichever company's product shared the
+    # HS code and origin, which silently applied another tenant's price to every search.)
     unit_price = req.exporter_unit_price_usd
-    unit_weight_kg: float | None = None  # only set from a real product record; never assumed
-    if unit_price is None:
-        prod = (
-            db.query(Product)
-            .filter(Product.hs_code == req.hs_code, Product.origin_iso2 == origin_u)
-            .first()
-        )
-        if prod:
-            unit_price = prod.unit_price_usd
-            unit_weight_kg = prod.unit_weight_kg or None
+    unit_weight_kg: float | None = req.unit_weight_kg  # only ever user-supplied; never assumed
 
     latest_period = (
         db.query(func.max(TradeObservation.period))

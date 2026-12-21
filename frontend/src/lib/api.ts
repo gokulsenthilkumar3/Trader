@@ -271,6 +271,9 @@ export const api = {
     hs_code: string;
     quantity: number;
     exporter_unit_price_usd?: number;
+    unit_weight_kg?: number;
+    min_market_import_usd?: number;
+    price_outlier_factor?: number;
     search?: string;
     fta_only?: boolean;
     apply_preferential_fta?: boolean;
