@@ -830,6 +830,7 @@ def run_ingestion(seed_demo: bool = False) -> None:
                     role="exporter",
                     password_hash=hash_password(demo_password),
                     dpdp_consent_at=now_dt,
+                    email_verified_at=now_dt,  # demo accounts only
                 ),
                 OrganizationUser(
                     id="usr_midlands_01",
@@ -839,6 +840,7 @@ def run_ingestion(seed_demo: bool = False) -> None:
                     role="importer",
                     password_hash=hash_password(demo_password),
                     dpdp_consent_at=now_dt,
+                    email_verified_at=now_dt,  # demo accounts only
                 ),
                 OrganizationUser(
                     id="usr_rhein_01",
@@ -848,6 +850,7 @@ def run_ingestion(seed_demo: bool = False) -> None:
                     role="importer",
                     password_hash=hash_password(demo_password),
                     dpdp_consent_at=now_dt,
+                    email_verified_at=now_dt,  # demo accounts only
                 ),
                 OrganizationUser(
                     id="usr_admin_01",
@@ -857,6 +860,7 @@ def run_ingestion(seed_demo: bool = False) -> None:
                     role="admin",
                     password_hash=hash_password(demo_password),
                     dpdp_consent_at=now_dt,
+                    email_verified_at=now_dt,  # demo accounts only
                 ),
             ])
             db.commit()

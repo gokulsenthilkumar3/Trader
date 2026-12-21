@@ -883,3 +883,18 @@ def test_cross_tenant_access_is_denied_everywhere(test_db_engine):
         assert client.get("/v1/audit-logs", headers=outsider).status_code == 200
         logs = client.get("/v1/audit-logs", headers=outsider).json()
         assert all(l.get("tenant_id", "comp_us_heartland_mfg") == "comp_us_heartland_mfg" for l in logs)
+
+
+def test_upload_content_must_match_declared_type():
+    import pytest
+    from fastapi import HTTPException
+
+    from app.services.storage_service import validate_upload_file
+
+    validate_upload_file("ok.pdf", "application/pdf", b"%PDF-1.7 body")
+    with pytest.raises(HTTPException):
+        validate_upload_file("fake.pdf", "application/pdf", b"MZ\x90\x00 this is an exe")
+    with pytest.raises(HTTPException):
+        validate_upload_file("fake.png", "image/png", b"<html><script>alert(1)</script>")
+    with pytest.raises(HTTPException):
+        validate_upload_file("data.csv", "text/csv", b"a,b\n1,\x00\x01")

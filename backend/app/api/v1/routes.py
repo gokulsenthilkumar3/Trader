@@ -2344,7 +2344,7 @@ async def upload_vault_document(
 ):
     allowed_orgs = _authorized_orgs_for_resource(db, resource_type, resource_id, actor)
     assert_org_access(actor, allowed_orgs, f"upload {resource_type} documents for another organization")
-    raw = await file.read()
+    raw = await file.read(settings.document_max_upload_bytes + 1)  # never buffer more than the limit
     safe_name, ctype, sha_hex = validate_upload_file(file.filename or "document.pdf", file.content_type, raw)
     doc_id = f"doc_{uuid.uuid4().hex[:10]}"
     backend_name, storage_key = save_document_bytes(actor.org_id, doc_id, safe_name, raw)
@@ -2369,7 +2369,7 @@ async def upload_vault_document(
         order = db.query(TradeOrder).filter(TradeOrder.id == resource_id).first()
         if order:
             docs_map = dict(order.documents_checklist or {})
-            docs_map[doc_category] = "verified"
+            docs_map[doc_category] = "uploaded"  # a reviewer/counterparty verifies; uploading alone proves nothing
             order.documents_checklist = docs_map
 
     write_audit_log(
