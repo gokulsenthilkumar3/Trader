@@ -44,6 +44,15 @@ def validate_upload_file(filename: str, content_type: str | None, data: bytes) -
     ctype = (content_type or "application/pdf").split(";")[0].strip().lower()
     if ctype not in ALLOWED_CONTENT_TYPES:
         raise HTTPException(status_code=400, detail=f"Unsupported Content-Type '{ctype}'.")
+    # The declared type must be what the bytes really are (a renamed executable/HTML is rejected).
+    signatures = {".pdf": (b"%PDF-",), ".png": (b"\x89PNG\r\n\x1a\n",), ".jpg": (b"\xff\xd8\xff",), ".jpeg": (b"\xff\xd8\xff",),
+                  ".xlsx": (b"PK\x03\x04",), ".docx": (b"PK\x03\x04",)}
+    if ext in signatures:
+        if not data.startswith(signatures[ext]):
+            raise HTTPException(status_code=400, detail=f"File content does not look like a valid {ext} document.")
+    else:  # .csv / .txt must be text
+        if b"\x00" in data[:8192]:
+            raise HTTPException(status_code=400, detail="Text documents cannot contain binary data.")
     sha256_hex = hashlib.sha256(data).hexdigest()
     return safe_name, ctype, sha256_hex
 
