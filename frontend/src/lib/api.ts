@@ -5,6 +5,7 @@ import type {
   AccountStatus,
   AlertRuleItem,
   TradeOutlook,
+  KybSnapshot,
   CompanyProfile,
   CountriesPaginatedResponse,
   CountryProfileResponse,
@@ -583,6 +584,11 @@ export const api = {
     const suffix = qs.toString() ? `?${qs.toString()}` : "";
     return request<DocumentVaultItem[]>(`/documents${suffix}`);
   },
+  getKyb: (companyId: string) => request<KybSnapshot>(`/companies/${encodeURIComponent(companyId)}/kyb`),
+  submitKyb: (companyId: string) => request<KybSnapshot>(`/companies/${encodeURIComponent(companyId)}/kyb/submit`, { method: "POST" }),
+  kybQueue: () => request<KybSnapshot[]>("/admin/kyb/queue"),
+  decideKyb: (companyId: string, approve: boolean, note: string) =>
+    request<KybSnapshot>(`/admin/kyb/${encodeURIComponent(companyId)}/decision`, { method: "POST", body: JSON.stringify({ approve, note }) }),
   uploadDocument: (formData: FormData) =>
     request<DocumentVaultItem>("/documents/upload", {
       method: "POST",

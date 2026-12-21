@@ -1092,3 +1092,31 @@ def test_team_invitations_join_the_same_org_once_and_removal_revokes():
         assert len(client.get("/team", headers=oh).json()) == 2
         assert client.delete(f"/team/{joined.json()['user']['id']}", headers=oh).status_code == 200
         assert client.get("/auth/me", headers=mh).status_code == 401  # removed member's session is dead
+
+
+def test_kyb_review_workflow_submit_reject_resubmit_approve():
+    admin = {"X-Org-Id": "comp_in_kovai_motors", "X-Role": "admin", "X-User-Id": "reviewer"}
+    with TestClient(app) as client:
+        reg = client.post("/auth/register", json={
+            "email": "kyb@flow.example", "password": "Str0ng!Passw0rd", "full_name": "Kyb Flow",
+            "company_name": "Flow Co", "country_iso2": "IN", "dpdp_consent": True}).json()
+        org = reg["user"]["org_id"]
+        h = {"Authorization": f"Bearer {reg['access_token']}"}
+        assert client.post(f"/companies/{org}/kyb/submit", headers=h).status_code == 422  # no document yet
+        pdf = b"%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF"
+        up = client.post("/documents/upload", headers=h, data={"resource_type": "company", "resource_id": org, "doc_category": "kyb_registration"},
+                         files={"file": ("registration.pdf", pdf, "application/pdf")})
+        assert up.status_code == 200, up.text
+        assert client.post(f"/companies/{org}/kyb/submit", headers=h).json()["status"] == "kyb_submitted"
+        assert client.post(f"/companies/{org}/kyb/submit", headers=h).status_code == 409
+        assert client.get("/admin/kyb/queue", headers=h).status_code == 403
+        queue = client.get("/admin/kyb/queue", headers=admin).json()
+        assert any(q["company_id"] == org and q["documents"] for q in queue)
+        assert client.post(f"/admin/kyb/{org}/decision", headers=h, json={"approve": True}).status_code == 403
+        assert client.post(f"/admin/kyb/{org}/decision", headers=admin, json={"approve": False, "note": ""}).status_code == 422
+        rej = client.post(f"/admin/kyb/{org}/decision", headers=admin, json={"approve": False, "note": "Certificate is unreadable"}).json()
+        assert rej["status"] == "kyb_rejected" and rej["last_decision"]["note"] == "Certificate is unreadable"
+        assert client.post(f"/companies/{org}/kyb/submit", headers=h).json()["status"] == "kyb_submitted"  # fix and resubmit
+        ok = client.post(f"/admin/kyb/{org}/decision", headers=admin, json={"approve": True}).json()
+        assert ok["status"] == "verified_kyb"
+        assert client.get("/auth/me", headers=h).json()["can_transact"] is True

@@ -717,3 +717,8 @@ class AcceptInviteRequest(BaseModel):
     @classmethod
     def _password_strength(cls, v: str) -> str:
         return _check_password_strength(v)
+
+
+class KybDecisionRequest(BaseModel):
+    approve: bool
+    note: str = Field(default="", max_length=1000)

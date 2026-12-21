@@ -920,3 +920,13 @@ export interface TradeOutlook {
   top_suppliers: { iso2: string; name: string; flag: string; value_usd: number; share_pct: number }[];
   source: string;
 }
+
+export interface KybSnapshot {
+  company_id: string;
+  company_name: string;
+  country_iso2: string;
+  status: string;
+  documents: { id: string; category: string; filename: string; size_bytes: number; sha256: string }[];
+  required: string[];
+  last_decision: { outcome: string; note: string; at: string } | null;
+}
