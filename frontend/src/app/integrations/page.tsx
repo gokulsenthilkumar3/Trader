@@ -4,6 +4,7 @@ import React, { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertsPanel } from "@/components/AlertsPanel";
 import { TeamPanel } from "@/components/TeamPanel";
+import { KybPanel } from "@/components/KybPanel";
 import { AppShell } from "@/components/AppShell";
 import { useWorkspace } from "@/components/Providers";
 import {
@@ -186,6 +187,7 @@ export default function IntegrationsPage() {
     >
       <div className="space-y-6 page-enter">
         <AlertsPanel />
+        <KybPanel />
         <TeamPanel />
         {/* Direct Multi-Format Export Center */}
         <Panel

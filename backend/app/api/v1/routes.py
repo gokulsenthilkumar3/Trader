@@ -63,6 +63,7 @@ from app.schemas.trade import (
     AuthLoginRequest,
     AuthRegisterRequest,
     InviteRequest,
+    KybDecisionRequest,
     AcceptInviteRequest,
     CompanyCreateRequest,
     CompanyProfile,
@@ -1734,6 +1735,91 @@ def register_company(
         dpdp_consent_verified=comp.dpdp_consent_verified, data_provenance=comp.data_provenance,
         last_updated=comp.last_updated,
     )
+
+
+KYB_DOC_CATEGORIES = ("kyb_registration", "kyb_tax_id", "kyb_address_proof", "kyb_director_id", "kyb_other")
+
+
+def _kyb_snapshot(db: Session, comp: Company) -> dict:
+    docs = (db.query(DocumentVault).filter(DocumentVault.resource_type == "company", DocumentVault.resource_id == comp.id,
+                                           DocumentVault.doc_category.in_(KYB_DOC_CATEGORIES)).all())
+    last = (db.query(AuditLog).filter(AuditLog.resource_type == "company", AuditLog.resource_id == comp.id,
+                                      AuditLog.action.in_(("KYB_APPROVED", "KYB_REJECTED"))).order_by(AuditLog.created_at.desc()).first())
+    return {
+        "company_id": comp.id, "company_name": comp.name, "country_iso2": comp.country_iso2,
+        "status": comp.verification_status,
+        "documents": [{"id": d.id, "category": d.doc_category, "filename": d.filename, "size_bytes": d.size_bytes,
+                       "sha256": d.sha256_hex} for d in docs],
+        "required": ["kyb_registration"],
+        "last_decision": ({"outcome": last.action, "note": (last.details or {}).get("note", ""),
+                           "at": last.created_at.isoformat()} if last else None),
+    }
+
+
+@router.get("/companies/{company_id}/kyb", tags=["Buyer & Seller"])
+def get_kyb_status(company_id: str, db: Session = Depends(get_db), actor: ActorContext = Depends(get_actor_context)):
+    comp = db.query(Company).filter(Company.id == company_id).first()
+    if not comp:
+        raise HTTPException(status_code=404, detail="Company not found")
+    assert_org_access(actor, {comp.id}, "view another organization's verification")
+    return _kyb_snapshot(db, comp)
+
+
+@router.post("/companies/{company_id}/kyb/submit", tags=["Buyer & Seller"])
+def submit_kyb(company_id: str, db: Session = Depends(get_db), actor: ActorContext = Depends(get_actor_context)):
+    comp = db.query(Company).filter(Company.id == company_id).first()
+    if not comp:
+        raise HTTPException(status_code=404, detail="Company not found")
+    if actor.org_id != comp.id:
+        raise HTTPException(status_code=403, detail="Only your own organization can request verification.")
+    if comp.verification_status == "verified_kyb":
+        raise HTTPException(status_code=409, detail="Your organization is already verified.")
+    if comp.verification_status == "kyb_submitted":
+        raise HTTPException(status_code=409, detail="Your documents are already with a reviewer.")
+    snap = _kyb_snapshot(db, comp)
+    if not any(d["category"] == "kyb_registration" for d in snap["documents"]):
+        raise HTTPException(status_code=422, detail="Upload your company registration certificate (category kyb_registration) first.")
+    comp.verification_status = "kyb_submitted"
+    write_audit_log(db, actor, "KYB_SUBMITTED", "company", comp.id, {"documents": len(snap["documents"])})
+    db.commit()
+    return _kyb_snapshot(db, comp)
+
+
+@router.get("/admin/kyb/queue", tags=["Buyer & Seller"])
+def kyb_review_queue(db: Session = Depends(get_db), actor: ActorContext = Depends(get_actor_context)):
+    if actor.role != "admin":
+        raise HTTPException(status_code=403, detail="Reviewer access only.")
+    pending = db.query(Company).filter(Company.verification_status == "kyb_submitted").order_by(Company.name).all()
+    return [_kyb_snapshot(db, c) for c in pending]
+
+
+@router.post("/admin/kyb/{company_id}/decision", tags=["Buyer & Seller"])
+def decide_kyb(company_id: str, req: KybDecisionRequest, db: Session = Depends(get_db),
+               actor: ActorContext = Depends(get_actor_context)):
+    if actor.role != "admin":
+        raise HTTPException(status_code=403, detail="Reviewer access only.")
+    comp = db.query(Company).filter(Company.id == company_id).first()
+    if not comp:
+        raise HTTPException(status_code=404, detail="Company not found")
+    if comp.verification_status != "kyb_submitted":
+        raise HTTPException(status_code=409, detail="This company has no verification request awaiting review.")
+    if not req.approve and len(req.note.strip()) < 5:
+        raise HTTPException(status_code=422, detail="Say why the request was rejected so the company can fix it.")
+    if req.approve:
+        from app.services.restrictions import get_restriction
+
+        restriction = get_restriction(comp.country_iso2)
+        if restriction and restriction.level == "embargo":
+            raise HTTPException(status_code=422, detail=f"Companies in {comp.country_iso2} cannot be verified: {restriction.summary}")
+        comp.verification_status = "verified_kyb"
+        comp.sanctions_status = "clear"
+        comp.risk_score = min(comp.risk_score, 15.0)
+    else:
+        comp.verification_status = "kyb_rejected"
+    comp.last_updated = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    write_audit_log(db, actor, "KYB_APPROVED" if req.approve else "KYB_REJECTED", "company", comp.id, {"note": req.note.strip()})
+    db.commit()
+    return _kyb_snapshot(db, comp)
 
 
 @router.post("/companies/{company_id}/verify", tags=["Buyer & Seller"])
