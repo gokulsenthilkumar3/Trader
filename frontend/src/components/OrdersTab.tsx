@@ -30,7 +30,7 @@ const ORDER_STAGES = [
 ];
 
 export function OrdersTab() {
-  const { hsCode, originCountry, currency, actorOrg, openCountryDrawer } = useWorkspace();
+  const { hsCode, originCountry, currency, actorOrg, openCountryDrawer, isAuthenticated } = useWorkspace();
   const queryClient = useQueryClient();
   const { toast } = useToast();
   const [page, setPage] = useState(1);
@@ -60,6 +60,7 @@ export function OrdersTab() {
   const ordersQuery = useQuery({
     queryKey: ["orders", page, currency, actorOrg],
     queryFn: () => api.listOrders({ page, pageSize: 8, currency }),
+    enabled: isAuthenticated,
   });
 
   const freightQuery = useQuery({
@@ -129,6 +130,7 @@ export function OrdersTab() {
   const vaultDocsQuery = useQuery({
     queryKey: ["vault-documents", actorOrg],
     queryFn: () => api.listDocuments({ resource_type: "order" }),
+    enabled: isAuthenticated,
   });
 
   const uploadDocMutation = useMutation({
@@ -221,8 +223,13 @@ export function OrdersTab() {
 
   return (
     <div className="space-y-6">
+      {!isAuthenticated && (
+        <div className="rounded-[14px] border border-[var(--line)] bg-[var(--surface-2)] p-4 text-[13px] text-[var(--muted)]">
+          Sign in from the profile menu to see your organization&apos;s orders and documents.
+        </div>
+      )}
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
-        {ordersQuery.isLoading ? (
+        {ordersQuery.isLoading && isAuthenticated ? (
           <>
             <Panel title="Order fulfillment funnel"><SkeletonRows rows={4} /></Panel>
             <Panel title="Contract value by month"><SkeletonRows rows={4} /></Panel>
