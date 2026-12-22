@@ -198,8 +198,8 @@ def write_audit_log(
     )
 
 
-HEAVY_PATHS = ("/opportunities/search", "/reports", "/tariffs/compare", "/landed-cost", "/advisor/ask", "/trade/outlook",
-               "/exports", "/ingestion")
+HEAVY_PREFIXES = ("/opportunities", "/reports", "/tariffs/compare", "/landed-cost", "/advisor/ask", "/trade/outlook",
+                  "/routes/options", "/exports", "/ingestion", "/alerts/evaluate")
 
 
 class InMemoryRateLimiter:
@@ -213,10 +213,12 @@ class InMemoryRateLimiter:
         self.max_per_minute = max_per_minute
         self.heavy_per_minute = heavy_per_minute
         self._hits: dict[str, list[float]] = defaultdict(list)
+        self._calls = 0
 
     @staticmethod
     def is_heavy(path: str) -> bool:
-        return any(h in path for h in HEAVY_PATHS)
+        p = path[3:] if path.startswith("/v1/") or path == "/v1" else path
+        return any(p == h or p.startswith(h + "/") or p.startswith(h + "?") for h in HEAVY_PREFIXES)
 
     def check(self, request: Request) -> int | None:
         if request.method == "OPTIONS":
@@ -233,7 +235,8 @@ class InMemoryRateLimiter:
                 return max(1, int(60 - (now - recent[0])) + 1)
             recent.append(now)
             self._hits[key] = recent
-        if len(self._hits) > 20000:  # bound memory under address churn
+        self._calls += 1
+        if self._calls % 500 == 0:  # drop idle addresses so memory stays bounded under address churn
             self._hits = defaultdict(list, {k: v for k, v in self._hits.items() if v and v[-1] >= cutoff})
         return None
 
