@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { validateField } from "../src/lib/formValidation.ts";
-import { formatMoney, formatPct } from "../src/lib/format.ts";
+import { formatMoney, formatPct, isAverageOnlyTariff } from "../src/lib/format.ts";
 
 const amount = { name: "amount", label: "Amount", kind: "number" as const, min: 0, max: 1000 };
 const reason = { name: "reason", label: "Reason", kind: "textarea" as const, minLength: 5 };
@@ -30,4 +30,9 @@ test("percent change shows a direction arrow unless asked not to", () => {
   assert.equal(formatPct(3.14159), "▲3.1%");
   assert.equal(formatPct(-2), "▼2.0%");
   assert.equal(formatPct(-2, false), "-2.0%");
+});
+
+test("only the World Bank country-mean fallback is flagged as average-only", () => {
+  assert.equal(isAverageOnlyTariff("WORLD_BANK_WDI_APPLIED_MEAN"), true);
+  for (const s of ["WITS_TRAINS", "EU_TARIC", "WTO_INDIA_FTA_SCHEDULES", "", null, undefined]) assert.equal(isAverageOnlyTariff(s), false);
 });
