@@ -1777,3 +1777,27 @@ def test_origin_distance_scaling_uses_the_measured_elasticity_not_proportionalit
         assert 1.0 < sea < ratio and sea < air  # far less than proportional; air a little steeper
     finally:
         db.close()
+
+
+def test_data_freshness_flags_missing_stale_and_fresh_datasets(test_db_engine):
+    from datetime import date
+
+    from sqlalchemy.orm import sessionmaker
+
+    from app.db.models import DataSource
+    from app.services.data_freshness import freshness, parse_as_of
+
+    assert parse_as_of("2025") == date(2025, 12, 31) and parse_as_of("2026-12-22 06:12:32") == date(2026, 12, 22) and parse_as_of("n/a") is None
+    db = sessionmaker(bind=test_db_engine)()
+    try:
+        db.merge(DataSource(id="SANCTIONS_LISTS", name="s", source_type="sanctions", license="x", retrieved_at="2026-11-01", status="official"))
+        db.merge(DataSource(id="EU_TARIC", name="t", source_type="tariffs", license="x", retrieved_at="2026-12-20", status="official"))
+        db.commit()
+        by = {i["source_id"]: i for i in freshness(db, date(2026, 12, 22))}
+        assert by["SANCTIONS_LISTS"]["status"] == "stale" and by["SANCTIONS_LISTS"]["age_days"] == 51
+        assert by["EU_TARIC"]["status"] == "fresh" and by["US_CENSUS_IMPORT_CHARGES"]["status"] in ("missing", "fresh")
+    finally:
+        db.close()
+    with TestClient(app) as client:
+        body = client.get("/data-freshness").json()
+        assert "SANCTIONS_LISTS" in {i["source_id"] for i in body["items"]} and body["stale"]

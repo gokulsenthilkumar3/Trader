@@ -10,6 +10,7 @@ import type {
   CompanyProfile,
   CountriesPaginatedResponse,
   CountryProfileResponse,
+  DataFreshnessItem,
   DataSourceItem,
   DocumentVaultItem,
   FinancialPerspective,
@@ -273,6 +274,7 @@ export const api = {
   getProductByCode: (code: string) =>
     request<HSCodeSummary>(`/products/by-code/${encodeURIComponent(code)}`),
   getDataSources: () => request<DataSourceItem[]>("/data-sources"),
+  getDataFreshness: () => request<{ items: DataFreshnessItem[]; stale: string[] }>("/data-freshness"),
   getCountries: (params?: { search?: string; region?: string; page?: number; pageSize?: number }) => {
     const qs = new URLSearchParams();
     if (params?.search) qs.set("search", params.search);

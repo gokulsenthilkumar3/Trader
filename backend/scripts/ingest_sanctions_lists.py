@@ -68,6 +68,14 @@ def main() -> None:
                            is_alias=e["alias"], country=e["country"], programs=e["programs"][:200])
             for e in entries if normalize(e["name"])
         )
+        from datetime import date
+
+        from app.db.models import DataSource
+
+        src = db.get(DataSource, "SANCTIONS_LISTS") or DataSource(id="SANCTIONS_LISTS", name="OFAC SDN and UN Security Council consolidated lists",
+                                                                  source_type="sanctions", license="US Government work / UN public list", status="official")
+        src.retrieved_at = date.today().isoformat()
+        db.merge(src)
         db.commit()
     reset_cache()
     print(f"Loaded {len(entries)} sanctioned entity names")
