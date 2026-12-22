@@ -224,6 +224,21 @@ class InMemoryRateLimiter:
         if request.method == "OPTIONS":
             return None
         ip = LoginThrottle.client_ip(request)
+        from app.services.cache_service import cache_service
+
+        window = int(time.time() // 60)
+        shared_used = False
+        for key, limit in ((ip, self.max_per_minute), (f"{ip}|heavy", self.heavy_per_minute)):
+            if key.endswith("|heavy") and not self.is_heavy(request.url.path):
+                continue
+            count = cache_service.incr_counter(f"rl:{key}:{window}", 70)
+            if count is None:
+                break  # no shared store: use the in-process window below
+            shared_used = True
+            if count > limit:
+                return 60 - int(time.time() % 60) + 1
+        if shared_used:
+            return None
         now = time.monotonic()
         cutoff = now - 60.0
         for key, limit in ((ip, self.max_per_minute), (f"{ip}|heavy", self.heavy_per_minute)):
@@ -274,17 +289,30 @@ class LoginThrottle:
         return self._failures[key]
 
     def check(self, email: str, request: Request) -> None:
+        from app.services.cache_service import cache_service
+
         k_ip, k_all = self._keys(email, request)
+        shared_ip, shared_all = cache_service.get_counter(f"lf:{k_ip}"), cache_service.get_counter(f"lf:{k_all}")
+        if shared_ip is not None and shared_all is not None:
+            if shared_ip >= self.max_failures or shared_all >= self.max_failures_per_email:
+                raise HTTPException(status_code=429, detail="Too many failed sign-in attempts. Try again later.")
+            return
         if len(self._recent(k_ip)) >= self.max_failures or len(self._recent(k_all)) >= self.max_failures_per_email:
             raise HTTPException(status_code=429, detail="Too many failed sign-in attempts. Try again later.")
 
     def record_failure(self, email: str, request: Request) -> None:
+        from app.services.cache_service import cache_service
+
         now = time.monotonic()
         for k in self._keys(email, request):
             self._failures[k].append(now)
+            cache_service.incr_counter(f"lf:{k}", self.window_sec)
 
     def reset(self, email: str, request: Request) -> None:
+        from app.services.cache_service import cache_service
+
         self._failures.pop(self._keys(email, request)[0], None)
+        cache_service.delete_key(f"lf:{self._keys(email, request)[0]}")
 
 
 login_throttle = LoginThrottle()
