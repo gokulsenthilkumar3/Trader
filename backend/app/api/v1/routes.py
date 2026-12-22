@@ -1892,6 +1892,17 @@ def screen_destination(iso2: str) -> dict | None:
     return {"level": r.level, "regimes": r.regimes, "summary": r.summary, "sources": r.sources}
 
 
+def assert_no_demo_mix(a: Company | None, b: Company | None) -> None:
+    """Fictional demo companies may only trade with each other, never with a real organization."""
+    if not a or not b:
+        return
+    if (a.data_provenance == "DEMO_FICTIONAL") != (b.data_provenance == "DEMO_FICTIONAL"):
+        raise HTTPException(
+            status_code=422,
+            detail="One of these companies is a fictional demo profile. Demo profiles can only trade with each other, not with real organizations.",
+        )
+
+
 def require_verified_org(company: Company, actor: ActorContext, action: str) -> None:
     """Unverified (pending_kyb) organizations may browse and draft but not transact."""
     if actor.role == "admin":
@@ -2020,6 +2031,7 @@ def submit_quotation(
         raise HTTPException(status_code=404, detail="Supplier company not found")
     assert_org_access(actor, {supplier.tenant_id, supplier.id}, "submit quotation for another supplier")
     require_verified_org(supplier, actor, "submit a quotation")
+    assert_no_demo_mix(supplier, db.query(Company).filter(Company.id == rfq.buyer_company_id).first())
     if rfq.status != "open":
         raise HTTPException(status_code=409, detail=f"RFQ '{rfq.id}' is {rfq.status} and no longer accepts quotations.")
     if supplier.id == rfq.buyer_company_id:
@@ -2069,6 +2081,7 @@ async def accept_quotation_and_issue_po(
     if buyer_co:
         require_verified_org(buyer_co, actor, "award a quotation")
     screen_destination(rfq.destination_iso2)  # sanctions may have changed since the RFQ was published
+    assert_no_demo_mix(buyer_co, db.query(Company).filter(Company.id == quote.supplier_company_id).first())
 
     other_quotes = db.query(Quotation).filter(Quotation.rfq_id == rfq.id).all()
     for sibling in other_quotes:
@@ -2239,6 +2252,7 @@ def create_trade_order(
     if actor.role != "admin" and actor.org_id != buyer_co.id and actor.org_id != buyer_co.tenant_id:
         raise HTTPException(status_code=403, detail="Only the buyer can issue a purchase order; suppliers respond through quotations.")
     require_verified_org(buyer_co, actor, "issue a purchase order")
+    assert_no_demo_mix(buyer_co, supplier_co)
     if supplier_co.verification_status != "verified_kyb":
         raise HTTPException(status_code=422, detail="The supplier has not completed business verification (KYB).")
     screen_destination(supplier_co.country_iso2)
