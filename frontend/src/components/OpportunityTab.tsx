@@ -248,6 +248,22 @@ export function OpportunityTab({
   const NUMBERS_DEFAULT: Numbers = { cost: "", per: "kg", weight: "", minMarketM: "0.25", outlier: "4" };
   const [draft, setDraft] = useState<Numbers>(NUMBERS_DEFAULT);
   const [applied, setApplied] = useState<Numbers>(NUMBERS_DEFAULT);
+  const NUMBERS_KEY = "tb.opportunity.numbers";
+  useEffect(() => {
+    // Restore after mount (deferred: it reacts to browser storage, it is not state derived during render).
+    const t = window.setTimeout(() => {
+      try {
+        const saved = JSON.parse(window.localStorage.getItem(NUMBERS_KEY) ?? "null") as Numbers | null;
+        if (saved && typeof saved.cost === "string" && typeof saved.minMarketM === "string") {
+          setDraft(saved);
+          setApplied(saved);
+        }
+      } catch {
+        /* ignore corrupt storage */
+      }
+    }, 0);
+    return () => window.clearTimeout(t);
+  }, []);
   const costNum = Number(applied.cost);
   const hasCost = applied.cost.trim() !== "" && Number.isFinite(costNum) && costNum > 0;
   const weightNum = applied.per === "kg" ? 1 : Number(applied.weight);
@@ -1128,7 +1144,14 @@ export function OpportunityTab({
           className="mb-5 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/50 p-4"
           onSubmit={(e) => {
             e.preventDefault();
-            if (draftValid) setApplied(draft);
+            if (draftValid) {
+              setApplied(draft);
+              try {
+                window.localStorage.setItem(NUMBERS_KEY, JSON.stringify(draft));
+              } catch {
+                /* storage full or blocked: the numbers still apply for this visit */
+              }
+            }
           }}
         >
           <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
@@ -1200,6 +1223,11 @@ export function OpportunityTab({
                 onClick={() => {
                   setDraft(NUMBERS_DEFAULT);
                   setApplied(NUMBERS_DEFAULT);
+                  try {
+                    window.localStorage.removeItem(NUMBERS_KEY);
+                  } catch {
+                    /* ignore */
+                  }
                 }}
               >
                 Reset
