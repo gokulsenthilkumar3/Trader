@@ -97,12 +97,14 @@ export function AppShell({
 
   // Links from emails: ?reset_password=<token> and ?verify_email=<token>
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
+    // Tokens arrive in the URL fragment (never sent to servers or referrers); the query form is still accepted for old emails.
+    const params = new URLSearchParams(window.location.hash.replace(/^#/, "") || window.location.search);
     const reset = params.get("reset_password");
     const verify = params.get("verify_email");
     const invite = params.get("accept_invite");
     if (!reset && !verify && !invite) return;
     const clean = new URL(window.location.href);
+    clean.hash = "";
     clean.searchParams.delete("reset_password");
     clean.searchParams.delete("verify_email");
     clean.searchParams.delete("accept_invite");
