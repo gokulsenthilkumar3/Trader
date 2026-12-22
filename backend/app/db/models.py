@@ -209,7 +209,7 @@ class SanctionsEntry(Base):
     __tablename__ = "sanctions_entries"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    source: Mapped[str] = mapped_column(String(24), index=True)  # OFAC_SDN | UN_SC
+    source: Mapped[str] = mapped_column(String(24), index=True)  # OFAC_SDN | UN_SC | UK_SANCTIONS | EU_FSF
     source_uid: Mapped[str] = mapped_column(String(48))
     name: Mapped[str] = mapped_column(String(400))
     name_norm: Mapped[str] = mapped_column(String(400), index=True)

@@ -1801,3 +1801,24 @@ def test_data_freshness_flags_missing_stale_and_fresh_datasets(test_db_engine):
     with TestClient(app) as client:
         body = client.get("/data-freshness").json()
         assert "SANCTIONS_LISTS" in {i["source_id"] for i in body["items"]} and body["stale"]
+
+
+def test_uk_and_eu_sanctions_list_parsers_keep_entities_and_reject_entity_declarations():
+    import pytest
+
+    from scripts.ingest_sanctions_lists import eu_entries, uk_entries
+
+    uk = b"""<Designations><Designation><UniqueID>RUS1</UniqueID><RegimeName>Russia</RegimeName><IndividualEntityShip>Entity</IndividualEntityShip>
+    <Names><Name><Name6>SOVKOMBANK</Name6><NameType>Primary Name</NameType></Name><Name><Name6>Sovcom Bank</Name6><NameType>Alias</NameType></Name></Names></Designation>
+    <Designation><UniqueID>P1</UniqueID><IndividualEntityShip>Individual</IndividualEntityShip><Names><Name><Name6>Some Person</Name6><NameType>Primary Name</NameType></Name></Names></Designation></Designations>"""
+    got = uk_entries(uk)
+    assert [(e["name"], e["alias"], e["programs"]) for e in got] == [("SOVKOMBANK", False, "Russia"), ("Sovcom Bank", True, "Russia")]
+
+    eu = b"""<export xmlns="http://eu.europa.ec/fpi/fsd/export"><sanctionEntity euReferenceNumber="EU.1.1" logicalId="1"><regulation programme="UKR"/>
+    <subjectType code="enterprise" classificationCode="E"/><nameAlias wholeName="Wagner Group"/><nameAlias wholeName="wagner group"/><nameAlias wholeName="Groupe Wagner"/></sanctionEntity>
+    <sanctionEntity logicalId="2"><subjectType code="person" classificationCode="P"/><nameAlias wholeName="A Person"/></sanctionEntity></export>"""
+    got = eu_entries(eu)
+    assert [(e["name"], e["alias"], e["programs"]) for e in got] == [("Wagner Group", False, "UKR"), ("Groupe Wagner", True, "UKR")]  # person skipped, duplicate dropped
+
+    with pytest.raises(SystemExit):
+        uk_entries(b'<!DOCTYPE x [<!ENTITY a "b">]><Designations/>')
