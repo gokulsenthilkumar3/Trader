@@ -1992,6 +1992,67 @@ def test_shared_counters_and_throttles_work_against_a_real_redis(monkeypatch):
     t1.check(email, login)
 
 
+def _xlsx_with_inline_strings(rows: list[list[str]]) -> bytes:
+    """A minimal workbook shaped like the EU TARIC exports: one sheet, inline strings, no shared-strings table."""
+    import io
+    import zipfile
+
+    def col(i):
+        return "ABCDEFGHIJKLMNOPQRSTUVWXYZ"[i]
+
+    body = "".join(
+        f'<row r="{r}">' + "".join(f'<c r="{col(c)}{r}" t="inlineStr"><is><t>{v}</t></is></c>' for c, v in enumerate(vals)) + "</row>"
+        for r, vals in enumerate(rows, 1))
+    sheet = f'<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>{body}</sheetData></worksheet>'
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("xl/worksheets/sheet1.xml", sheet)
+    return buf.getvalue()
+
+
+def test_loader_parsers_read_small_fixtures_in_each_sources_format(tmp_path):
+    import io
+    import zipfile
+
+    from scripts import ingest_sanctions_lists as sl
+    from scripts.ingest_eu_taric import iter_rows
+    from scripts.ingest_us_freight import census_country_map
+    from app.services import wits
+
+    # TARIC xlsx: the header row is skipped, inline strings are read, empty cells become ""
+    path = tmp_path / "duties.xlsx"
+    path.write_bytes(_xlsx_with_inline_strings([["Goods", "x", "x", "Start"], ["0306170010", "", "", "01-01-2026"]]))
+    assert list(iter_rows(path)) == [{"A": "0306170010", "B": "", "C": "", "D": "01-01-2026"}]
+
+    # OFAC: entity rows (blank type) become names; person rows are ignored; aliases attach to entities only
+    sdn = b'100,"ACME SHIPPING CO","-0-","IRAN","","","","","","","",""\n200,"DOE, JOHN","individual","SDGT","","","","","","","",""\n'
+    alt = b'100,1,"aka","ACME MARINE","",\n200,2,"aka","JD","",\n'
+    got = sl.ofac_entries(sdn, alt)
+    assert [(e["name"], e["alias"]) for e in got] == [("ACME SHIPPING CO", False), ("ACME MARINE", True)]
+
+    # UN: an ENTITY with an alias yields two names; a document declaring entities is refused
+    un = b"<R><ENTITIES><ENTITY><DATAID>7</DATAID><FIRST_NAME>NORTH TRADING</FIRST_NAME><UN_LIST_TYPE>DPRK</UN_LIST_TYPE><ENTITY_ALIAS><ALIAS_NAME>N TRADING</ALIAS_NAME></ENTITY_ALIAS></ENTITY></ENTITIES></R>"
+    assert [(e["name"], e["alias"]) for e in sl.un_entries(un)] == [("NORTH TRADING", False), ("N TRADING", True)]
+    with pytest.raises(SystemExit):
+        sl.un_entries(b'<!DOCTYPE r [<!ENTITY x "y">]><R/>')
+
+    # WITS SDMX: the newest year wins per (product, partner, type); PRF is normalised to PREF
+    G = "{http://www.sdmx.org/resources/sdmxml/schemas/v2_1/data/generic}"
+    def series(year, val, ttype):
+        return (f'<g:Series xmlns:g="{G[1:-1]}"><g:SeriesKey><g:Value id="PRODUCTCODE" value="610910"/><g:Value id="PARTNER" value="356"/></g:SeriesKey>'
+                f'<g:Obs><g:ObsDimension value="{year}"/><g:ObsValue value="{val}"/><g:Attributes><g:Value id="TARIFFTYPE" value="{ttype}"/>'
+                f'<g:Value id="MIN_RATE" value="0"/><g:Value id="MAX_RATE" value="20"/><g:Value id="TOTALNOOFLINES" value="4"/></g:Attributes></g:Obs></g:Series>')
+    xml = ("<g:DataSet xmlns:g=\"%s\">" % G[1:-1] + series(2021, 10, "MFN") + series(2022, 9, "MFN") + series(2020, 3, "PRF") + "</g:DataSet>").encode()
+    obs = {(o.tariff_type, o.year, o.avg, o.min, o.max, o.lines) for o in wits.parse_series(xml)}
+    assert obs == {("MFN", 2022, 9.0, 0.0, 20.0, 4), ("PREF", 2020, 3.0, 0.0, 20.0, 4)}
+
+    # Census COUNTRY.txt: fixed-width code and name, matched to our names with the known spelling fixes
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("COUNTRY.txt", "5800       KOREA, SOUTH                                      \n5700       CHINA                                             \n9999       ATLANTIS                                          \n")
+    with zipfile.ZipFile(io.BytesIO(buf.getvalue())) as zf:
+        assert census_country_map(zf, {"KR": "South Korea", "CN": "China"}) == {"5800": "KR", "5700": "CN"}
+
 def test_wits_request_path_makes_one_short_attempt_and_loaders_keep_retrying(monkeypatch):
     import httpx
 
