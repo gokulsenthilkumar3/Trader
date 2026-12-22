@@ -68,6 +68,7 @@ export function MarketplaceTab() {
   const [negDestIso, setNegDestIso] = useState("GB");
 
   const [compName, setCompName] = useState("");
+  const [compErrors, setCompErrors] = useState<Record<string, string>>({});
   const [compIso2, setCompIso2] = useState("IN");
   const [compRole, setCompRole] = useState("exporter");
   const [compIec, setCompIec] = useState("");
@@ -245,11 +246,15 @@ export function MarketplaceTab() {
     mutationFn: api.registerCompany,
     onSuccess: (c) => {
       setCompName("");
+      setCompErrors({});
       toast({ title: `Registered ${c.name}`, description: `KYB: ${c.verification_status}`, tone: "success" });
       void queryClient.invalidateQueries({ queryKey: ["companies"] });
       void queryClient.invalidateQueries({ queryKey: ["organizations"] });
     },
-    onError: (e: Error) => toast({ title: "Registration error", description: e.message, tone: "error" }),
+    onError: (e: Error) => {
+      setCompErrors(fieldErrorsOf(e));
+      toast({ title: "Registration error", description: e.message, tone: "error" });
+    },
   });
 
   const verifyCompMutation = useMutation({
@@ -1063,10 +1068,10 @@ export function MarketplaceTab() {
           <div className="lg:col-span-4">
             <Panel title="Onboard trading organization" subtitle="DPDP consent + IEC / corporate registry check">
               <div className="space-y-3">
-                <InputField label="Company legal name">
+                <InputField label="Company legal name" error={compErrors.name}>
                   <input
                     value={compName}
-                    onChange={(e) => setCompName(e.target.value)}
+                    onChange={(e) => { setCompErrors({}); setCompName(e.target.value); }}
                     placeholder="e.g. Bharat Precision Exports Pvt Ltd"
                     className={inputClass}
                   />
@@ -1079,18 +1084,18 @@ export function MarketplaceTab() {
                     <SelectCombobox searchable={false} options={roleOptions} value={compRole} onChange={setCompRole} />
                   </InputField>
                 </div>
-                <InputField label="IEC / National Registry ID">
+                <InputField label="IEC / National Registry ID" error={compErrors.iec_or_reg_id}>
                   <input
                     value={compIec}
-                    onChange={(e) => setCompIec(e.target.value)}
+                    onChange={(e) => { setCompErrors({}); setCompIec(e.target.value); }}
                     placeholder="e.g. IEC05298812"
                     className={inputClass}
                   />
                 </InputField>
-                <InputField label="GSTIN / Tax ID">
+                <InputField label="GSTIN / Tax ID" error={compErrors.gstin_or_tax_id}>
                   <input
                     value={compGst}
-                    onChange={(e) => setCompGst(e.target.value)}
+                    onChange={(e) => { setCompErrors({}); setCompGst(e.target.value); }}
                     placeholder="e.g. 33AABCU9603R1ZM"
                     className={inputClass}
                   />
@@ -1104,6 +1109,11 @@ export function MarketplaceTab() {
                   />
                   DPDP Act consent verified for B2B directory publishing
                 </label>
+                {compErrors.dpdp_consent_verified && (
+                  <p role="alert" className="text-[11.5px] text-[#B83B30]">
+                    {compErrors.dpdp_consent_verified}
+                  </p>
+                )}
                 <Button
                   variant="primary"
                   className="w-full"

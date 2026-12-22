@@ -81,4 +81,15 @@ test.describe("Accessibility basics and new panels", () => {
     await page.keyboard.press("Escape");
     await expect(dialog).toBeHidden();
   });
+
+  test("Alerts: an invalid destination or threshold is explained next to the field", async ({ page }) => {
+    await page.goto("/integrations", { waitUntil: "domcontentloaded" });
+    await signIn(page);
+    await page.getByLabel("Destination (ISO-2)").fill("G");
+    await expect(page.getByText("Use a 2-letter country code, for example GB.")).toBeVisible();
+    await page.getByLabel("Destination (ISO-2)").fill("GB");
+    await page.getByLabel("Threshold", { exact: true }).fill("abc");
+    await expect(page.getByText("Enter a number, 0 or more.")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Add alert" })).toBeDisabled();
+  });
 });

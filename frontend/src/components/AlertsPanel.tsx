@@ -4,7 +4,7 @@ import React, { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useWorkspace } from "@/components/Providers";
 import { Badge, Button, EmptyState, InputField, Panel, inputClass, useToast } from "@/components/ui";
-import { api } from "@/lib/api";
+import { api, fieldErrorsOf } from "@/lib/api";
 import type { AlertRuleItem } from "@/lib/types";
 
 const KIND_LABEL: Record<AlertRuleItem["kind"], string> = {
@@ -23,6 +23,7 @@ export function AlertsPanel() {
   const [threshold, setThreshold] = useState("5");
   const [dest, setDest] = useState(destCountry || "GB");
   const [channel, setChannel] = useState<"in_app" | "email">("in_app");
+  const [serverErrors, setServerErrors] = useState<Record<string, string>>({});
 
   const list = useQuery({ queryKey: ["alerts"], queryFn: async () => {
       await api.evaluateAlerts().catch(() => undefined); // explicit, user-session-driven evaluation; the list itself is read-only
@@ -34,7 +35,10 @@ export function AlertsPanel() {
       void qc.invalidateQueries({ queryKey: ["alerts"] });
       toast({ title: "Alert created", tone: "success" });
     },
-    onError: (e: Error) => toast({ title: "Could not create alert", description: e.message, tone: "error" }),
+    onError: (e: Error) => {
+      setServerErrors(fieldErrorsOf(e));
+      toast({ title: "Could not create alert", description: e.message, tone: "error" });
+    },
   });
   const del = useMutation({
     mutationFn: api.deleteAlert,
@@ -43,6 +47,8 @@ export function AlertsPanel() {
 
   const needsThreshold = kind !== "restriction_change";
   const thresholdNum = Number(threshold);
+  const destError = /^[A-Za-z]{2}$/.test(dest) ? "" : "Use a 2-letter country code, for example GB.";
+  const thresholdError = !needsThreshold || (threshold.trim() !== "" && Number.isFinite(thresholdNum) && thresholdNum >= 0) ? "" : "Enter a number, 0 or more.";
   const valid = /^[A-Za-z]{2}$/.test(dest) && (!needsThreshold || (threshold.trim() !== "" && Number.isFinite(thresholdNum) && thresholdNum >= 0));
 
   return (
@@ -61,11 +67,11 @@ export function AlertsPanel() {
                 ))}
               </select>
             </InputField>
-            <InputField label="Destination (ISO-2)">
-              <input value={dest} maxLength={2} onChange={(e) => setDest(e.target.value.toUpperCase())} className={inputClass} />
+            <InputField label="Destination (ISO-2)" error={destError || serverErrors.destination_iso2}>
+              <input value={dest} maxLength={2} onChange={(e) => { setServerErrors({}); setDest(e.target.value.toUpperCase()); }} className={inputClass} />
             </InputField>
-            <InputField label={needsThreshold ? "Threshold" : "Threshold (n/a)"}>
-              <input value={threshold} disabled={!needsThreshold} onChange={(e) => setThreshold(e.target.value)} className={inputClass} inputMode="decimal" />
+            <InputField label={needsThreshold ? "Threshold" : "Threshold (n/a)"} error={thresholdError || serverErrors.threshold}>
+              <input value={threshold} disabled={!needsThreshold} onChange={(e) => { setServerErrors({}); setThreshold(e.target.value); }} className={inputClass} inputMode="decimal" />
             </InputField>
             <InputField label="Notify by">
               <select value={channel} onChange={(e) => setChannel(e.target.value as "in_app" | "email")} className={inputClass}>
