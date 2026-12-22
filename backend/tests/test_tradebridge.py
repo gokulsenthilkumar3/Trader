@@ -1822,3 +1822,22 @@ def test_uk_and_eu_sanctions_list_parsers_keep_entities_and_reject_entity_declar
 
     with pytest.raises(SystemExit):
         uk_entries(b'<!DOCTYPE x [<!ENTITY a "b">]><Designations/>')
+
+
+def test_us_destination_warns_that_additional_duties_are_not_included(test_db_engine):
+    from sqlalchemy.orm import sessionmaker
+
+    from app.db.models import Country
+
+    db = sessionmaker(bind=test_db_engine)()
+    if not db.get(Country, "US"):
+        db.add(Country(iso2="US", iso3="USA", m49_code="842", name="United States", flag_emoji="", region="North America", currency="USD", fx_to_usd=1.0,
+                       standard_vat_pct=0, applied_tariff_mean_pct=3.0, import_gdp_pct=15, ease_of_entry_score=90, last_updated="2026-12-18"))
+        db.commit()
+    db.close()
+    base = {"origin_country": "IN", "destination_country": "US", "hs_code": "850152", "quantity": 10, "unit_factory_cost_usd": 100, "unit_weight_kg": 5}
+    with TestClient(app) as client:
+        warnings = client.post("/v1/landed-cost/calculate", json=base).json()["warnings"]
+        assert any("Section 232 and 301" in w and "NOT included" in w for w in warnings)
+        gb = client.post("/v1/landed-cost/calculate", json={**base, "destination_country": "GB"}).json()["warnings"]
+        assert not any("Section 232" in w for w in gb)

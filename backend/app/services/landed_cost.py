@@ -288,6 +288,12 @@ def calculate_landed_cost(db: Session, req: LandedCostRequest) -> LandedCostResp
     )
 
     warnings: list[str] = []
+    if dest in ("US", "PR"):
+        warnings.append(
+            "Duty shown is the base US tariff (HTS general or special-programme rate). Additional US duties - Section 232 and 301 measures and "
+            "any country-specific orders listed in HTS chapter 99 - are NOT included and can add substantially for some products and origins. "
+            "Confirm the all-in rate with a licensed customs broker."
+        )
     if not dest_country:
         warnings.append(f"Destination {dest} not in reference catalog; using 15% default VAT.")
     vat_pct = dest_country.standard_vat_pct if dest_country else 15.0
