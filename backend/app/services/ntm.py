@@ -43,3 +43,30 @@ def ntm_warning(db: Session, dest: str, hs_code: str) -> str | None:
         f"Non-tariff requirements: {dest} applies {parts}. These are sector-level shares from UNCTAD TRAINS ({year or 'older'} data), not a ruling on your "
         "product, and rules may have changed. Check the importer's current requirements for your HS code before shipping."
     )
+
+
+_REMEDY_LABEL = {"ANTIDUMPING": "anti-dumping duty", "COUNTERVAIL": "countervailing (anti-subsidy) duty", "ADDITIONAL": "additional duty"}
+
+
+def remedy_warnings(db: Session, dest: str, origin: str, hs_code: str) -> list[str]:
+    """Trade-remedy duties are charged on top of the tariff and are not in the duty figure."""
+    from app.db.models import TradeRemedy
+    from app.services.wits import EU27
+
+    if dest not in EU27:
+        return []
+    out = []
+    for r in db.query(TradeRemedy).filter(TradeRemedy.importer_area == "EU", TradeRemedy.origin_iso2 == origin, TradeRemedy.hs_code == hs_code[:6]):
+        if r.min_pct is None:
+            size = "a specific amount per unit or tonne"
+        elif r.max_pct and r.max_pct != r.min_pct:
+            size = f"{r.min_pct:g}% to {r.max_pct:g}% depending on the exporting company (the highest rate applies to companies not named in the regulation)"
+        else:
+            size = f"{(r.max_pct or 0):g}%"
+        if r.has_specific_duty and r.min_pct is not None:
+            size += ", or an amount per unit or tonne for some companies"
+        out.append(
+            f"EU {_REMEDY_LABEL.get(r.kind, r.kind.lower())} in force on {origin} origin goods of this HS code: {size} ({r.legal_base or 'see TARIC'}). It is charged on top of the "
+            f"tariff and is NOT included in the duty or landed cost shown. It covers {r.cn_codes} CN code(s) under this HS6, so check your exact 10-digit code in TARIC."
+        )
+    return out
