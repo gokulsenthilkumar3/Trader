@@ -147,3 +147,7 @@ TradeBridge does not move money. For each order the buyer records a payment it s
 Provenance is stored in `countries.field_sources`. A value with no entry there is an unverified placeholder, and the landed-cost result says so ("No verified VAT/GST rate is on file for ...") and the country page shows "Unverified placeholder". Some countries (Cuba, North Korea, Somalia and a few small territories) have no published rate in any source and stay flagged.
 
 The BACI trade loader now maps countries by ISO3 when CEPII's ISO2 is blank. CEPII's own file has a blank ISO2 for Namibia, so Namibia was missing from every trade table, and Taiwan (UN code 490 "Other Asia, nes") was dropped too. Re-run `scripts.ingest_baci` after upgrading to add them.
+
+## Non-tariff measures
+
+`uv run python -m scripts.ingest_ntm` loads UNCTAD's public TRAINS indicators from WITS: for 75 importers (the EU counts once and is applied to all 27 members), the share of products in each sector that face sanitary/phytosanitary rules (A), technical standards and labelling (B), inspection formalities (C) or licences, quotas and bans (E). A landed-cost quote names the measure types that touch at least a quarter of the product's sector. Limits: the data is sector level, not product level (the product-level file needs a WITS login), the years run 2012-2017 and are shown in the warning, and SPS is only reported for animal, plant, food, hide and wood sectors because the source repeats blanket measures across every sector. It is a prompt to check the importer's rules, not a ruling on your product.

@@ -291,6 +291,24 @@ class PreferentialTariff(Base):
     notes: Mapped[str | None] = mapped_column(String(255), nullable=True)  # e.g. US HTS chapter 99 provisions cited for the product
 
 
+class NtmProfile(Base):
+    """Share of an importer's products in one sector that face a type of non-tariff measure (UNCTAD TRAINS via WITS).
+    Sector-level, not product-level: the product-level data needs a WITS login. Years differ by country (2012-2017)."""
+
+    __tablename__ = "ntm_profiles"
+    __table_args__ = (Index("ix_ntm_lookup", "importer_iso2", "sector"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    importer_iso2: Mapped[str] = mapped_column(String(2), nullable=False)
+    sector: Mapped[str] = mapped_column(String(32), nullable=False)
+    ntm_code: Mapped[str] = mapped_column(String(1), nullable=False)  # A (SPS), B (TBT), C (inspection), E (licences/quotas)...
+    frequency_pct: Mapped[float | None] = mapped_column(Float, nullable=True)  # share of products affected
+    coverage_pct: Mapped[float | None] = mapped_column(Float, nullable=True)  # share of import value affected
+    affected_products: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    data_year: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    source_id: Mapped[str] = mapped_column(String(64), default="UNCTAD_TRAINS_NTM")
+
+
 class PreferentialPartner(Base):
     """An importer grants at least one preferential (below-MFN) tariff line to this partner, observed in
     WITS/TRAINS. Covers FTAs, customs unions, GSP and other unilateral schemes (scheme names are not in the feed)."""

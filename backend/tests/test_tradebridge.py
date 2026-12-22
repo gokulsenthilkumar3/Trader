@@ -2174,3 +2174,42 @@ def test_landed_cost_warns_about_sanctioned_destinations_and_origins(test_db_eng
         ru = warnings(client, "RU", "DE")
         assert len(ru) == 1 and "origin (RU)" in ru[0] and "sectoral" in ru[0]
         assert warnings(client, "IN", "DE") == []
+
+
+def test_ntm_loader_expands_the_eu_and_landed_cost_names_the_requirements(test_db_engine):
+    from sqlalchemy.orm import sessionmaker
+
+    from app.db.models import NtmProfile
+    from scripts.ingest_ntm import build
+
+    ind = [
+        {"ReporterIS03": "EUN", "NTMCode": "A", "Sector": "Textiles and Clothing", "NTM Frequency ratio": "40.5", "NTM Coverage ratio": "50", "NTM affected product - count": "10"},
+        {"ReporterIS03": "EUN", "NTMCode": "A110", "Sector": "Textiles and Clothing", "NTM Frequency ratio": "9", "NTM Coverage ratio": "9", "NTM affected product - count": "1"},
+        {"ReporterIS03": "EUN", "NTMCode": "B", "Sector": "All sectors", "NTM Frequency ratio": "70", "NTM Coverage ratio": "70", "NTM affected product - count": "5"},
+        {"ReporterIS03": "ZZZ", "NTMCode": "A", "Sector": "Animal", "NTM Frequency ratio": "5", "NTM Coverage ratio": "5", "NTM affected product - count": "1"},
+    ]
+    years = [{"CountryISO3": "EUN", "year": "2015", "TradeFlow": "Import"}, {"CountryISO3": "EUN", "year": "2012", "TradeFlow": "Import"}]
+    rows = build(ind, years, {})
+    assert len(rows) == 27 and {r["importer_iso2"] for r in rows} >= {"DE", "FR"} and rows[0]["data_year"] == 2015  # letters only, no all-sector rows, unknown reporters skipped
+
+    db = sessionmaker(bind=test_db_engine)()
+    db.query(NtmProfile).delete()
+    db.add_all([NtmProfile(importer_iso2="DE", sector="Textiles and Clothing", ntm_code="A", frequency_pct=40.5, coverage_pct=50, affected_products=10, data_year=2015),
+                NtmProfile(importer_iso2="DE", sector="Textiles and Clothing", ntm_code="B", frequency_pct=60.4, coverage_pct=3, affected_products=1, data_year=2015),
+                NtmProfile(importer_iso2="DE", sector="Animal", ntm_code="A", frequency_pct=90, coverage_pct=3, affected_products=1, data_year=2015)])
+    db.commit()
+    with TestClient(app) as client:
+        w = client.post("/v1/landed-cost/calculate", json={"origin_country": "IN", "destination_country": "DE", "hs_code": "610910", "quantity": 10,
+                        "unit_factory_cost_usd": 100, "unit_weight_kg": 1}).json()["warnings"]
+        ntm = [x for x in w if x.startswith("Non-tariff requirements")]
+        assert len(ntm) == 1 and "technical standards" in ntm[0] and "60% of textiles and clothing" in ntm[0] and "2015" in ntm[0]
+        assert "sanitary" not in ntm[0]  # SPS is not claimed for a non-biological sector, whatever the source says
+        w = client.post("/v1/landed-cost/calculate", json={"origin_country": "IN", "destination_country": "DE", "hs_code": "020230", "quantity": 10,
+                        "unit_factory_cost_usd": 100, "unit_weight_kg": 1}).json()["warnings"]
+        assert any("sanitary/phytosanitary" in x and "90% of animal" in x for x in w)
+        w = client.post("/v1/landed-cost/calculate", json={"origin_country": "IN", "destination_country": "DE", "hs_code": "850152", "quantity": 10,
+                        "unit_factory_cost_usd": 100, "unit_weight_kg": 1}).json()["warnings"]
+        assert not any(x.startswith("Non-tariff") for x in w)  # no profile for that sector -> no claim
+    db.query(NtmProfile).delete()
+    db.commit()
+    db.close()
