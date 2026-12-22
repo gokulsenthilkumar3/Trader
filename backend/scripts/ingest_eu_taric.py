@@ -1,0 +1,146 @@
+"""Load EU preferential import duties (HS6, per exporter) from the official TARIC "Duties Import" Excel export.
+
+    uv run python -m scripts.ingest_eu_taric --zip eu-taric-2026-12.zip
+    uv run python -m scripts.ingest_eu_taric --download            # fetches the current month's mirror release
+
+Source: DG TAXUD / CIRCABC TARIC raw data, republished unmodified as GitHub release assets by rousseauxy/taric-opendata
+(EU reuse policy, Decision 2011/833/EU; (c) European Union). Rows are stored in `preferential_tariffs` with importer "EU"
+and source "EU_TARIC"; the landed-cost lookup applies them to all 27 member states.
+
+What is and is not modelled:
+* Measure 142 "Tariff preference" for countries named individually, plus groups whose members the data itself states
+  (Mercosur, Central America, EEA, Western Balkans, CARIFORUM, SADC EPA, ESA EPA).
+* GSP / GSP+ / EBA groups are NOT expanded: eligibility depends on the country and the product section, and the sheet
+  does not list members. Compound or specific duties and quota-only preferences are skipped.
+"""
+from __future__ import annotations
+
+import argparse
+import re
+import subprocess
+import tempfile
+import zipfile
+from datetime import date, datetime
+from pathlib import Path
+import xml.etree.ElementTree as ET
+
+from sqlalchemy import delete, insert
+
+from app.db.database import Base, SessionLocal, engine
+from app.db.models import DataSource, PreferentialTariff
+
+NS = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+SHEET = "Duties Import 01-99.xlsx"
+REPO = "rousseauxy/taric-opendata"
+
+GROUPS: dict[str, set[str]] = {
+    "5500": {"AR", "BR", "PY", "UY"},  # Mercosur
+    "2200": {"CR", "SV", "GT", "HN", "NI", "PA"},  # Central America
+    "2012": {"IS", "LI", "NO"}, "2014": {"IS"},  # EEA
+    "1098": {"AL", "BA", "ME", "MK", "XK", "RS"},  # Western Balkans (stated in the area description)
+    "1033": {"AG", "BS", "BB", "BZ", "DM", "DO", "GD", "GY", "HT", "JM", "KN", "LC", "VC", "SR", "TT"},  # CARIFORUM
+    "1035": {"BW", "LS", "MZ", "NA", "ZA", "SZ"},  # SADC EPA
+    "1034": {"MG", "MU", "SC", "ZW", "KM"},  # Eastern and Southern Africa EPA
+}
+ALIASES = {"XS": "RS"}  # TARIC's code for Serbia
+
+
+def parse_pct(duty: str) -> float | None:
+    m = re.fullmatch(r"\s*([\d.]+)\s*%\s*", duty or "")
+    return float(m.group(1)) if m else None
+
+
+def active(start: str, end: str, today: date) -> bool:
+    d = lambda s: datetime.strptime(s, "%d-%m-%Y").date()
+    return (not start or d(start) <= today) and (not end or d(end) >= today)
+
+
+def iter_rows(xlsx: Path):
+    with zipfile.ZipFile(xlsx) as z, z.open("xl/worksheets/sheet1.xml") as f:
+        first = True
+        for _, el in ET.iterparse(f):
+            if el.tag != NS + "row":
+                continue
+            cells = {}
+            for c in el:
+                col = re.match(r"[A-Z]+", c.get("r")).group(0)
+                t = c.find(f"{NS}is/{NS}t")
+                cells[col] = (t.text or "") if t is not None else ""
+            el.clear()
+            if first:
+                first = False
+                continue
+            yield cells
+
+
+def build(rows, today: date) -> tuple[dict[tuple[str, str], list[float]], dict[str, int]]:
+    """{(exporter_iso2, hs6): [duty% per active national line]} and counts of what was left out."""
+    mfn: dict[str, float] = {}
+    pref: dict[tuple[str, str], float] = {}  # (exporter, hs10) -> lowest active preferential rate
+    skipped = {"compound_or_specific": 0, "group_not_modelled": 0}
+    for r in rows:
+        code, kind = r.get("L"), r.get("K", "")
+        if code not in ("103", "142") or not active(r.get("D", ""), r.get("E", ""), today):
+            continue
+        hs10 = r["A"]
+        pct = parse_pct(r.get("J", ""))
+        if pct is None:
+            skipped["compound_or_specific"] += 1
+            continue
+        if code == "103":
+            mfn[hs10] = min(pct, mfn.get(hs10, pct))
+            continue
+        if kind in GROUPS:
+            members = GROUPS[kind]
+        elif len(kind) == 2 and kind.isalpha():
+            members = {ALIASES.get(kind, kind)}
+        else:
+            skipped["group_not_modelled"] += 1
+            continue
+        for iso in members:
+            pref[(iso, hs10)] = min(pct, pref.get((iso, hs10), pct))
+    by_lane: dict[tuple[str, str], list[float]] = {}
+    for (iso, hs10), pct in pref.items():
+        by_lane.setdefault((iso, hs10[:6]), []).append(pct)
+    return by_lane, skipped
+
+
+def load(db, by_lane: dict[tuple[str, str], list[float]]) -> int:
+    db.execute(delete(PreferentialTariff).where(PreferentialTariff.importer_iso2 == "EU"))
+    now, year = date.today().isoformat(), date.today().year
+    rows = [{"importer_iso2": "EU", "exporter_iso2": iso, "hs_code": hs6, "year": year, "tariff_type": "PREF",
+             "avg_pct": round(sum(v) / len(v), 2), "min_pct": min(v), "max_pct": max(v), "source_id": "EU_TARIC", "retrieved_at": now}
+            for (iso, hs6), v in by_lane.items()]
+    for i in range(0, len(rows), 20_000):
+        db.execute(insert(PreferentialTariff), rows[i:i + 20_000])
+    if not db.query(DataSource).filter(DataSource.id == "EU_TARIC").first():
+        db.add(DataSource(id="EU_TARIC", name="EU TARIC preferential duties (DG TAXUD)", source_type="tariffs",
+                          license="EU reuse policy (Decision 2011/833/EU)", retrieved_at=now, status="official"))
+    db.commit()
+    return len(rows)
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--zip", type=Path)
+    ap.add_argument("--download", action="store_true")
+    a = ap.parse_args()
+    tmp = Path(tempfile.mkdtemp(prefix="taric_"))
+    zpath = a.zip
+    if a.download:
+        tag = f"eu-{date.today():%Y-%m}"
+        subprocess.run(["gh", "release", "download", tag, "-R", REPO, "-p", "eu-taric-*.zip", "-D", str(tmp)], check=True)
+        zpath = next(tmp.glob("eu-taric-*.zip"))
+    if not zpath:
+        ap.error("give --zip or --download")
+    with zipfile.ZipFile(zpath) as z:
+        z.extract(SHEET, tmp)
+    by_lane, skipped = build(iter_rows(tmp / SHEET), date.today())
+    Base.metadata.create_all(bind=engine)
+    with SessionLocal() as db:
+        n = load(db, by_lane)
+    print(f"{n:,} EU preferential lanes loaded for {len({k[0] for k in by_lane})} exporters; left out: {skipped}")
+
+
+if __name__ == "__main__":
+    main()

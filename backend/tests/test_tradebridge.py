@@ -1680,3 +1680,35 @@ def test_wits_reporter_codes_are_zero_padded():
     assert wits.wits_code("AU", "36") == "036" and wits.wits_code("BR", "076") == "076" and wits.wits_code("AF", "4") == "004"
     assert wits.wits_code("IN", "356") == "356" and wits.wits_code("US", "842") == "840"
     assert wits.wits_code("CH", "757") == "756" and wits.wits_code("NO", "579") == "578"
+
+
+def test_eu_taric_rows_are_parsed_expanded_and_used_for_every_member_state(test_db_engine):
+    from datetime import date
+
+    from sqlalchemy.orm import sessionmaker
+
+    from app.services import landed_cost
+    from scripts.ingest_eu_taric import build, load, parse_pct
+
+    def row(hs, kind, origin, duty, start="01-01-2020", end=""):
+        return {"A": hs, "L": kind, "K": origin, "J": duty, "D": start, "E": end}
+
+    rows = [row("8703230000", "103", "1011", "10.000 % "),
+            row("8703230000", "142", "JP", "0.000 % "), row("8703230000", "142", "JP", "4.000 % "),  # lowest active wins
+            row("8703230000", "142", "5500", "2.500 % "),  # Mercosur expands to its members
+            row("8703230000", "142", "2020", "3.000 % "),  # GSP: members not listed, not guessed
+            row("8703230000", "142", "SG", "3.000 % + 2 EUR", ), row("8703230000", "142", "KR", "0.000 %", end="01-01-2021")]  # compound / expired
+    by_lane, skipped = build(rows, date(2026, 12, 22))
+    assert by_lane[("JP", "870323")] == [0.0] and by_lane[("BR", "870323")] == [2.5] and ("AR", "870323") in by_lane
+    assert ("SG", "870323") not in by_lane and ("KR", "870323") not in by_lane
+    assert skipped == {"compound_or_specific": 1, "group_not_modelled": 1} and parse_pct("6.5 %") == 6.5 and parse_pct("MIN 1 %") is None
+
+    db = sessionmaker(bind=test_db_engine)()
+    try:
+        load(db, by_lane)
+        for member in ("DE", "FR", "IT"):
+            got = landed_cost._lane_preference(db, "JP", member, "870323")
+            assert (got.source_id, got.avg_pct) == ("EU_TARIC", 0.0)
+        assert landed_cost._lane_preference(db, "IN", "DE", "870323") is None or landed_cost._lane_preference(db, "IN", "DE", "870323").source_id != "EU_TARIC"
+    finally:
+        db.close()

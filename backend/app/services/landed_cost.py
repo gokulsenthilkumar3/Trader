@@ -42,6 +42,14 @@ def _is_schedule_active_on(effective_from: str | None, effective_to: str | None,
 
 def _lane_preference(db: Session, origin: str, dest: str, hs_code: str) -> PreferentialTariff | None:
     """Lane (importer, exporter, HS6) tariff from WITS, cached incl. 'no preference' outcomes."""
+    from app.services.wits import EU27
+
+    if dest in EU27:  # the EU applies one tariff: official TARIC preferences (all 27 member states)
+        eu = (db.query(PreferentialTariff)
+              .filter(PreferentialTariff.importer_iso2 == "EU", PreferentialTariff.exporter_iso2 == origin,
+                      PreferentialTariff.hs_code == hs_code).first())
+        if eu:
+            return eu
     cached = (
         db.query(PreferentialTariff)
         .filter(PreferentialTariff.importer_iso2 == dest, PreferentialTariff.exporter_iso2 == origin,
@@ -138,7 +146,7 @@ def _resolve_effective_tariff_with_meta(
                 pref = _lane_preference(db, origin.upper(), dest.upper(), hs_code)
                 if pref and pref.tariff_type == "PREF" and pref.avg_pct is not None and pref.avg_pct < effective:
                     effective = pref.avg_pct
-                    agreement_name = {"UK_TRADE_TARIFF": "Preferential scheme (UK Global Tariff, gov.uk)",
+                    agreement_name = {"EU_TARIC": "Preferential tariff (EU TARIC, DG TAXUD)", "UK_TRADE_TARIFF": "Preferential scheme (UK Global Tariff, gov.uk)",
                                       "US_HTS_USITC": "Preferential programme (US HTS special column, USITC)"}.get(
                         pref.source_id, "Preferential scheme (per WITS/TRAINS lane data)")
                     agreement_status = "in_force"

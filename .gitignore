@@ -41,3 +41,8 @@ Thumbs.db
 *.db-shm
 *.db-journal
 .probe*.mjs
+
+# SQLite sidecar files
+*.db-shm
+*.db-wal
+*.db-journal
