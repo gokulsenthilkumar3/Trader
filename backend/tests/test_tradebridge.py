@@ -1488,3 +1488,10 @@ def test_link_secret_is_independent_of_the_jwt_secret(monkeypatch):
 
     with pytest.raises(HTTPException):
         read_invite_token(tok)
+
+
+def test_landed_cost_warns_when_no_preferential_data_exists_for_the_destination():
+    with TestClient(app) as client:
+        r = client.post("/v1/landed-cost/calculate", json={"origin_country": "IN", "destination_country": "AE", "hs_code": "850152", "quantity": 100,
+                                                          "unit_factory_cost_usd": 50, "unit_weight_kg": 5, "incoterm": "CIF"}).json()
+        assert any("No preferential-tariff data on file for AE" in w for w in r["warnings"])

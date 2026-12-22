@@ -384,6 +384,16 @@ def calculate_landed_cost(db: Session, req: LandedCostRequest) -> LandedCostResp
             "Estimated, not quoted: " + "; ".join(estimated) + ". Enter your forwarder/broker quotes to replace these before committing to a price."
         )
 
+    if req.apply_preferential_fta and not ag_name:
+        from app.db.models import PreferentialPartner
+
+        covered = request_memo(db, ("pref-cov", dest), lambda: db.query(PreferentialPartner.importer_iso2).filter(PreferentialPartner.importer_iso2 == dest).first() is not None)
+        if not covered:
+            warnings.append(
+                f"No preferential-tariff data on file for {dest}. The duty shown is the standard (MFN) rate; if a trade agreement between "
+                f"{origin} and {dest} applies, the real duty may be lower. Ask your customs broker for the preferential rate and certificate-of-origin rules."
+            )
+
     # Recoverable import VAT is a cash-flow item, NEVER added into total_landed_cost_usd
     recoverable_vat_total = round((cif_total + customs_duty_total) * (vat_pct / 100.0), 2)
 
