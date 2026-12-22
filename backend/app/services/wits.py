@@ -22,11 +22,11 @@ EU27 = {
     "IT", "LV", "LT", "LU", "MT", "NL", "PL", "PT", "RO", "SK", "SI", "ES", "SE",
 }
 EU_REPORTER = "918"
-WITS_CODE_OVERRIDES = {"US": "840"}  # DB holds a non-standard code for the US
+WITS_CODE_OVERRIDES = {"US": "840", "CH": "756", "NO": "578"}  # the DB holds Comtrade-style codes (842, 757, 579) that WITS rejects
 
 
 def wits_code(iso2: str, m49: str) -> str:
-    return WITS_CODE_OVERRIDES.get(iso2, str(int(m49)))
+    return WITS_CODE_OVERRIDES.get(iso2, str(int(m49)).zfill(3))  # WITS needs zero-padded 3-digit codes (036, not 36)
 
 
 @dataclass
