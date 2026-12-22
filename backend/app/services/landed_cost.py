@@ -204,6 +204,26 @@ def resolve_effective_tariff(
     return mfn, eff, ag_name, ag_status, elig
 
 
+def _origin_distance_scale(db: Session, origin: str, dest: str) -> float | None:
+    """Benchmark rates are per destination (calibrated on an India origin); scale by relative distance, bounded 0.4x to 2.5x."""
+    from app.db.models import Country
+    from app.services.routes_service import haversine_km
+
+    def coords(iso2: str):
+        c = request_memo(db, ("coords", iso2), lambda: db.query(Country).filter(Country.iso2 == iso2).first())
+        return (c.latitude, c.longitude) if c and c.latitude is not None and c.longitude is not None else None
+
+    if origin == "IN":
+        return 1.0
+    o, d, ref = coords(origin), coords(dest), coords("IN")
+    if not (o and d and ref):
+        return None
+    base = haversine_km(*ref, *d)
+    if base < 300:
+        return None
+    return max(0.4, min(2.5, haversine_km(*o, *d) / base))
+
+
 def calculate_landed_cost(db: Session, req: LandedCostRequest) -> LandedCostResponse:
     """Calculate landed cost across Incoterms 2020 with ICC 110% CIF insurance and VAT excluded from landed cost."""
     origin = req.origin_country.upper()
@@ -257,6 +277,15 @@ def calculate_landed_cost(db: Session, req: LandedCostRequest) -> LandedCostResp
     else:
         mode_mult = {"SEA_FCL": 1.0, "SEA_LCL": 1.25, "AIR": 4.8}[req.freight_mode]
         freight_rate = FREIGHT_USD_PER_KG_BY_DEST.get(dest, 0.45) * mode_mult
+        scale = _origin_distance_scale(db, origin, dest)
+        if scale is not None and abs(scale - 1.0) > 0.01:
+            freight_rate *= scale
+            warnings.append(
+                f"Freight estimated from the benchmark for {dest}, scaled x{scale:.2f} for the {origin}→{dest} distance "
+                f"relative to the India→{dest} lane the benchmark reflects. Get a forwarder quote before committing."
+            )
+        elif scale is None and origin != "IN":
+            warnings.append(f"Freight benchmark for {dest} reflects an India origin and could not be adjusted for {origin} (no coordinates). Treat as rough.")
         min_freight = 350.0
         freight_src_id = "TRADEBRIDGE_FREIGHT_BENCHMARK"
         freight_date = ""
