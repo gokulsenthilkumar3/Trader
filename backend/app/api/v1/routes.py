@@ -29,6 +29,7 @@ from app.db.database import get_db
 from app.db.models import (
     AlertRule,
     Notification,
+    SanctionsEntry,
     AuditLog,
     Company,
     Country,
@@ -1804,6 +1805,7 @@ def _kyb_snapshot(db: Session, comp: Company) -> dict:
         "valid_until": comp.kyb_valid_until.isoformat() if comp.kyb_valid_until else None,
         "expired": kyb_expired(comp),
         "sanctions_hits": screen_name(db, comp.name),
+        "screening_active": db.query(SanctionsEntry.id).limit(1).first() is not None,
         "sanctions_note": "Name screening against OFAC SDN and UN Security Council lists. A hit needs a human review; no hit is not a clearance.",
         "documents": [{"id": d.id, "category": d.doc_category, "filename": d.filename, "size_bytes": d.size_bytes,
                        "sha256": d.sha256_hex} for d in docs],

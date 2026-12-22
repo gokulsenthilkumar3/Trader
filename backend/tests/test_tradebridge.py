@@ -1502,3 +1502,26 @@ def test_landed_cost_warns_when_no_preferential_data_exists_for_the_destination(
         r = client.post("/v1/landed-cost/calculate", json={"origin_country": "IN", "destination_country": "AE", "hs_code": "850152", "quantity": 100,
                                                           "unit_factory_cost_usd": 50, "unit_weight_kg": 5, "incoterm": "CIF"}).json()
         assert any("No preferential-tariff data on file for AE" in w for w in r["warnings"])
+
+
+def test_kyb_snapshot_reports_whether_sanctions_screening_is_actually_active(test_db_engine):
+    from sqlalchemy.orm import sessionmaker
+
+    from app.db.models import SanctionsEntry
+
+    admin = {"X-Org-Id": "comp_in_kovai_motors", "X-Role": "admin", "X-User-Id": "reviewer"}
+    db = sessionmaker(bind=test_db_engine)()
+    saved = [(e.source, e.source_uid, e.name, e.name_norm, e.programs) for e in db.query(SanctionsEntry).all()]
+    db.query(SanctionsEntry).delete()
+    db.commit()
+    try:
+        with TestClient(app) as client:
+            snap = client.get("/companies/comp_in_kovai_motors/kyb", headers=admin).json()
+            assert snap["screening_active"] is False
+    finally:
+        db.add_all(SanctionsEntry(source=a, source_uid=b, name=c, name_norm=d, programs=e) for a, b, c, d, e in saved)
+        db.add(SanctionsEntry(source="OFAC_SDN", source_uid="9", name="X CORP", name_norm="x corp", programs="T"))
+        db.commit()
+        db.close()
+    with TestClient(app) as client:
+        assert client.get("/companies/comp_in_kovai_motors/kyb", headers=admin).json()["screening_active"] is True
