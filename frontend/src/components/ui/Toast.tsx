@@ -60,10 +60,11 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
             </div>
             <button
               type="button"
+              aria-label="Dismiss notification"
               onClick={() => setItems((prev) => prev.filter((x) => x.id !== t.id))}
               className="rounded p-0.5 text-[var(--muted)] hover:text-[var(--ink)]"
             >
-              <X className="h-3.5 w-3.5" />
+              <X className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
           </div>
         ))}
