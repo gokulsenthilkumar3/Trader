@@ -446,6 +446,10 @@ class TradeOrder(Base):
     payment_terms: Mapped[str] = mapped_column(String(64), default="30% Advance / 70% L/C at Sight")
     documents_checklist: Mapped[dict] = mapped_column(JSON, default=dict)
     status: Mapped[str] = mapped_column(String(32), default="po_issued")
+    payment_status: Mapped[str] = mapped_column(String(16), default="unpaid", server_default="unpaid")  # unpaid|declared|part_paid|paid
+    payment_reference: Mapped[str] = mapped_column(String(120), default="", server_default="")
+    payment_declared_usd: Mapped[float] = mapped_column(Float, default=0.0, server_default="0")
+    payment_received_usd: Mapped[float] = mapped_column(Float, default=0.0, server_default="0")
     order_month: Mapped[str] = mapped_column(String(16), default="2026-12")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 

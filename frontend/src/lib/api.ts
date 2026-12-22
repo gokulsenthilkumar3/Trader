@@ -619,6 +619,10 @@ export const api = {
   listNotifications: () =>
     request<{ unread: number; items: { id: string; kind: string; title: string; body: string; link: string; created_at: string; read: boolean }[] }>("/notifications"),
   markNotificationsRead: () => request<{ marked: number }>("/notifications/read-all", { method: "POST" }),
+  declarePayment: (id: string, amount_usd: number, reference: string) =>
+    request<{ id: string; payment_status: string }>(`/orders/${encodeURIComponent(id)}/payment/declare`, { method: "POST", body: JSON.stringify({ amount_usd, reference }) }),
+  confirmPayment: (id: string, received_usd: number) =>
+    request<{ id: string; payment_status: string }>(`/orders/${encodeURIComponent(id)}/payment/confirm`, { method: "POST", body: JSON.stringify({ received_usd }) }),
   getKyb: (companyId: string) => request<KybSnapshot>(`/companies/${encodeURIComponent(companyId)}/kyb`),
   submitKyb: (companyId: string) => request<KybSnapshot>(`/companies/${encodeURIComponent(companyId)}/kyb/submit`, { method: "POST" }),
   kybQueue: () => request<KybSnapshot[]>("/admin/kyb/queue"),

@@ -126,6 +126,16 @@ export function OrdersTab() {
     onError: (e: Error) => toast({ title: "Could not change the order", description: e.message, tone: "error" }),
   });
 
+  const paymentMutation = useMutation({
+    mutationFn: (v: { orderId: string; kind: "declare" | "confirm"; amount: number; reference?: string }) =>
+      v.kind === "declare" ? api.declarePayment(v.orderId, v.amount, v.reference ?? "") : api.confirmPayment(v.orderId, v.amount),
+    onSuccess: (res) => {
+      toast({ title: `Payment recorded: order ${res.id} is ${res.payment_status.replace(/_/g, " ")}`, tone: "success" });
+      void queryClient.invalidateQueries({ queryKey: ["orders"] });
+    },
+    onError: (e: Error) => toast({ title: "Payment not recorded", description: e.message, tone: "error" }),
+  });
+
   const updateDocMutation = useMutation({
     mutationFn: ({
       orderId,
@@ -395,6 +405,43 @@ export function OrdersTab() {
                   {(order.status === "cancelled" || order.status === "disputed") && (
                     <div className="mt-3 rounded-lg border border-[#D6564A]/35 bg-[#D6564A]/10 px-3 py-2 text-[12px] text-[#B83B30]">
                       This order is {order.status}. {order.status === "disputed" ? "It is frozen until a TradeBridge reviewer resolves it." : "No further steps are possible."}
+                    </div>
+                  )}
+                  {order.status !== "cancelled" && (
+                    <div className="mt-3 flex flex-wrap items-center gap-2 text-[12px]">
+                      <Badge tone={order.payment_status === "paid" ? "positive" : order.payment_status === "unpaid" ? "neutral" : "blue"}>
+                        Payment: {(order.payment_status ?? "unpaid").replace(/_/g, " ")}
+                      </Badge>
+                      {(order.payment_declared_usd ?? 0) > 0 && (
+                        <span className="text-[var(--muted)]">
+                          declared ${order.payment_declared_usd?.toLocaleString()} · received ${(order.payment_received_usd ?? 0).toLocaleString()} of ${order.total_contract_value_usd.toLocaleString()}
+                        </span>
+                      )}
+                      {order.buyer_company_id === activeOrgId && order.payment_status !== "paid" && order.status !== "disputed" && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => {
+                            const amt = Number(window.prompt("Amount you sent (USD)?", String(order.total_contract_value_usd - (order.payment_declared_usd ?? 0))));
+                            const ref = amt > 0 ? window.prompt("Bank transfer / L-C reference (so the supplier can match it)?") : null;
+                            if (amt > 0 && ref && ref.trim().length >= 3) paymentMutation.mutate({ orderId: order.id, kind: "declare", amount: amt, reference: ref.trim() });
+                          }}
+                        >
+                          Declare payment sent
+                        </Button>
+                      )}
+                      {order.supplier_company_id === activeOrgId && (order.payment_declared_usd ?? 0) > 0 && order.payment_status !== "paid" && order.status !== "disputed" && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => {
+                            const amt = Number(window.prompt("Total amount received in your account so far (USD)?", String(order.payment_declared_usd)));
+                            if (amt > 0) paymentMutation.mutate({ orderId: order.id, kind: "confirm", amount: amt });
+                          }}
+                        >
+                          Confirm payment received
+                        </Button>
+                      )}
                     </div>
                   )}
                   {["po_issued", "coo_in_progress", "shipped"].includes(order.status) && (
