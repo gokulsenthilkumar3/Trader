@@ -1,0 +1,71 @@
+import { expect, test } from "@playwright/test";
+import type { Page } from "@playwright/test";
+
+async function signIn(page: Page) {
+  await page.getByRole("button", { name: "Open organization profile and desk preferences" }).click();
+  await page.getByRole("button", { name: /Sign in/i }).first().click();
+  await page.getByLabel("Work email").fill("exporter@kovai.in");
+  await page.getByLabel("Password").fill(process.env.TRADEBRIDGE_DEMO_PASSWORD ?? "");
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await expect(page.getByText(/Signed in as/i).first()).toBeVisible({ timeout: 20_000 });
+}
+
+/** Visible form controls and buttons that a screen reader would announce with no name. */
+async function unnamedControls(page: Page): Promise<string[]> {
+  return page.evaluate(() => {
+    const out: string[] = [];
+    const visible = (el: Element) => {
+      const r = (el as HTMLElement).getBoundingClientRect();
+      const s = getComputedStyle(el as HTMLElement);
+      return r.width > 0 && r.height > 0 && s.visibility !== "hidden" && s.display !== "none";
+    };
+    const nameOf = (el: HTMLElement): string => {
+      const labelledby = el.getAttribute("aria-labelledby");
+      if (labelledby) return labelledby.split(/\s+/).map((id) => document.getElementById(id)?.textContent ?? "").join(" ").trim();
+      return (
+        el.getAttribute("aria-label") ||
+        (el as HTMLInputElement).labels?.[0]?.textContent ||
+        el.getAttribute("title") ||
+        el.getAttribute("placeholder") ||
+        el.textContent ||
+        ""
+      ).trim();
+    };
+    document.querySelectorAll<HTMLElement>("input:not([type=hidden]):not([type=file]), select, textarea, button, a[href]").forEach((el) => {
+      if (!visible(el)) return;
+      if (!nameOf(el)) out.push(`${el.tagName.toLowerCase()} ${el.className.toString().slice(0, 60)}`);
+    });
+    return out;
+  });
+}
+
+test.describe("Accessibility basics and new panels", () => {
+  test("Opportunities: your-numbers form, outlook panel and routes have named controls", async ({ page }) => {
+    await page.goto("/?tab=opportunities", { waitUntil: "domcontentloaded" });
+    await expect(page.getByText("Your numbers")).toBeVisible({ timeout: 30_000 });
+    await page.getByPlaceholder("e.g. 12.50").fill("9");
+    await page.getByRole("button", { name: "Apply" }).click();
+    await expect(page.getByText(/Margins use your cost of \$9/)).toBeVisible();
+    await expect(page.getByText(/Past, present & outlook/)).toBeVisible({ timeout: 30_000 });
+    expect(await unnamedControls(page)).toEqual([]);
+  });
+
+  test("Landed cost shows transport options with the method caveat", async ({ page }) => {
+    await page.goto("/?tab=landed-cost", { waitUntil: "domcontentloaded" });
+    await expect(page.getByText(/Transport options/)).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByText("Not modelled").first()).toBeVisible();
+    await expect(page.getByText(/Indicative only/)).toBeVisible();
+  });
+
+  test("Signed-in: notification bell, KYB and team panels render and are labelled", async ({ page }) => {
+    await page.goto("/integrations", { waitUntil: "domcontentloaded" });
+    await signIn(page);
+    await expect(page.getByRole("button", { name: /^Notifications/ })).toBeVisible();
+    await expect(page.getByText("Business verification (KYB)")).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Team" })).toBeVisible();
+    await page.getByRole("button", { name: /^Notifications/ }).click();
+    await expect(page.getByText(/Nothing yet\.|Mark all read/).first()).toBeVisible();
+    await page.keyboard.press("Escape");
+    expect(await unnamedControls(page)).toEqual([]);
+  });
+});
