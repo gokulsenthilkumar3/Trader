@@ -5,7 +5,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Badge, Panel } from "@/components/ui";
 import { api } from "@/lib/api";
 
-/** Indicative sea / air options for a lane. Road and rail are shown as "not modelled", never invented. */
+/** Indicative sea / air options for a lane. Road is offered only across a shared land border; rail is not modelled, never invented. */
 export function RouteOptionsPanel({ origin, destination }: { origin: string; destination: string }) {
   const q = useQuery({
     queryKey: ["route-options", origin, destination],
@@ -29,7 +29,7 @@ export function RouteOptionsPanel({ origin, destination }: { origin: string; des
               <div key={o.mode} className={`rounded-xl border border-[var(--line)] p-3 ${o.available ? "" : "opacity-70"}`}>
                 <div className="flex items-center justify-between">
                   <span className="text-[13px] font-semibold text-[var(--ink)]">{o.label}</span>
-                  {!o.available && <Badge tone="neutral">Not modelled</Badge>}
+                  {!o.available && <Badge tone="neutral">{o.mode === "ROAD" ? "No direct road route" : "Not modelled"}</Badge>}
                 </div>
                 {o.available && o.transit_days && (
                   <div className="mt-1 text-[12.5px] text-[var(--ink)]">

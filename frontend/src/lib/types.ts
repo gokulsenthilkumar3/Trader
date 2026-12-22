@@ -386,6 +386,16 @@ export interface LandedCostScenariosResponse {
   }[];
 }
 
+export interface DataFreshnessItem {
+  dataset: string;
+  source_id: string;
+  as_of: string | null;
+  age_days: number | null;
+  refresh_every_days: number;
+  status: "fresh" | "stale" | "missing";
+  reload_with: string;
+}
+
 export interface DataSourceItem {
   id: string;
   name: string;

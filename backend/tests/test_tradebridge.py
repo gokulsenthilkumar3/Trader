@@ -1157,7 +1157,7 @@ def test_route_options_are_indicative_and_flag_landlocked_and_missing_modes(test
         assert 5500 < d["great_circle_km"] < 6300
         assert sea["transit_days"]["min"] > air["transit_days"]["max"]  # sea is slower than air
         assert air["transit_days"]["min"] >= 2
-        assert land["available"] is False and "Not modelled" in land["notes"][0]
+        assert land["mode"] == "ROAD" and land["available"] is False and "do not share a land border" in land["notes"][0]
         assert "Indicative" in d["method"]
         ch = client.get("/v1/routes/options?origin=IN&destination=CH").json()
         assert ch["destination"]["landlocked"] is True and "no coast" in ch["options"][0]["notes"][0]
@@ -1680,3 +1680,222 @@ def test_wits_reporter_codes_are_zero_padded():
     assert wits.wits_code("AU", "36") == "036" and wits.wits_code("BR", "076") == "076" and wits.wits_code("AF", "4") == "004"
     assert wits.wits_code("IN", "356") == "356" and wits.wits_code("US", "842") == "840"
     assert wits.wits_code("CH", "757") == "756" and wits.wits_code("NO", "579") == "578"
+    assert wits.wits_code("PA", "590") == "591" and wits.wits_code("RS", "688") == "891" and wits.wits_code("ET", "230") == "231" and wits.wits_code("KN", "658") == "659"
+
+
+def test_eu_taric_rows_are_parsed_expanded_and_used_for_every_member_state(test_db_engine):
+    from datetime import date
+
+    from sqlalchemy.orm import sessionmaker
+
+    from app.services import landed_cost
+    from scripts.ingest_eu_taric import build, load, parse_pct
+
+    def row(hs, kind, origin, duty, start="01-01-2020", end=""):
+        return {"A": hs, "L": kind, "K": origin, "J": duty, "D": start, "E": end}
+
+    rows = [row("8703230000", "103", "1011", "10.000 % "),
+            row("8703230000", "142", "JP", "0.000 % "), row("8703230000", "142", "JP", "4.000 % "),  # lowest active wins
+            row("8703230000", "142", "5500", "2.500 % "),  # Mercosur expands to its members
+            row("8703230000", "142", "2020", "3.000 % "),  # GSP: members not listed, not guessed
+            row("8703230000", "142", "SG", "3.000 % + 2 EUR", ), row("8703230000", "142", "KR", "0.000 %", end="01-01-2021")]  # compound / expired
+    by_lane, skipped = build(rows, date(2026, 12, 22), {"IN": ["8703"]})
+    assert by_lane[("JP", "870323")] == [0.0] and by_lane[("BR", "870323")] == [2.5] and ("AR", "870323") in by_lane
+    assert ("SG", "870323") not in by_lane and ("KR", "870323") not in by_lane
+    assert ("IN", "870323") not in by_lane  # the Commission excludes cars from India's GSP
+    assert skipped == {"compound_or_specific": 1, "group_not_modelled": 1} and parse_pct("6.5 %") == 6.5 and parse_pct("MIN 1 %") is None
+
+    db = sessionmaker(bind=test_db_engine)()
+    try:
+        load(db, by_lane)
+        for member in ("DE", "FR", "IT"):
+            got = landed_cost._lane_preference(db, "JP", member, "870323")
+            assert (got.source_id, got.avg_pct) == ("EU_TARIC", 0.0)
+        assert landed_cost._lane_preference(db, "IN", "DE", "870323") is None or landed_cost._lane_preference(db, "IN", "DE", "870323").source_id != "EU_TARIC"
+    finally:
+        db.close()
+
+
+def test_territories_inside_a_customs_area_use_the_parent_tariff_and_say_so():
+    from app.services import landed_cost as lc
+
+    assert lc.customs_area("pr") == "US" and lc.customs_area("GF") == "FR" and lc.customs_area("IM") == "GB" and lc.customs_area("DE") == "DE"
+    assert all(v not in lc.CUSTOMS_AREA_OF for v in lc.CUSTOMS_AREA_OF.values())  # no chains
+
+
+def _census_line(hs10, cty, **v):
+    from scripts.ingest_us_freight import F
+
+    line = list((hs10 + cty).ljust(688))
+    for key, (a, b) in F.items():
+        line[a:b] = str(v.get(key, 0)).rjust(15)
+    return "".join(line)
+
+
+def test_census_import_charges_become_observed_freight_per_kg_and_override_the_benchmark_for_us_lanes(test_db_engine):
+    from sqlalchemy.orm import sessionmaker
+
+    from app.db.models import Country, ObservedFreight
+    from scripts.ingest_us_freight import aggregate, rows_from
+
+    lines = [_census_line("8501520020", "5330", ves_val=900_000, ves_wgt=30_000, ves_cha=45_000, air_val=1000, air_wgt=50, air_cha=300),
+             _census_line("8501520040", "5330", ves_val=100_000, ves_wgt=10_000, ves_cha=5_000),
+             _census_line("8501520020", "9999", ves_val=500, ves_wgt=5, ves_cha=5)]  # unknown country code: dropped
+    rows = list(rows_from(aggregate(lines, {"5330": "IN"}), 2025))
+    sea = next(r for r in rows if r["mode"] == "SEA")
+    assert sea["origin_iso2"] == "IN" and sea["hs_code"] == "850152" and sea["usd_per_kg"] == 1.25  # 50,000 charges / 40,000 kg
+    assert sea["charges_pct_of_value"] == 5.0 and not any(r["mode"] == "AIR" for r in rows)  # 50 kg of air is too thin to trust
+
+    db = sessionmaker(bind=test_db_engine)()
+    db.add(ObservedFreight(origin_iso2="IN", hs_code="850152", mode="SEA", usd_per_kg=1.25, charges_pct_of_value=5.0, weight_kg=40000, value_usd=1_000_000, year=2025))
+    db.add(Country(iso2="US", iso3="USA", m49_code="842", name="United States", flag_emoji="", region="North America", currency="USD", fx_to_usd=1.0, standard_vat_pct=0, applied_tariff_mean_pct=3.0, import_gdp_pct=15, ease_of_entry_score=90, last_updated="2026-12-18")) if not db.get(Country, "US") else None
+    db.commit()
+    db.close()
+    base = {"origin_country": "IN", "destination_country": "US", "hs_code": "850152", "quantity": 100, "unit_factory_cost_usd": 100, "unit_weight_kg": 10}
+    with TestClient(app) as client:
+        res = client.post("/v1/landed-cost/calculate", json=base).json()
+        assert any("observed 2025 average for US imports" in w and "$1.25/kg" in w for w in res["warnings"])
+        assert not any("benchmark estimate" in w for w in res["warnings"])
+
+
+def test_origin_distance_scaling_uses_the_measured_elasticity_not_proportionality(test_db_engine):
+    from sqlalchemy.orm import sessionmaker
+
+    from app.db.models import Country
+    from app.services import landed_cost as lc
+    from app.services.routes_service import haversine_km
+
+    assert lc.DISTANCE_ELASTICITY == {"SEA": 0.25, "AIR": 0.33}
+    db = sessionmaker(bind=test_db_engine)()
+    try:
+        for iso, lat, lon in (("IN", 28.6, 77.2), ("GB", 51.5, -0.1)):
+            db.query(Country).filter(Country.iso2 == iso).update({"latitude": lat, "longitude": lon})
+        db.add(Country(iso2="ZZ", iso3="ZZZ", m49_code="999", name="Farland", flag_emoji="", region="x", currency="USD", fx_to_usd=1.0, standard_vat_pct=0,
+                       applied_tariff_mean_pct=0, import_gdp_pct=0, ease_of_entry_score=0, last_updated="", latitude=-40.0, longitude=170.0))
+        db.commit()
+        ratio = haversine_km(-40.0, 170.0, 51.5, -0.1) / haversine_km(28.6, 77.2, 51.5, -0.1)
+        sea, air = lc._origin_distance_scale(db, "ZZ", "GB", "SEA"), lc._origin_distance_scale(db, "ZZ", "GB", "AIR")
+        assert abs(sea - min(1.8, ratio ** 0.25)) < 1e-9 and abs(air - min(1.8, ratio ** 0.33)) < 1e-9
+        assert 1.0 < sea < ratio and sea < air  # far less than proportional; air a little steeper
+    finally:
+        db.close()
+
+
+def test_data_freshness_flags_missing_stale_and_fresh_datasets(test_db_engine):
+    from datetime import date
+
+    from sqlalchemy.orm import sessionmaker
+
+    from app.db.models import DataSource
+    from app.services.data_freshness import freshness, parse_as_of
+
+    assert parse_as_of("2025") == date(2025, 12, 31) and parse_as_of("2026-12-22 06:12:32") == date(2026, 12, 22) and parse_as_of("n/a") is None
+    db = sessionmaker(bind=test_db_engine)()
+    try:
+        db.merge(DataSource(id="SANCTIONS_LISTS", name="s", source_type="sanctions", license="x", retrieved_at="2026-11-01", status="official"))
+        db.merge(DataSource(id="EU_TARIC", name="t", source_type="tariffs", license="x", retrieved_at="2026-12-20", status="official"))
+        db.commit()
+        by = {i["source_id"]: i for i in freshness(db, date(2026, 12, 22))}
+        assert by["SANCTIONS_LISTS"]["status"] == "stale" and by["SANCTIONS_LISTS"]["age_days"] == 51
+        assert by["EU_TARIC"]["status"] == "fresh" and by["US_CENSUS_IMPORT_CHARGES"]["status"] in ("missing", "fresh")
+    finally:
+        db.close()
+    with TestClient(app) as client:
+        body = client.get("/data-freshness").json()
+        assert "SANCTIONS_LISTS" in {i["source_id"] for i in body["items"]} and body["stale"]
+
+
+def test_uk_and_eu_sanctions_list_parsers_keep_entities_and_reject_entity_declarations():
+    import pytest
+
+    from scripts.ingest_sanctions_lists import eu_entries, uk_entries
+
+    uk = b"""<Designations><Designation><UniqueID>RUS1</UniqueID><RegimeName>Russia</RegimeName><IndividualEntityShip>Entity</IndividualEntityShip>
+    <Names><Name><Name6>SOVKOMBANK</Name6><NameType>Primary Name</NameType></Name><Name><Name6>Sovcom Bank</Name6><NameType>Alias</NameType></Name></Names></Designation>
+    <Designation><UniqueID>P1</UniqueID><IndividualEntityShip>Individual</IndividualEntityShip><Names><Name><Name6>Some Person</Name6><NameType>Primary Name</NameType></Name></Names></Designation></Designations>"""
+    got = uk_entries(uk)
+    assert [(e["name"], e["alias"], e["programs"]) for e in got] == [("SOVKOMBANK", False, "Russia"), ("Sovcom Bank", True, "Russia")]
+
+    eu = b"""<export xmlns="http://eu.europa.ec/fpi/fsd/export"><sanctionEntity euReferenceNumber="EU.1.1" logicalId="1"><regulation programme="UKR"/>
+    <subjectType code="enterprise" classificationCode="E"/><nameAlias wholeName="Wagner Group"/><nameAlias wholeName="wagner group"/><nameAlias wholeName="Groupe Wagner"/></sanctionEntity>
+    <sanctionEntity logicalId="2"><subjectType code="person" classificationCode="P"/><nameAlias wholeName="A Person"/></sanctionEntity></export>"""
+    got = eu_entries(eu)
+    assert [(e["name"], e["alias"], e["programs"]) for e in got] == [("Wagner Group", False, "UKR"), ("Groupe Wagner", True, "UKR")]  # person skipped, duplicate dropped
+
+    with pytest.raises(SystemExit):
+        uk_entries(b'<!DOCTYPE x [<!ENTITY a "b">]><Designations/>')
+
+
+def test_us_destination_warns_that_additional_duties_are_not_included(test_db_engine):
+    from sqlalchemy.orm import sessionmaker
+
+    from app.db.models import Country
+
+    db = sessionmaker(bind=test_db_engine)()
+    if not db.get(Country, "US"):
+        db.add(Country(iso2="US", iso3="USA", m49_code="842", name="United States", flag_emoji="", region="North America", currency="USD", fx_to_usd=1.0,
+                       standard_vat_pct=0, applied_tariff_mean_pct=3.0, import_gdp_pct=15, ease_of_entry_score=90, last_updated="2026-12-18"))
+        db.commit()
+    db.close()
+    base = {"origin_country": "IN", "destination_country": "US", "hs_code": "850152", "quantity": 10, "unit_factory_cost_usd": 100, "unit_weight_kg": 5}
+    with TestClient(app) as client:
+        warnings = client.post("/v1/landed-cost/calculate", json=base).json()["warnings"]
+        assert any("Section 232 and 301" in w and "NOT included" in w for w in warnings)
+        gb = client.post("/v1/landed-cost/calculate", json={**base, "destination_country": "GB"}).json()["warnings"]
+        assert not any("Section 232" in w for w in gb)
+
+
+def test_india_gets_eu_gsp_except_where_the_commission_excludes_it_and_heading_level_rows_expand():
+    from datetime import date
+
+    from scripts.ingest_eu_taric import build, expand, gsp_exclusions, prefix_of
+
+    assert prefix_of("2700000000") == "27" and prefix_of("2519901000") == "25199010" and prefix_of("8501520000") == "850152"
+    assert expand("2700000000", ["270900", "270111", "280100"]) == ["270900", "270111"] and expand("8501520000", None) == ["850152"]
+
+    def row(hs, origin, duty):
+        return {"A": hs, "L": "142", "K": origin, "J": duty, "D": "01-01-2026", "E": ""}
+
+    excl_rows = [{"A": "8501000000", "D": "01-01-2026", "E": "", "I": "2020", "J": "142", "K": "IN"},  # whole heading excluded (graduated)
+                 {"A": "2519901000", "D": "01-01-2026", "E": "", "I": "2020", "J": "142", "K": "IN"},
+                 {"A": "0306000000", "D": "01-01-2026", "E": "", "I": "2020", "J": "142", "K": "PK"}]  # another country: ignored
+    excl = gsp_exclusions(excl_rows, date(2026, 12, 22))
+    assert excl == {"IN": ["8501", "25199010"]}
+    rows = [row("0306170010", "2020", "3.600 % "), row("0306170090", "2020", "4.600 % "),  # two national lines, one HS6: range kept
+            row("8501520000", "2020", "0.000 % "),  # excluded for India
+            row("2519901000", "2020", "0.000 % "),  # excluded
+            row("4202000000", "2020", "1.650 % ")]  # heading-level row expands to the HS6 codes below it
+    by_lane, _ = build(rows, date(2026, 12, 22), excl, ["420222", "420231", "850152"])
+    assert sorted(by_lane[("IN", "030617")]) == [3.6, 4.6]
+    assert by_lane[("IN", "420222")] == [1.65] and by_lane[("IN", "420231")] == [1.65]
+    assert ("IN", "850152") not in by_lane and ("IN", "251990") not in by_lane
+
+
+def test_road_option_exists_only_between_countries_that_share_a_land_border():
+    from scripts.build_country_borders import build
+    from app.services.routes_service import land_borders
+
+    src = [{"cca2": "IN", "cca3": "IND", "borders": ["PAK", "NPL"]}, {"cca2": "PK", "cca3": "PAK", "borders": ["IND"]},
+           {"cca2": "NP", "cca3": "NPL", "borders": ["IND"]}, {"cca2": "LK", "cca3": "LKA", "borders": ["IND"]}]  # LK -> IN is one-sided
+    assert build(src) == {"IN": ["NP", "PK"], "NP": ["IN"], "PK": ["IN"]}
+    borders = land_borders()
+    assert "PK" in borders["IN"] and "LK" not in borders["IN"] and "GB" not in borders["IN"] and "FR" in borders["DE"]
+    assert all(a in borders[b] for a, ns in borders.items() for b in ns)  # symmetric
+
+
+def test_road_option_for_a_neighbour_has_distance_and_transit_time(test_db_engine):
+    from sqlalchemy.orm import sessionmaker
+
+    from app.db.models import Country
+
+    db = sessionmaker(bind=test_db_engine)()
+    if not db.get(Country, "PK"):
+        db.add(Country(iso2="PK", iso3="PAK", m49_code="586", name="Pakistan", flag_emoji="", region="South Asia", currency="PKR", fx_to_usd=0.0036, standard_vat_pct=18,
+                       applied_tariff_mean_pct=10, import_gdp_pct=15, ease_of_entry_score=50, latitude=33.6844, longitude=73.0479, last_updated="2026-12-18"))
+    db.query(Country).filter(Country.iso2 == "IN").update({"latitude": 28.6353, "longitude": 77.225})
+    db.commit()
+    db.close()
+    with TestClient(app) as client:
+        road = client.get("/v1/routes/options?origin=IN&destination=PK").json()["options"][-1]
+        assert road["mode"] == "ROAD" and road["available"] is True and 500 < road["distance_km"] < 1000
+        assert 1 <= road["transit_days"]["min"] < road["transit_days"]["max"] <= 6 and "share a land border" in road["notes"][0]

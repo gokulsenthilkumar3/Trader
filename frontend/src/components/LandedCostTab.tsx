@@ -18,7 +18,7 @@ import {
   inputClass,
   useToast,
 } from "@/components/ui";
-import { api } from "@/lib/api";
+import { api, fieldErrorsOf } from "@/lib/api";
 import { triggerServerExport } from "@/lib/export";
 import { formatMoney, formatProvenance, formatShortDate } from "@/lib/format";
 import type {
@@ -809,7 +809,18 @@ export function LandedCostTab({
         <div className="space-y-5 lg:col-span-7">
           {calcQuery.isError && (
             <div className="flex items-center justify-between rounded-xl border border-[#D6564A]/35 bg-[#D6564A]/10 px-4 py-3 text-[13px] text-[#B83B30]">
-              <span>Landed-cost engine error: {(calcQuery.error as Error).message}</span>
+              <span>
+                Landed-cost engine error: {(calcQuery.error as Error).message}
+                {Object.entries(fieldErrorsOf(calcQuery.error)).length > 0 && (
+                  <ul className="mt-1 list-disc pl-5 text-[12px]">
+                    {Object.entries(fieldErrorsOf(calcQuery.error)).map(([field, msg]) => (
+                      <li key={field}>
+                        <strong>{field.replace(/_/g, " ")}</strong>: {msg}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </span>
               <Button size="sm" onClick={() => void calcQuery.refetch()}>
                 Retry
               </Button>

@@ -68,6 +68,7 @@ export default function IntegrationsPage() {
     refetchInterval: 10_000,
   });
 
+  const freshnessQuery = useQuery({ queryKey: ["data-freshness"], queryFn: api.getDataFreshness });
   const dataSourcesQuery = useQuery({
     queryKey: ["data-sources"],
     queryFn: api.getDataSources,
@@ -536,6 +537,24 @@ export default function IntegrationsPage() {
                     ))}
                   </div>
                 )}
+              </div>
+
+              <div className="space-y-2.5" data-testid="data-freshness">
+                <div className="text-[13px] font-semibold text-[var(--ink)]">Data freshness</div>
+                <div className="space-y-2">
+                  {(freshnessQuery.data?.items ?? []).map((f) => (
+                    <div key={f.source_id} className="flex items-center justify-between gap-2 rounded-xl border border-[var(--line)] bg-[var(--surface)] px-3.5 py-2 text-[12px]">
+                      <div className="min-w-0">
+                        <div className="truncate font-semibold text-[var(--ink)]">{f.dataset}</div>
+                        <div className="text-[11px] text-[var(--muted)]">
+                          {f.as_of ? `As of ${f.as_of} (${f.age_days} days old, refresh every ${f.refresh_every_days})` : "Not loaded"}
+                          {f.status !== "fresh" ? ` · ${f.reload_with}` : ""}
+                        </div>
+                      </div>
+                      <Badge tone={f.status === "fresh" ? "positive" : "risk"}>{f.status}</Badge>
+                    </div>
+                  ))}
+                </div>
               </div>
 
               <div className="space-y-2.5">

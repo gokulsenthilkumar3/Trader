@@ -69,6 +69,7 @@ jobs:
         run: |
           pnpm lint
           pnpm typecheck
+          pnpm test:unit
           pnpm build
 
   e2e:

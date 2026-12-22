@@ -209,7 +209,7 @@ class SanctionsEntry(Base):
     __tablename__ = "sanctions_entries"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    source: Mapped[str] = mapped_column(String(24), index=True)  # OFAC_SDN | UN_SC
+    source: Mapped[str] = mapped_column(String(24), index=True)  # OFAC_SDN | UN_SC | UK_SANCTIONS | EU_FSF
     source_uid: Mapped[str] = mapped_column(String(48))
     name: Mapped[str] = mapped_column(String(400))
     name_norm: Mapped[str] = mapped_column(String(400), index=True)
@@ -632,3 +632,22 @@ class WebhookDelivery(Base):
     http_status: Mapped[int] = mapped_column(Integer, default=0)
     response_snippet: Mapped[str] = mapped_column(String(300), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class ObservedFreight(Base):
+    """Real shipping charges paid on US imports (US Census Bureau merchandise import files): charges and weight by
+    origin country, HS6 and mode. Applies to lanes INTO the United States only."""
+
+    __tablename__ = "observed_freight"
+    __table_args__ = (Index("ix_observed_freight_lane", "origin_iso2", "hs_code", "mode"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    origin_iso2: Mapped[str] = mapped_column(String(2), nullable=False)
+    hs_code: Mapped[str] = mapped_column(String(6), nullable=False)
+    mode: Mapped[str] = mapped_column(String(8), nullable=False)  # SEA | AIR
+    usd_per_kg: Mapped[float] = mapped_column(Float, nullable=False)
+    charges_pct_of_value: Mapped[float] = mapped_column(Float, nullable=False)
+    weight_kg: Mapped[float] = mapped_column(Float, nullable=False)
+    value_usd: Mapped[float] = mapped_column(Float, nullable=False)
+    year: Mapped[int] = mapped_column(Integer, nullable=False)
+    source_id: Mapped[str] = mapped_column(String(32), default="US_CENSUS_IMPORT_CHARGES")

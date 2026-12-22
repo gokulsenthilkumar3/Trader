@@ -53,7 +53,7 @@ test.describe("Accessibility basics and new panels", () => {
   test("Landed cost shows transport options with the method caveat", async ({ page }) => {
     await page.goto("/?tab=landed-cost", { waitUntil: "domcontentloaded" });
     await expect(page.getByText(/Transport options/)).toBeVisible({ timeout: 30_000 });
-    await expect(page.getByText("Not modelled").first()).toBeVisible();
+    await expect(page.getByText("No direct road route").first()).toBeVisible();
     await expect(page.getByText(/Indicative only/)).toBeVisible();
   });
 
@@ -67,5 +67,29 @@ test.describe("Accessibility basics and new panels", () => {
     await expect(page.getByText(/Nothing yet\.|Mark all read/).first()).toBeVisible();
     await page.keyboard.press("Escape");
     expect(await unnamedControls(page)).toEqual([]);
+  });
+
+  test("Orders: the dispute dialog validates inline, closes on Escape and has no unnamed controls", async ({ page }) => {
+    await page.goto("/?tab=orders", { waitUntil: "domcontentloaded" });
+    await signIn(page);
+    await page.getByRole("button", { name: "Raise a dispute" }).first().click();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole("button", { name: "Send dispute" }).click();
+    await expect(dialog.getByRole("alert")).toContainText("Enter at least 5 characters");
+    expect(await unnamedControls(page)).toEqual([]);
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
+  });
+
+  test("Alerts: an invalid destination or threshold is explained next to the field", async ({ page }) => {
+    await page.goto("/integrations", { waitUntil: "domcontentloaded" });
+    await signIn(page);
+    await page.getByLabel("Destination (ISO-2)").fill("G");
+    await expect(page.getByText("Use a 2-letter country code, for example GB.")).toBeVisible();
+    await page.getByLabel("Destination (ISO-2)").fill("GB");
+    await page.getByLabel("Threshold", { exact: true }).fill("abc");
+    await expect(page.getByText("Enter a number, 0 or more.")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Add alert" })).toBeDisabled();
   });
 });

@@ -1449,6 +1449,15 @@ def list_data_sources(db: Session = Depends(get_db)):
     ]
 
 
+@router.get("/data-freshness", tags=["Data Provenance"])
+def data_freshness(db: Session = Depends(get_db)):
+    """Age of every loaded dataset against its refresh interval (report only)."""
+    from app.services.data_freshness import freshness
+
+    items = freshness(db)
+    return {"items": items, "stale": [i["dataset"] for i in items if i["status"] != "fresh"]}
+
+
 @router.get("/tariffs/compare", response_model=list[TariffComparisonItem], tags=["FTA & Tariffs"])
 def compare_tariffs(
     hs_code: str = Query(default="850152"),
