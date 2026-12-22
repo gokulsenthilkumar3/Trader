@@ -126,3 +126,4 @@ TradeBridge does not move money. For each order the buyer records a payment it s
 ## Data freshness
 
 `GET /data-freshness` and the Integrations page show how old each loaded dataset is against its refresh interval (WITS tariffs 400 days, EU TARIC 45, sanctions lists 14, FX 3, US freight 500, BACI 500). `uv run python -m scripts.refresh_all --check` prints the same and exits 1 if anything is stale or missing; `--run` reloads the stale ones that have a loader command. It only reports and reloads; it never edits data on its own.
+* **Road routes:** offered only between countries that share a land border (open `mledoze/countries` data, ODbL; mutual borders only, rebuilt with `scripts.build_country_borders`). Distance is capital-to-capital great circle x 1.3, truck speed 600 km/day plus 1-3 border days; there is no free truck-rate source, so no price is shown. Rail is not modelled and overland routes through third countries are not planned.

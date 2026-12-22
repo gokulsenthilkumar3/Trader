@@ -1157,7 +1157,7 @@ def test_route_options_are_indicative_and_flag_landlocked_and_missing_modes(test
         assert 5500 < d["great_circle_km"] < 6300
         assert sea["transit_days"]["min"] > air["transit_days"]["max"]  # sea is slower than air
         assert air["transit_days"]["min"] >= 2
-        assert land["available"] is False and "Not modelled" in land["notes"][0]
+        assert land["mode"] == "ROAD" and land["available"] is False and "do not share a land border" in land["notes"][0]
         assert "Indicative" in d["method"]
         ch = client.get("/v1/routes/options?origin=IN&destination=CH").json()
         assert ch["destination"]["landlocked"] is True and "no coast" in ch["options"][0]["notes"][0]
@@ -1869,3 +1869,33 @@ def test_india_gets_eu_gsp_except_where_the_commission_excludes_it_and_heading_l
     assert sorted(by_lane[("IN", "030617")]) == [3.6, 4.6]
     assert by_lane[("IN", "420222")] == [1.65] and by_lane[("IN", "420231")] == [1.65]
     assert ("IN", "850152") not in by_lane and ("IN", "251990") not in by_lane
+
+
+def test_road_option_exists_only_between_countries_that_share_a_land_border():
+    from scripts.build_country_borders import build
+    from app.services.routes_service import land_borders
+
+    src = [{"cca2": "IN", "cca3": "IND", "borders": ["PAK", "NPL"]}, {"cca2": "PK", "cca3": "PAK", "borders": ["IND"]},
+           {"cca2": "NP", "cca3": "NPL", "borders": ["IND"]}, {"cca2": "LK", "cca3": "LKA", "borders": ["IND"]}]  # LK -> IN is one-sided
+    assert build(src) == {"IN": ["NP", "PK"], "NP": ["IN"], "PK": ["IN"]}
+    borders = land_borders()
+    assert "PK" in borders["IN"] and "LK" not in borders["IN"] and "GB" not in borders["IN"] and "FR" in borders["DE"]
+    assert all(a in borders[b] for a, ns in borders.items() for b in ns)  # symmetric
+
+
+def test_road_option_for_a_neighbour_has_distance_and_transit_time(test_db_engine):
+    from sqlalchemy.orm import sessionmaker
+
+    from app.db.models import Country
+
+    db = sessionmaker(bind=test_db_engine)()
+    if not db.get(Country, "PK"):
+        db.add(Country(iso2="PK", iso3="PAK", m49_code="586", name="Pakistan", flag_emoji="", region="South Asia", currency="PKR", fx_to_usd=0.0036, standard_vat_pct=18,
+                       applied_tariff_mean_pct=10, import_gdp_pct=15, ease_of_entry_score=50, latitude=33.6844, longitude=73.0479, last_updated="2026-12-18"))
+    db.query(Country).filter(Country.iso2 == "IN").update({"latitude": 28.6353, "longitude": 77.225})
+    db.commit()
+    db.close()
+    with TestClient(app) as client:
+        road = client.get("/v1/routes/options?origin=IN&destination=PK").json()["options"][-1]
+        assert road["mode"] == "ROAD" and road["available"] is True and 500 < road["distance_km"] < 1000
+        assert 1 <= road["transit_days"]["min"] < road["transit_days"]["max"] <= 6 and "share a land border" in road["notes"][0]

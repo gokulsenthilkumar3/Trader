@@ -53,7 +53,7 @@ test.describe("Accessibility basics and new panels", () => {
   test("Landed cost shows transport options with the method caveat", async ({ page }) => {
     await page.goto("/?tab=landed-cost", { waitUntil: "domcontentloaded" });
     await expect(page.getByText(/Transport options/)).toBeVisible({ timeout: 30_000 });
-    await expect(page.getByText("Not modelled").first()).toBeVisible();
+    await expect(page.getByText("No direct road route").first()).toBeVisible();
     await expect(page.getByText(/Indicative only/)).toBeVisible();
   });
 

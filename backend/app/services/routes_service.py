@@ -1,12 +1,16 @@
 """Indicative transport options between two countries, computed from real coordinates.
 
 Honest scope: distances are great-circle between capital coordinates (World Bank), so they are indicative, not port-to-port.
-Sea and air are modelled; road and rail are NOT, because they need a land-border and rail-network dataset we do not hold.
+Sea and air are modelled. Road is offered only between countries that share a land border (open border data); rail is NOT modelled
+(no rail-network dataset) and overland routes through third countries are not planned.
 Every figure carries its method so the UI can say what it is.
 """
 from __future__ import annotations
 
+import json
+from functools import lru_cache
 from math import asin, cos, radians, sin, sqrt
+from pathlib import Path
 
 from sqlalchemy.orm import Session
 
@@ -23,6 +27,15 @@ SEA_PORT_DAYS = (6, 12)  # origin + destination handling, customs, waiting for a
 AIR_CIRCUITY = 1.08
 AIR_KM_PER_DAY = 800.0 * 20  # 800 km/h, but only the flying hours of a day
 AIR_HANDLING_DAYS = (2, 5)
+ROAD_CIRCUITY = 1.30  # roads are longer than the great circle between capitals
+ROAD_KM_PER_DAY = 600.0  # one driver, trucking with rests
+ROAD_BORDER_DAYS = (1, 3)  # customs and queueing at the crossing
+
+
+@lru_cache(maxsize=1)
+def land_borders() -> dict[str, list[str]]:
+    """ISO2 -> neighbouring ISO2 (mutual land borders; mledoze/countries, ODbL)."""
+    return json.loads((Path(__file__).resolve().parents[1] / "data" / "country_borders.json").read_text(encoding="utf-8"))
 
 
 def haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
@@ -34,6 +47,23 @@ def haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
 
 def _days(lo: float, hi: float) -> dict:
     return {"min": round(lo), "max": round(hi)}
+
+
+def _road_option(o: Country, d: Country, km: float) -> dict:
+    if d.iso2 in land_borders().get(o.iso2, []):
+        road_km = km * ROAD_CIRCUITY
+        travel = road_km / ROAD_KM_PER_DAY
+        return {
+            "mode": "ROAD", "label": "Road (truck)", "available": True,
+            "distance_km": round(road_km, -1), "transit_days": _days(travel + ROAD_BORDER_DAYS[0], travel + ROAD_BORDER_DAYS[1]),
+            "benchmark": None,
+            "notes": [f"{o.name} and {d.name} share a land border. Distance is capital-to-capital great circle x 1.3 and can be far off for large countries; "
+                      "rail is not modelled. Ask a forwarder for a truck quote, there is no free rate source."],
+        }
+    return {
+        "mode": "ROAD", "label": "Road (truck)", "available": False, "distance_km": None, "transit_days": None, "benchmark": None,
+        "notes": [f"{o.name} and {d.name} do not share a land border. An overland route would cross other countries and is not planned here; rail is not modelled."],
+    }
 
 
 def route_options(db: Session, origin: str, destination: str) -> dict:
@@ -70,11 +100,7 @@ def route_options(db: Session, origin: str, destination: str) -> dict:
             "notes": ["Fastest, typically several times the sea cost per kg. Includes airport handling and customs time."],
             "benchmark": benchmark("AIR"),
         },
-        {
-            "mode": "ROAD_RAIL", "label": "Road / rail", "available": False,
-            "distance_km": None, "transit_days": None, "benchmark": None,
-            "notes": ["Not modelled. It needs a land-border and rail-network dataset that TradeBridge does not hold yet; ask your forwarder for overland quotes."],
-        },
+        _road_option(o, d, km),
     ]
     return {
         "origin": {"iso2": o.iso2, "name": o.name, "landlocked": o.iso2 in LANDLOCKED},
