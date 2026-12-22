@@ -24,6 +24,7 @@ class Settings(BaseSettings):
     jwt_audience: str = "tradebridge-api"
 
     rate_limit_per_minute: int = 600
+    session_max_age_sec: int = 12 * 3600  # refresh cannot extend a login beyond this; the user must sign in again
     redis_url: str = "redis://localhost:6379/0"
     cache_ttl_seconds: int = 300
     document_storage_backend: str = "local"  # local | s3
