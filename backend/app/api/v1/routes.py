@@ -509,7 +509,7 @@ def list_countries(
             applied_tariff_mean_pct=c.applied_tariff_mean_pct, import_gdp_pct=c.import_gdp_pct,
             is_reexport_hub=c.is_reexport_hub,
             customs_disclosure_policy=c.customs_disclosure_policy,
-            ease_of_entry_score=c.ease_of_entry_score,
+            ease_of_entry_score=c.ease_of_entry_score, field_sources=c.field_sources,
         )
         for c in rows
     ]
@@ -626,7 +626,7 @@ def get_country_profile(iso2: str, db: Session = Depends(get_db)):
             applied_tariff_mean_pct=c.applied_tariff_mean_pct, import_gdp_pct=c.import_gdp_pct,
             is_reexport_hub=c.is_reexport_hub,
             customs_disclosure_policy=c.customs_disclosure_policy,
-            ease_of_entry_score=c.ease_of_entry_score,
+            ease_of_entry_score=c.ease_of_entry_score, field_sources=c.field_sources,
         ),
         "total_imports_usd": sum(i.trade_value_usd for i in imports),
         "period": latest_period,

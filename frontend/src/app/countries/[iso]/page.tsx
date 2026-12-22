@@ -17,7 +17,7 @@ import {
   useToast,
 } from "@/components/ui";
 import { api } from "@/lib/api";
-import { formatMoney, formatPct } from "@/lib/format";
+import { fieldSourceLabel, formatMoney, formatPct } from "@/lib/format";
 import { ArrowLeft, Globe2, RefreshCw, ShieldAlert } from "lucide-react";
 
 type CountryProdRow = {
@@ -230,7 +230,12 @@ export default function CountryProfilePage({
                 <div className="hero-metric mt-1 font-semibold text-[var(--ink)]">
                   {prof.country.standard_vat_pct}%
                 </div>
-                <div className="text-[11.5px] text-[var(--muted)]">Local currency: {prof.country.currency}</div>
+                <div className="text-[11.5px] text-[var(--muted)]">
+                  Local currency: {prof.country.currency} ·{" "}
+                  <span className={fieldSourceLabel(prof.country.field_sources, "standard_vat_pct").verified ? "" : "text-[var(--warn,#b45309)]"}>
+                    VAT: {fieldSourceLabel(prof.country.field_sources, "standard_vat_pct").text}
+                  </span>
+                </div>
               </div>
 
               <div className="stat-card p-5">

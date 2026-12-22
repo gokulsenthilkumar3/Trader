@@ -69,6 +69,7 @@ class CountrySummary(BaseModel):
     is_reexport_hub: bool
     customs_disclosure_policy: str
     ease_of_entry_score: float
+    field_sources: dict | None = None  # which reference values are sourced; absent keys are unverified placeholders
 
 
 class CountriesPaginatedResponse(PaginatedResponse[CountrySummary]):

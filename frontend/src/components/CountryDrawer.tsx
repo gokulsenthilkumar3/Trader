@@ -6,7 +6,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useWorkspace } from "@/components/Providers";
 import { Badge, Button, Drawer, SkeletonRows, useToast } from "@/components/ui";
 import { api } from "@/lib/api";
-import { formatMoney } from "@/lib/format";
+import { fieldSourceLabel, formatMoney } from "@/lib/format";
 import { CheckCircle2, ExternalLink, RefreshCw, ShieldAlert } from "lucide-react";
 
 export function CountryDrawer() {
@@ -192,6 +192,9 @@ export function CountryDrawer() {
               <div className="text-[11.5px] text-[var(--muted)]">VAT / GST</div>
               <div className="mt-1 num font-serif text-[17px] font-semibold text-[var(--ink)]">
                 {prof.country.standard_vat_pct}%
+              </div>
+              <div className={`text-[10.5px] ${fieldSourceLabel(prof.country.field_sources, "standard_vat_pct").verified ? "text-[var(--muted)]" : "text-[var(--warn,#b45309)]"}`}>
+                {fieldSourceLabel(prof.country.field_sources, "standard_vat_pct").text}
               </div>
             </div>
           </div>

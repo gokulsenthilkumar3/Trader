@@ -95,3 +95,13 @@ export function formatProvenance(
 export function isAverageOnlyTariff(tariffSource?: string | null): boolean {
   return tariffSource === "WORLD_BANK_WDI_APPLIED_MEAN";
 }
+
+export type FieldSources = Record<string, { source?: string; url?: string; as_of?: string; year?: number }> | null | undefined;
+
+/** Plain-language provenance of one country reference value; an absent entry is an unverified placeholder. */
+export function fieldSourceLabel(sources: FieldSources, field: string): { verified: boolean; text: string } {
+  const s = sources?.[field];
+  if (!s?.source) return { verified: false, text: "Unverified placeholder" };
+  const when = s.as_of ?? (s.year ? String(s.year) : "");
+  return { verified: true, text: when ? `${s.source} (${when})` : s.source };
+}
