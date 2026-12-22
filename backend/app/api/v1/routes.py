@@ -1892,6 +1892,17 @@ def screen_destination(iso2: str) -> dict | None:
     return {"level": r.level, "regimes": r.regimes, "summary": r.summary, "sources": r.sources}
 
 
+def require_owner_for_large_value(db: Session, actor: ActorContext, value_usd: float, what: str) -> None:
+    """Four-eyes style control: a regular teammate cannot commit the company to a large deal; the owner (or an admin) must."""
+    if actor.role == "admin" or value_usd < settings.owner_approval_usd or actor.auth_method != "jwt_bearer":
+        return  # header-based dev/demo actors are not real accounts and have no owner
+    if not _is_org_owner(db, actor):
+        raise HTTPException(
+            status_code=403,
+            detail=f"{what} worth ${value_usd:,.0f} needs approval from your organization's owner (limit ${settings.owner_approval_usd:,.0f}).",
+        )
+
+
 def assert_no_demo_mix(a: Company | None, b: Company | None) -> None:
     """Fictional demo companies may only trade with each other, never with a real organization."""
     if not a or not b:
@@ -2082,6 +2093,7 @@ async def accept_quotation_and_issue_po(
         require_verified_org(buyer_co, actor, "award a quotation")
     screen_destination(rfq.destination_iso2)  # sanctions may have changed since the RFQ was published
     assert_no_demo_mix(buyer_co, db.query(Company).filter(Company.id == quote.supplier_company_id).first())
+    require_owner_for_large_value(db, actor, rfq.quantity * quote.quoted_unit_price_usd, "Awarding this quotation")
 
     other_quotes = db.query(Quotation).filter(Quotation.rfq_id == rfq.id).all()
     for sibling in other_quotes:
@@ -2253,6 +2265,7 @@ def create_trade_order(
         raise HTTPException(status_code=403, detail="Only the buyer can issue a purchase order; suppliers respond through quotations.")
     require_verified_org(buyer_co, actor, "issue a purchase order")
     assert_no_demo_mix(buyer_co, supplier_co)
+    require_owner_for_large_value(db, actor, req.quantity * req.agreed_unit_price_usd, "This purchase order")
     if supplier_co.verification_status != "verified_kyb":
         raise HTTPException(status_code=422, detail="The supplier has not completed business verification (KYB).")
     screen_destination(supplier_co.country_iso2)

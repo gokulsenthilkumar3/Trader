@@ -1279,3 +1279,30 @@ def test_real_organizations_cannot_trade_with_fictional_demo_profiles(test_db_en
               "destination_iso2": "GB", "quantity": 1, "agreed_unit_price_usd": 1}
         res = client.post("/orders", headers=h, json=po)
         assert res.status_code == 422 and "demo" in res.text.lower()
+
+
+def test_large_orders_need_the_organization_owner(test_db_engine):
+    from sqlalchemy.orm import sessionmaker
+
+    from app.db.models import Company
+
+    with TestClient(app) as client:
+        owner = client.post("/auth/register", json={"email": "own@big.example", "password": "Str0ng!Passw0rd", "full_name": "Owner",
+                                                    "company_name": "Big Buyer", "country_iso2": "GB", "dpdp_consent": True}).json()
+        org = owner["user"]["org_id"]
+        oh = {"Authorization": f"Bearer {owner['access_token']}"}
+        tok = client.post("/team/invitations", headers=oh, json={"email": "mate@big.example"}).json()["dev_link"].split("accept_invite=")[1]
+        mate = client.post("/auth/accept-invitation", json={"token": tok, "password": "Str0ng!Passw0rd", "full_name": "Mate", "dpdp_consent": True}).json()
+        mh = {"Authorization": f"Bearer {mate['access_token']}"}
+        db = sessionmaker(bind=test_db_engine)()
+        db.query(Company).filter(Company.id == org).update({"verification_status": "verified_kyb", "sanctions_status": "clear"})
+        db.query(Company).filter(Company.id == "comp_in_kovai_motors").update({"data_provenance": "SELF_REGISTERED", "verification_status": "verified_kyb"})
+        db.commit()
+        db.close()
+        po = {"buyer_company_id": org, "supplier_company_id": "comp_in_kovai_motors", "hs_code": "850152", "destination_iso2": "GB",
+              "quantity": 1000, "agreed_unit_price_usd": 100}  # $100,000
+        denied = client.post("/orders", headers=mh, json=po)
+        assert denied.status_code == 403 and "owner" in denied.text
+        assert client.post("/orders", headers=oh, json=po).status_code == 200
+        small = client.post("/orders", headers=mh, json={**po, "quantity": 10})
+        assert small.status_code == 200
