@@ -1376,3 +1376,29 @@ def test_order_cancel_before_production_dispute_after_and_admin_resolution():
         assert client.patch(f"/orders/{b}/status", headers=supplier, json={"status": "shipped"}).status_code == 409  # frozen
         assert client.post(f"/admin/orders/{b}/resolve", headers=buyer, json={"outcome": "resume", "note": "all fine now"}).status_code == 403
         assert client.post(f"/admin/orders/{b}/resolve", headers=admin, json={"outcome": "resume", "note": "Spec confirmed in writing"}).json()["status"] == "coo_in_progress"
+
+
+def test_expired_quotations_cannot_be_accepted(test_db_engine):
+    from datetime import datetime, timedelta, timezone
+
+    from sqlalchemy.orm import sessionmaker
+
+    from app.db.models import Quotation
+
+    buyer = {"X-Org-Id": "comp_gb_midlands_eng", "X-Role": "importer"}
+    supplier = {"X-Org-Id": "comp_in_kovai_motors", "X-Role": "exporter"}
+    with TestClient(app) as client:
+        rfq = client.post("/rfqs", headers=buyer, json={"buyer_company_id": "comp_gb_midlands_eng", "hs_code": "850152", "title": "Expiry test",
+                                                         "quantity": 3, "target_unit_price_usd": 50, "destination_iso2": "GB"}).json()["id"]
+        q = client.post("/quotes", headers=supplier, json={"rfq_id": rfq, "supplier_company_id": "comp_in_kovai_motors",
+                                                            "quoted_unit_price_usd": 40, "valid_days": 7})
+        assert q.status_code == 200, q.text
+        qid = q.json()["id"]
+        assert client.post("/quotes", headers=supplier, json={"rfq_id": rfq, "supplier_company_id": "comp_in_kovai_motors", "quoted_unit_price_usd": 40,
+                                                              "valid_days": 0}).status_code == 422
+        db = sessionmaker(bind=test_db_engine)()
+        db.query(Quotation).filter(Quotation.id == qid).update({"valid_until": datetime.now(timezone.utc) - timedelta(days=1)})
+        db.commit()
+        db.close()
+        late = client.post(f"/quotes/{qid}/accept", headers=buyer)
+        assert late.status_code == 409 and "expired" in late.text

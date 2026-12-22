@@ -1034,7 +1034,7 @@ export function MarketplaceTab() {
                         </div>
                         <div className="flex items-center gap-2.5">
                           <span className="num font-semibold text-[var(--brand)]">
-                            {formatMoney(q.quoted_unit_price_usd, currency, fxRates)} ({q.incoterm}, {q.lead_time_days}d)
+                            {formatMoney(q.quoted_unit_price_usd, currency, fxRates)} ({q.incoterm}, {q.lead_time_days}d){q.valid_until ? ` · valid to ${q.valid_until.slice(0, 10)}` : ""}
                           </span>
                           {q.status !== "accepted" && q.status !== "not_selected" && (
                             <Button
