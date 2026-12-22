@@ -1354,3 +1354,25 @@ def test_sanctions_name_screening_flags_for_review_and_needs_a_reasoned_override
         assert client.post(f"/admin/kyb/{org}/decision", headers=admin, json={"approve": True, "note": ""}).status_code == 409
         ok = client.post(f"/admin/kyb/{org}/decision", headers=admin, json={"approve": True, "note": "Different company: UK registered 2009, checked Companies House"})
         assert ok.status_code == 200 and ok.json()["status"] == "verified_kyb"
+
+
+def test_order_cancel_before_production_dispute_after_and_admin_resolution():
+    buyer = {"X-Org-Id": "comp_gb_midlands_eng", "X-Role": "importer"}
+    supplier = {"X-Org-Id": "comp_in_kovai_motors", "X-Role": "exporter"}
+    admin = {"X-Org-Id": "comp_in_kovai_motors", "X-Role": "admin", "X-User-Id": "reviewer"}
+    po = {"buyer_company_id": "comp_gb_midlands_eng", "supplier_company_id": "comp_in_kovai_motors", "hs_code": "850152",
+          "destination_iso2": "GB", "quantity": 2, "agreed_unit_price_usd": 10}
+    with TestClient(app) as client:
+        a = client.post("/orders", headers=buyer, json=po).json()["id"]
+        assert client.post(f"/orders/{a}/cancel", headers=buyer, json={"reason": "no"}).status_code == 422  # reason too short
+        assert client.post(f"/orders/{a}/cancel", headers=buyer, json={"reason": "Ordered by mistake"}).json()["status"] == "cancelled"
+        assert client.post(f"/orders/{a}/cancel", headers=buyer, json={"reason": "Ordered by mistake"}).status_code == 409
+
+        b = client.post("/orders", headers=buyer, json=po).json()["id"]
+        assert client.post(f"/orders/{b}/dispute", headers=buyer, json={"reason": "Goods not made yet"}).status_code == 409
+        assert client.patch(f"/orders/{b}/status", headers=supplier, json={"status": "coo_in_progress"}).status_code == 200
+        assert "dispute" in client.post(f"/orders/{b}/cancel", headers=buyer, json={"reason": "Changed my mind"}).text
+        assert client.post(f"/orders/{b}/dispute", headers=buyer, json={"reason": "Spec differs from the PO"}).json()["status"] == "disputed"
+        assert client.patch(f"/orders/{b}/status", headers=supplier, json={"status": "shipped"}).status_code == 409  # frozen
+        assert client.post(f"/admin/orders/{b}/resolve", headers=buyer, json={"outcome": "resume", "note": "all fine now"}).status_code == 403
+        assert client.post(f"/admin/orders/{b}/resolve", headers=admin, json={"outcome": "resume", "note": "Spec confirmed in writing"}).json()["status"] == "coo_in_progress"
