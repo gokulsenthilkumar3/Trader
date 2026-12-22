@@ -4,7 +4,7 @@ import React, { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { EChartBox } from "@/components/EChartBox";
 import { Badge, EmptyState, Panel } from "@/components/ui";
-import { api } from "@/lib/api";
+import { ApiError, api } from "@/lib/api";
 import { formatMoney } from "@/lib/format";
 
 /** Past (reported years), present (latest year and who supplies it) and a labelled extrapolation for one market. */
@@ -47,11 +47,18 @@ export function OutlookPanel({ hsCode, destination, currency }: { hsCode: string
       {q.isLoading ? (
         <div className="h-40 animate-pulse rounded-xl bg-[var(--surface-2)]" />
       ) : q.isError || !d ? (
-        <EmptyState title="No import history for this market" description="This product has no reported imports for the selected destination." />
+        q.error instanceof ApiError && q.error.status === 404 ? (
+          <EmptyState title="No import history for this market" description="This product has no reported imports for the selected destination." />
+        ) : (
+          <EmptyState title="Could not load the outlook" description={q.error instanceof Error ? q.error.message : "Please try again shortly."} />
+        )
       ) : (
         <div className="grid gap-5 lg:grid-cols-2">
           <div>
             <EChartBox title="Imports by year" option={option} height={250} fileBaseName={`outlook-${hsCode}-${destination}`} />
+            {d.projection_confidence === "low" && (
+              <p className="mt-2 text-[11.5px] font-medium text-[#B26B00]">Low confidence: few years of data or very uneven growth, so treat the extrapolation as a rough guide only.</p>
+            )}
             {d.projection_method && <p className="mt-2 text-[11px] leading-4 text-[var(--muted)]">{d.projection_method}</p>}
             {d.projection.length > 0 && (
               <p className="mt-1 text-[11px] text-[var(--muted)]">

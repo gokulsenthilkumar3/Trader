@@ -3109,7 +3109,7 @@ def trade_outlook(
     history = [{"year": int(r.period), "value_usd": round(r.trade_value_usd), "weight_kg": round(r.net_weight_kg)} for r in rows]
     values = [h["value_usd"] for h in history]
     yoys = [(b / a - 1.0) for a, b in zip(values, values[1:]) if a > 0]
-    projection, method = [], None
+    projection, method, confidence = [], None, "none"
     if len(values) >= 3 and values[0] > 0 and all(v > 0 for v in values):
         n = len(values) - 1
         cagr = (values[-1] / values[0]) ** (1.0 / n) - 1.0
@@ -3122,6 +3122,7 @@ def trade_outlook(
                 "low_usd": round(values[-1] * (1 + min(lo, cagr)) ** k),
                 "high_usd": round(values[-1] * (1 + max(hi, cagr)) ** k),
             })
+        confidence = "low" if (len(values) < 4 or (hi - lo) > 0.35) else "medium"
         method = (f"Extrapolates the {cagr * 100:+.1f}% compound annual growth seen {history[0]['year']}-{last_year}; "
                   f"the range uses the weakest ({lo * 100:+.1f}%) and strongest ({hi * 100:+.1f}%) year observed. "
                   "Not a forecast: it ignores prices, tariffs, sanctions and shocks.")
@@ -3138,6 +3139,7 @@ def trade_outlook(
     names = {c.iso2: c for c in db.query(Country).filter(Country.iso2.in_([x[0] for x in sup])).all()}
     return {
         "hs_code": hs_code, "destination": dest, "history": history, "projection": projection, "projection_method": method,
+        "projection_confidence": confidence,
         "top_suppliers": [
             {"iso2": iso, "name": names[iso].name if iso in names else iso, "flag": names[iso].flag_emoji if iso in names else "",
              "value_usd": round(v), "share_pct": round(v / total * 100, 1)}

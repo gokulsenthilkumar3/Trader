@@ -1065,6 +1065,7 @@ def test_trade_outlook_projection_is_transparent_extrapolation(test_db_engine):
         assert p1["year"] == 2025 and abs(p1["value_usd"] - 133.1e6) < 0.2e6 and abs(p2["value_usd"] - 146.4e6) < 0.3e6
         assert p1["low_usd"] <= p1["value_usd"] <= p1["high_usd"]
         assert "Not a forecast" in d["projection_method"]
+        assert d["projection_confidence"] == "low"  # only 3 years of history
         assert client.get("/v1/trade/outlook?hs_code=720851&destination=ZZ").status_code == 404
         assert client.get("/v1/trade/outlook?hs_code=72&destination=AE").status_code == 422
 
