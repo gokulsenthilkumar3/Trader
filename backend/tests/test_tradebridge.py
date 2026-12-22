@@ -2052,3 +2052,19 @@ def test_loader_parsers_read_small_fixtures_in_each_sources_format(tmp_path):
         z.writestr("COUNTRY.txt", "5800       KOREA, SOUTH                                      \n5700       CHINA                                             \n9999       ATLANTIS                                          \n")
     with zipfile.ZipFile(io.BytesIO(buf.getvalue())) as zf:
         assert census_country_map(zf, {"KR": "South Korea", "CN": "China"}) == {"5800": "KR", "5700": "CN"}
+
+def test_wits_request_path_makes_one_short_attempt_and_loaders_keep_retrying(monkeypatch):
+    import httpx
+
+    from app.services import wits
+
+    calls, sleeps = [], []
+    monkeypatch.setattr(wits.httpx, "get", lambda url, timeout: (calls.append(timeout), (_ for _ in ()).throw(httpx.ConnectTimeout("slow")))[1])
+    monkeypatch.setattr(wits.time, "sleep", lambda s: sleeps.append(s))
+    with pytest.raises(RuntimeError):
+        wits.fetch("840", "356", "610910", timeout=8.0, attempts=1)
+    assert calls == [8.0] and sleeps == []  # a user request is never held by retries or sleeps
+    calls.clear()
+    with pytest.raises(RuntimeError):
+        wits.fetch("840", "356", "610910")
+    assert calls == [180.0] * 3 and sleeps == [3, 6]  # bulk loaders keep their patient defaults

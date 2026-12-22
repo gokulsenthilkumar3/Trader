@@ -92,7 +92,8 @@ def _lane_preference(db: Session, origin: str, dest: str, hs_code: str) -> Prefe
     reporter = wits.EU_REPORTER if dest in wits.EU27 else wits.wits_code(dest, imp.m49_code)
     partner = wits.EU_REPORTER if origin in wits.EU27 else wits.wits_code(origin, exp.m49_code)
     try:
-        obs = [o for o in wits.fetch(reporter, partner, hs_code, "reported", start=2019, end=2023) if o.partner == partner]
+        obs = [o for o in wits.fetch(reporter, partner, hs_code, "reported", start=2019, end=2023,
+                                       timeout=settings.external_http_timeout_sec, attempts=1) if o.partner == partner]
         obs.sort(key=lambda o: (o.tariff_type != "PREF", -o.year))  # a preferential observation wins over MFN
     except Exception:
         return None  # transient failure: do not cache, fall back to MFN this time

@@ -80,23 +80,25 @@ def parse_series(content: bytes) -> Iterator[TariffObs]:
 
 
 def fetch(reporter: str, partner: str = "000", product: str = "", measure: str = "reported",
-          start: int = 2022, end: int = 2022, timeout: float = 180.0) -> list[TariffObs]:
+          start: int = 2022, end: int = 2022, timeout: float = 180.0, attempts: int = 3) -> list[TariffObs]:
     """One WITS call. Returns [] when there is no such series. Raises on transport errors.
 
     All-products calls must span a single year (multi-year wildcard responses are rejected with 413).
     """
     url = f"{BASE}A.{reporter}.{partner}.{product}.{measure}/?startperiod={start}&endperiod={end}&format=JSON"
-    for attempt in range(3):
+    for attempt in range(attempts):
         try:
             r = httpx.get(url, timeout=timeout)
         except httpx.HTTPError:
-            time.sleep(3 * (attempt + 1))
+            if attempt + 1 < attempts:
+                time.sleep(3 * (attempt + 1))
             continue
         if r.status_code == 200:
             return list(parse_series(r.content))
         if r.status_code in (400, 404):
             return []  # no such series for this reporter/partner/product
-        time.sleep(3 * (attempt + 1))
+        if attempt + 1 < attempts:
+            time.sleep(3 * (attempt + 1))
     raise RuntimeError(f"WITS request failed: {url}")
 
 
