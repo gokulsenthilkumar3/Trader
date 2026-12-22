@@ -611,6 +611,9 @@ def run_ingestion(seed_demo: bool = False) -> None:
             print(f"Demo data added: {added or 'nothing (tables already populated)'}")
 
 
+        from scripts.fill_missing_coordinates import fill
+
+        print(f"Filled capital coordinates for {fill(db)} territories the World Bank list lacks")
         print("Ingestion complete!")
     finally:
         db.close()

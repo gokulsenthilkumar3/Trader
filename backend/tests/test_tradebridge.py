@@ -1420,3 +1420,15 @@ def test_in_app_notifications_reach_the_other_party_and_are_tenant_scoped():
         assert all(i["kind"] != "order_cancelled" or oid in i["title"] for i in client.get("/notifications", headers=other).json()["items"])
         assert client.post("/notifications/read-all", headers=supplier).json()["marked"] >= 1
         assert client.get("/notifications", headers=supplier).json()["unread"] == 0
+
+
+def test_capital_coordinate_supplement_is_well_formed():
+    import json
+    from pathlib import Path
+
+    data = json.loads((Path(__file__).resolve().parent.parent / "app" / "data" / "capital_coordinates_supplement.json").read_text(encoding="utf-8"))["coordinates"]
+    assert len(data) >= 30
+    for iso2, (lat, lon) in data.items():
+        assert len(iso2) == 2 and iso2.isupper() and -90 <= lat <= 90 and -180 <= lon <= 180
+    assert data["TW"][0] > 24 and data["TW"][1] > 120  # Taipei sanity
+    assert not {"AQ", "BV", "HM", "UM"} & set(data)  # no capital, intentionally absent
