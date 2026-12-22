@@ -717,6 +717,7 @@ export function MarketplaceTab() {
                       disabled={listingCurrentPage <= 1}
                       onClick={() => setListingPage((p) => Math.max(1, p - 1))}
                       className="page-btn disabled:opacity-40"
+                      aria-label="Previous page"
                     >
                       <ChevronLeft className="h-4 w-4" />
                     </button>
@@ -736,6 +737,7 @@ export function MarketplaceTab() {
                       disabled={listingCurrentPage >= listingTotalPages}
                       onClick={() => setListingPage((p) => Math.min(listingTotalPages, p + 1))}
                       className="page-btn disabled:opacity-40"
+                      aria-label="Next page"
                     >
                       <ChevronRight className="h-4 w-4" />
                     </button>

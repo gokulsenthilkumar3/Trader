@@ -1680,6 +1680,7 @@ def test_wits_reporter_codes_are_zero_padded():
     assert wits.wits_code("AU", "36") == "036" and wits.wits_code("BR", "076") == "076" and wits.wits_code("AF", "4") == "004"
     assert wits.wits_code("IN", "356") == "356" and wits.wits_code("US", "842") == "840"
     assert wits.wits_code("CH", "757") == "756" and wits.wits_code("NO", "579") == "578"
+    assert wits.wits_code("PA", "590") == "591" and wits.wits_code("RS", "688") == "891" and wits.wits_code("ET", "230") == "231"
 
 
 def test_eu_taric_rows_are_parsed_expanded_and_used_for_every_member_state(test_db_engine):
