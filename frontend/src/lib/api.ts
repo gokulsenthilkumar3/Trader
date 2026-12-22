@@ -240,6 +240,7 @@ export const api = {
   getTradeOutlook: (hs_code: string, destination: string) =>
     request<TradeOutlook>(`/trade/outlook?hs_code=${encodeURIComponent(hs_code)}&destination=${encodeURIComponent(destination)}`),
   listAlerts: () => request<AlertRuleItem[]>("/alerts"),
+  evaluateAlerts: () => request<{ evaluated: number; newly_triggered: number }>("/alerts/evaluate", { method: "POST" }),
   createAlert: (payload: {
     name: string;
     kind: AlertRuleItem["kind"];

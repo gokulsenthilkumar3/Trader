@@ -920,6 +920,18 @@ def test_alert_rules_evaluate_and_are_tenant_scoped(test_db_engine):
         assert low["triggered"] is False
         rs = client.post("/v1/alerts", headers=exp, json={"name": "GB status", "kind": "restriction_change", "destination_iso2": "GB"})
         assert rs.status_code == 200 and rs.json()["triggered"] is False
+        mails = []
+        import app.api.v1.routes as _r
+        _orig = _r.send_email
+        _r.send_email = lambda to, subj, body: mails.append(to) or True
+        try:
+            before = client.get("/v1/alerts", headers=exp).json()
+            assert mails == []  # GET is read-only and never sends mail
+            ev = client.post("/v1/alerts/evaluate", headers=exp).json()
+            assert ev["evaluated"] >= 1
+            client.post("/v1/alerts/evaluate", headers=exp)
+        finally:
+            _r.send_email = _orig
         mine = client.get("/v1/alerts", headers=exp).json()
         assert len(mine) == 3
         assert client.get("/v1/alerts", headers=other).json() == []
@@ -1226,3 +1238,22 @@ def test_freight_estimate_depends_on_origin_not_just_destination(test_db_engine)
     from_us, warns = freight("US")
     assert from_us != from_in
     assert any("scaled" in w for w in warns)
+
+
+def test_removed_teammate_can_be_reinvited():
+    with TestClient(app) as client:
+        owner = client.post("/auth/register", json={"email": "o@reinvite.example", "password": "Str0ng!Passw0rd", "full_name": "Owner",
+                                                    "company_name": "Reinvite Co", "country_iso2": "IN", "dpdp_consent": True}).json()
+        oh = {"Authorization": f"Bearer {owner['access_token']}"}
+
+        def join(email):
+            tok = client.post("/team/invitations", headers=oh, json={"email": email}).json()["dev_link"].split("accept_invite=")[1]
+            return client.post("/auth/accept-invitation", json={"token": tok, "password": "Str0ng!Passw0rd", "full_name": "Mate", "dpdp_consent": True})
+
+        first = join("m@reinvite.example")
+        assert first.status_code == 200
+        uid = first.json()["user"]["id"]
+        assert client.delete(f"/team/{uid}", headers=oh).status_code == 200
+        again = join("m@reinvite.example")
+        assert again.status_code == 200 and again.json()["user"]["id"] == uid  # same account, reactivated
+        assert len(client.get("/team", headers=oh).json()) == 2
