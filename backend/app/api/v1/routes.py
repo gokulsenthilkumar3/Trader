@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import math
 import secrets
@@ -2057,6 +2057,7 @@ def list_rfq_quotes(
             "supplier_company_id": q.supplier_company_id,
             "supplier_name": companies.get(q.supplier_company_id, q.supplier_company_id),
             "quoted_unit_price_usd": q.quoted_unit_price_usd,
+            "valid_until": q.valid_until.isoformat() if q.valid_until else None,
             "incoterm": q.incoterm,
             "lead_time_days": q.lead_time_days,
             "notes": q.notes,
@@ -2096,6 +2097,7 @@ def submit_quotation(
         rfq_id=req.rfq_id,
         supplier_company_id=req.supplier_company_id,
         quoted_unit_price_usd=req.quoted_unit_price_usd,
+        valid_until=datetime.now(timezone.utc) + timedelta(days=req.valid_days),
         confidential_floor_price_usd=req.confidential_floor_price_usd,
         incoterm=req.incoterm,
         lead_time_days=req.lead_time_days,
@@ -2126,6 +2128,10 @@ async def accept_quotation_and_issue_po(
         raise HTTPException(status_code=409, detail=f"RFQ '{rfq.id}' is {rfq.status}; only open RFQs can be awarded.")
     if quote.status not in ("submitted", "pending"):
         raise HTTPException(status_code=409, detail=f"Quotation is {quote.status} and cannot be accepted.")
+    if quote.valid_until:
+        until = quote.valid_until if quote.valid_until.tzinfo else quote.valid_until.replace(tzinfo=timezone.utc)
+        if until < datetime.now(timezone.utc):
+            raise HTTPException(status_code=409, detail=f"This quotation expired on {until.date().isoformat()}. Ask the supplier to re-quote.")
     buyer_co = db.query(Company).filter(Company.id == rfq.buyer_company_id).first()
     if buyer_co:
         require_verified_org(buyer_co, actor, "award a quotation")

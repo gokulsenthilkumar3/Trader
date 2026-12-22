@@ -486,6 +486,7 @@ class QuotationCreateRequest(BaseModel):
     incoterm: IncotermType = "CIF"
     lead_time_days: int = Field(default=25, gt=0)
     notes: str = ""
+    valid_days: int = Field(default=14, ge=1, le=90, description="How long the buyer can accept this quotation")
 
 
 class TradeOrderCreateRequest(BaseModel):

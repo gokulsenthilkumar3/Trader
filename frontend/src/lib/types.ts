@@ -516,6 +516,7 @@ export interface QuotationItem {
   supplier_company_id: string;
   supplier_name: string;
   quoted_unit_price_usd: number;
+  valid_until?: string | null;
   incoterm: IncotermType;
   lead_time_days: number;
   notes: string;
