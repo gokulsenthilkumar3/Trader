@@ -16,7 +16,7 @@ import {
   inputClass,
   useToast,
 } from "@/components/ui";
-import { api } from "@/lib/api";
+import { api, fieldErrorsOf } from "@/lib/api";
 import { triggerServerExport } from "@/lib/export";
 import { formatMoney, formatProvenance } from "@/lib/format";
 import type { IncotermType } from "@/lib/types";
@@ -84,14 +84,20 @@ export function OrdersTab() {
       }),
   });
 
+  const [orderErrors, setOrderErrors] = useState<Record<string, string>>({});
   const createOrderMutation = useMutation({
     mutationFn: api.createOrder,
+    onMutate: () => setOrderErrors({}),
     onSuccess: (res) => {
       toast({ title: `Purchase Order ${res.id} issued`, tone: "success" });
       void queryClient.invalidateQueries({ queryKey: ["orders"] });
       void queryClient.invalidateQueries({ queryKey: ["health"] });
     },
-    onError: (e: Error) => toast({ title: "PO error", description: e.message, tone: "error" }),
+    onError: (e: Error) => {
+      const fields = fieldErrorsOf(e);
+      setOrderErrors(fields);
+      if (Object.keys(fields).length === 0) toast({ title: "PO error", description: e.message, tone: "error" });
+    },
   });
 
   const updateStatusMutation = useMutation({
@@ -506,7 +512,7 @@ export function OrdersTab() {
         <Panel title="Issue purchase order" subtitle={`HS ${hsCode} contract`}>
           <div className="space-y-3">
             <div className="grid grid-cols-2 gap-2">
-              <InputField label="Destination">
+              <InputField label="Destination" error={orderErrors.destination_iso2}>
                 <SelectCombobox options={countryOptions} value={destIso} onChange={setDestIso} />
               </InputField>
               <InputField label="Incoterm">
@@ -519,7 +525,7 @@ export function OrdersTab() {
               </InputField>
             </div>
             <div className="grid grid-cols-2 gap-2">
-              <InputField label="Quantity">
+              <InputField label="Quantity" error={orderErrors.quantity}>
                 <input
                   type="number"
                   value={qty}
@@ -527,7 +533,7 @@ export function OrdersTab() {
                   className={`${inputClass} num`}
                 />
               </InputField>
-              <InputField label="Agreed unit USD">
+              <InputField label="Agreed unit USD" error={orderErrors.agreed_unit_price_usd}>
                 <input
                   type="number"
                   value={unitPrice}

@@ -18,7 +18,7 @@ import {
   inputClass,
   useToast,
 } from "@/components/ui";
-import { api } from "@/lib/api";
+import { api, fieldErrorsOf } from "@/lib/api";
 import { triggerServerExport } from "@/lib/export";
 import { formatMoney } from "@/lib/format";
 import type { IncotermType } from "@/lib/types";
@@ -40,6 +40,8 @@ export function MarketplaceTab() {
   const [listingPage, setListingPage] = useState(1);
 
   const [createModalOpen, setCreateModalOpen] = useState(false);
+  const [listingErrors, setListingErrors] = useState<Record<string, string>>({});
+  const [rfqErrors, setRfqErrors] = useState<Record<string, string>>({});
   const [newListingTitle, setNewListingTitle] = useState("");
   const [newListingType, setNewListingType] = useState<"offer" | "demand">("offer");
   const [newListingCat, setNewListingCat] = useState<ListingCategoryId>("digital_exports");
@@ -173,6 +175,7 @@ export function MarketplaceTab() {
 
   const createListingMutation = useMutation({
     mutationFn: api.createMarketplaceListing,
+    onMutate: () => setListingErrors({}),
     onSuccess: () => {
       toast({ title: "Marketplace listing published", tone: "success" });
       setCreateModalOpen(false);
@@ -181,18 +184,27 @@ export function MarketplaceTab() {
       void queryClient.invalidateQueries({ queryKey: ["marketplace-listings"] });
       void queryClient.invalidateQueries({ queryKey: ["marketplace-facets"] });
     },
-    onError: (e: Error) => toast({ title: "Failed to publish", description: e.message, tone: "error" }),
+    onError: (e: Error) => {
+      const fields = fieldErrorsOf(e);
+      setListingErrors(fields);
+      if (Object.keys(fields).length === 0) toast({ title: "Failed to publish", description: e.message, tone: "error" });
+    },
   });
 
   const createRfqMutation = useMutation({
     mutationFn: api.createRfq,
+    onMutate: () => setRfqErrors({}),
     onSuccess: (res) => {
       setSelectedRfqId(res.id);
       setNewRfqTitle("");
       toast({ title: `Created RFQ ${res.title}`, tone: "success" });
       void queryClient.invalidateQueries({ queryKey: ["rfqs"] });
     },
-    onError: (e: Error) => toast({ title: "Failed to create RFQ", description: e.message, tone: "error" }),
+    onError: (e: Error) => {
+      const fields = fieldErrorsOf(e);
+      setRfqErrors(fields);
+      if (Object.keys(fields).length === 0) toast({ title: "Failed to create RFQ", description: e.message, tone: "error" });
+    },
   });
 
   const submitQuoteMutation = useMutation({
@@ -335,7 +347,7 @@ export function MarketplaceTab() {
         subtitle="Physical goods, digital exports, B2B services, or specialized IP/contract trade"
       >
         <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
-          <InputField label="Listing title">
+          <InputField label="Listing title" error={listingErrors.title}>
             <input
               value={newListingTitle}
               onChange={(e) => setNewListingTitle(e.target.value)}
@@ -362,7 +374,7 @@ export function MarketplaceTab() {
               onChange={(v) => setNewListingCat(v as ListingCategoryId)}
             />
           </InputField>
-          <InputField label="Subcategory tag">
+          <InputField label="Subcategory tag" error={listingErrors.subcategory}>
             <input
               value={newListingSubcat}
               onChange={(e) => setNewListingSubcat(e.target.value)}
@@ -370,7 +382,7 @@ export function MarketplaceTab() {
               className={inputClass}
             />
           </InputField>
-          <InputField label="Reference price (USD)">
+          <InputField label="Reference price (USD)" error={listingErrors.price_usd}>
             <input
               type="number"
               min="0"
@@ -380,7 +392,7 @@ export function MarketplaceTab() {
               className={`${inputClass} num`}
             />
           </InputField>
-          <InputField label="Pricing unit">
+          <InputField label="Pricing unit" error={listingErrors.unit}>
             <input
               value={newListingUnit}
               onChange={(e) => setNewListingUnit(e.target.value)}
@@ -388,7 +400,7 @@ export function MarketplaceTab() {
               className={inputClass}
             />
           </InputField>
-          <InputField label="Target buyer countries (ISO2)">
+          <InputField label="Target buyer countries (ISO2)" error={listingErrors.buyer_countries}>
             <input
               value={newListingBuyers}
               onChange={(e) => setNewListingBuyers(e.target.value)}
@@ -396,7 +408,7 @@ export function MarketplaceTab() {
               className={inputClass}
             />
           </InputField>
-          <InputField label="Description">
+          <InputField label="Description" error={listingErrors.description}>
             <input
               value={newListingDesc}
               onChange={(e) => setNewListingDesc(e.target.value)}
@@ -771,7 +783,7 @@ export function MarketplaceTab() {
 
               <div className="mt-5 border-t border-[var(--line)] pt-4 space-y-3">
                 <div className="text-[13px] font-semibold text-[var(--ink)]">Post new buyer RFQ</div>
-                <InputField label="Requirement title">
+                <InputField label="Requirement title" error={rfqErrors.title}>
                   <input
                     value={newRfqTitle}
                     onChange={(e) => setNewRfqTitle(e.target.value)}
@@ -780,10 +792,10 @@ export function MarketplaceTab() {
                   />
                 </InputField>
                 <div className="grid grid-cols-3 gap-2">
-                  <InputField label="Destination">
+                  <InputField label="Destination" error={rfqErrors.destination_iso2}>
                     <SelectCombobox options={countryOptions} value={newRfqDest} onChange={setNewRfqDest} />
                   </InputField>
-                  <InputField label="Qty">
+                  <InputField label="Qty" error={rfqErrors.quantity}>
                     <input
                       type="number"
                       min="1"
@@ -793,7 +805,7 @@ export function MarketplaceTab() {
                       className={`${inputClass} num`}
                     />
                   </InputField>
-                  <InputField label="Target USD">
+                  <InputField label="Target USD" error={rfqErrors.target_unit_price_usd}>
                     <input
                       type="number"
                       min="0.01"
