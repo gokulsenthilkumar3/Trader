@@ -1762,9 +1762,13 @@ def _kyb_snapshot(db: Session, comp: Company) -> dict:
                                            DocumentVault.doc_category.in_(KYB_DOC_CATEGORIES)).all())
     last = (db.query(AuditLog).filter(AuditLog.resource_type == "company", AuditLog.resource_id == comp.id,
                                       AuditLog.action.in_(("KYB_APPROVED", "KYB_REJECTED", "KYB_REVOKED"))).order_by(AuditLog.created_at.desc()).first())
+    from app.services.sanctions_screening import screen_name
+
     return {
         "company_id": comp.id, "company_name": comp.name, "country_iso2": comp.country_iso2,
         "status": comp.verification_status,
+        "sanctions_hits": screen_name(db, comp.name),
+        "sanctions_note": "Name screening against OFAC SDN and UN Security Council lists. A hit needs a human review; no hit is not a clearance.",
         "documents": [{"id": d.id, "category": d.doc_category, "filename": d.filename, "size_bytes": d.size_bytes,
                        "sha256": d.sha256_hex} for d in docs],
         "required": ["kyb_registration"],
@@ -1797,7 +1801,9 @@ def submit_kyb(company_id: str, db: Session = Depends(get_db), actor: ActorConte
     if not any(d["category"] == "kyb_registration" for d in snap["documents"]):
         raise HTTPException(status_code=422, detail="Upload your company registration certificate (category kyb_registration) first.")
     comp.verification_status = "kyb_submitted"
-    write_audit_log(db, actor, "KYB_SUBMITTED", "company", comp.id, {"documents": len(snap["documents"])})
+    if snap["sanctions_hits"]:
+        comp.sanctions_status = "review"  # blocks trading until a reviewer clears it
+    write_audit_log(db, actor, "KYB_SUBMITTED", "company", comp.id, {"documents": len(snap["documents"]), "sanctions_hits": len(snap["sanctions_hits"])})
     db.commit()
     return _kyb_snapshot(db, comp)
 
@@ -1822,6 +1828,10 @@ def decide_kyb(company_id: str, req: KybDecisionRequest, db: Session = Depends(g
         raise HTTPException(status_code=409, detail="This company has no verification request awaiting review.")
     if not req.approve and len(req.note.strip()) < 5:
         raise HTTPException(status_code=422, detail="Say why the request was rejected so the company can fix it.")
+    hits = _kyb_snapshot(db, comp)["sanctions_hits"] if req.approve else []
+    if hits and len(req.note.strip()) < 10:
+        raise HTTPException(status_code=409, detail=f"Possible sanctions match ({hits[0]['listed_name']}, {hits[0]['list']}). "
+                                                    "Record in the note why this is a different entity before approving.")
     if req.approve:
         from app.services.restrictions import get_restriction
 

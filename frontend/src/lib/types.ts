@@ -930,6 +930,8 @@ export interface KybSnapshot {
   documents: { id: string; category: string; filename: string; size_bytes: number; sha256: string }[];
   required: string[];
   last_decision: { outcome: string; note: string; at: string } | null;
+  sanctions_hits?: { listed_name: string; list: string; programs: string; score: number; exact: boolean }[];
+  sanctions_note?: string;
 }
 
 export interface RouteOptions {
