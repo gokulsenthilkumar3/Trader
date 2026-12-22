@@ -91,3 +91,10 @@ The advisor always answers from structured records (rankings, tariffs, agreement
 ## Transport options
 
 `GET /v1/routes/options?origin=IN&destination=DE` returns indicative sea and air distance and transit time from World Bank capital coordinates, flags landlocked countries, and shows road/rail as "not modelled" (it needs a land-border and rail dataset). It is shown on the Landed cost tab and is not a quote or schedule.
+
+## Operating controls
+
+- `TRADEBRIDGE_OWNER_APPROVAL_USD` (default 50000): orders and quote awards at or above this value must be made by the organization owner.
+- `TRADEBRIDGE_SESSION_MAX_AGE_SEC` (default 43200): a login cannot be refreshed beyond this age.
+- Verified companies can be suspended with `POST /v1/admin/kyb/{id}/revoke` (reason required). Companies in embargoed countries, and real organizations trading with fictional demo profiles, are blocked.
+- Email links carry their token in the URL fragment so it never reaches servers or referrers.
