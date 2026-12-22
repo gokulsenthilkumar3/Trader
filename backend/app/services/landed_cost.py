@@ -299,6 +299,11 @@ def calculate_landed_cost(db: Session, req: LandedCostRequest) -> LandedCostResp
                 f"Sanctions: the {role} ({iso}) {kind} ({', '.join(sanction.regimes)}). {sanction.summary} "
                 f"This price is not an offer to trade; confirm licensing with counsel (screening registry reviewed {load_registry().last_reviewed})."
             )
+    from app.services.ntm import ntm_warning
+
+    ntm_note = ntm_warning(db, dest, req.hs_code)
+    if ntm_note:
+        warnings.append(ntm_note)
     if dest in ("US", "PR"):
         warnings.append(
             "Duty shown is the base US tariff (HTS general or special-programme rate). Additional US duties - Section 232 and 301 measures and "

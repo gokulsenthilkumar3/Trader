@@ -1,0 +1,45 @@
+"""Non-tariff measures (SPS, TBT, inspection, licences...) that an importer applies to a product's sector."""
+from sqlalchemy.orm import Session
+
+from app.db.models import NtmProfile
+
+# WITS/UNCTAD product sectors by HS chapter
+_SECTOR_BY_CHAPTER = (
+    (5, "Animal"), (15, "Vegetable"), (24, "Food Products"), (26, "Minerals"), (27, "Fuels"), (38, "Chemicals"), (40, "Plastic or Rubber"),
+    (43, "Hides and Skins"), (49, "Wood"), (63, "Textiles and Clothing"), (67, "Footwear"), (71, "Stone and Glass"), (83, "Metals"),
+    (85, "Mach and Elec"), (89, "Transportation"), (99, "Miscellaneous"),
+)
+NTM_LABELS = {
+    "A": "sanitary/phytosanitary rules (health certificates, inspection, registration)",
+    "B": "technical standards, labelling and conformity assessment",
+    "C": "pre-shipment inspection and other formalities",
+    "E": "import licences, quotas or prohibitions",
+}
+# Sanitary/phytosanitary rules only make sense for biological products; the source repeats blanket measures across every sector
+SPS_SECTORS = {"Animal", "Vegetable", "Food Products", "Hides and Skins", "Wood"}
+SHOW_FROM_PCT = 25.0  # only mention a measure type that touches at least a quarter of the sector's products
+
+
+def sector_for_hs(hs_code: str) -> str | None:
+    try:
+        chapter = int(hs_code[:2])
+    except ValueError:
+        return None
+    return next((name for last, name in _SECTOR_BY_CHAPTER if chapter <= last), None)
+
+
+def ntm_warning(db: Session, dest: str, hs_code: str) -> str | None:
+    sector = sector_for_hs(hs_code)
+    if not sector:
+        return None
+    rows = {r.ntm_code: r for r in db.query(NtmProfile).filter(NtmProfile.importer_iso2 == dest, NtmProfile.sector == sector)}
+    hits = [(c, rows[c]) for c in NTM_LABELS
+            if c in rows and (rows[c].frequency_pct or 0) >= SHOW_FROM_PCT and (c != "A" or sector in SPS_SECTORS)]
+    if not hits:
+        return None
+    parts = "; ".join(f"{NTM_LABELS[c]}: {r.frequency_pct:.0f}% of {sector.lower()} products" for c, r in hits)
+    year = max((r.data_year or 0) for _, r in hits)
+    return (
+        f"Non-tariff requirements: {dest} applies {parts}. These are sector-level shares from UNCTAD TRAINS ({year or 'older'} data), not a ruling on your "
+        "product, and rules may have changed. Check the importer's current requirements for your HS code before shipping."
+    )
