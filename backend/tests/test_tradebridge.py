@@ -2117,6 +2117,7 @@ def test_country_reference_loader_replaces_placeholders_and_records_sources(test
     db.commit()
     at, ng, tw, us = (db.get(Country, k) for k in ("AT", "NG", "TW", "US"))
     assert (at.standard_vat_pct, at.applied_tariff_mean_pct, at.import_gdp_pct, at.ease_of_entry_score) == (20.0, 3.1, 53.2, 75.0)
+    assert "MFN simple mean" in at.field_sources["applied_tariff_mean_pct"]["source"]  # the MFN mean, not the preference-netted "applied" one
     assert at.currency == "EUR" and round(at.fx_to_usd, 4) == round(1 / 0.9, 4) and at.field_sources["standard_vat_pct"]["source"] == "BMF"
     assert ng.currency == "NGN" and ng.standard_vat_pct == 15.0 and "standard_vat_pct" not in ng.field_sources  # no source: stays flagged as a placeholder
     assert tw.region == "East Asia & Pacific" and tw.currency == "TWD" and us.standard_vat_pct == 0.0 and "No federal VAT" in us.field_sources["standard_vat_pct"]["source"]
@@ -2158,3 +2159,18 @@ def test_restriction_registry_matches_the_official_programme_lists():
     for iso in ("CF", "CD", "SS", "HT", "IQ", "LB", "ML", "NI", "SD", "LY", "SO", "YE", "RU", "BY", "MM", "VE", "AF"):
         assert get_restriction(iso) is not None, iso
     assert all(c.sources and c.regimes and c.summary for c in reg.countries) and reg.last_reviewed == "2026-12-22"
+
+
+def test_landed_cost_warns_about_sanctioned_destinations_and_origins(test_db_engine):
+    def warnings(client, origin, dest):
+        r = client.post("/v1/landed-cost/calculate", json={"origin_country": origin, "destination_country": dest, "hs_code": "850152", "quantity": 10,
+                        "unit_factory_cost_usd": 100, "unit_weight_kg": 5, "freight_mode": "SEA_FCL", "incoterm": "DDP"})
+        assert r.status_code == 200, r.text
+        return [w for w in r.json()["warnings"] if w.startswith("Sanctions:")]
+
+    with TestClient(app) as client:
+        kp = warnings(client, "IN", "KP")
+        assert len(kp) == 1 and "destination (KP)" in kp[0] and "comprehensive embargo" in kp[0]
+        ru = warnings(client, "RU", "DE")
+        assert len(ru) == 1 and "origin (RU)" in ru[0] and "sectoral" in ru[0]
+        assert warnings(client, "IN", "DE") == []

@@ -289,6 +289,16 @@ def calculate_landed_cost(db: Session, req: LandedCostRequest) -> LandedCostResp
     )
 
     warnings: list[str] = []
+    from app.services.restrictions import get_restriction, load_registry
+
+    for role, iso in (("destination", dest), ("origin", origin)):
+        sanction = get_restriction(iso)
+        if sanction:
+            kind = {"embargo": "is under a comprehensive embargo", "sectoral": "is under sectoral sanctions", "targeted": "has targeted sanctions"}[sanction.level]
+            warnings.append(
+                f"Sanctions: the {role} ({iso}) {kind} ({', '.join(sanction.regimes)}). {sanction.summary} "
+                f"This price is not an offer to trade; confirm licensing with counsel (screening registry reviewed {load_registry().last_reviewed})."
+            )
     if dest in ("US", "PR"):
         warnings.append(
             "Duty shown is the base US tariff (HTS general or special-programme rate). Additional US duties - Section 232 and 301 measures and "

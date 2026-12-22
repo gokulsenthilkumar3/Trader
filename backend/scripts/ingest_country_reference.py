@@ -9,7 +9,8 @@ currency and an entry-ease score from four income buckets. Sources used here:
 * VAT/GST standard rate: vatestimator.com open rates API (free with attribution). Every row names the national tax
   authority and its official page; cross-checked against an independent CC BY file (40 countries, no disagreement)
   and the EU member-state list (27 of 27 agree).
-* Applied simple-mean tariff and imports as % of GDP: World Bank WDI (CC BY 4.0), latest non-empty year.
+* MFN simple-mean tariff and imports as % of GDP: World Bank WDI (CC BY 4.0), latest non-empty year. The MFN mean is used, not the
+  "applied" mean: that one nets off preferential rates and understates the duty for an exporter with no trade deal.
 * Customs clearance efficiency: World Bank Logistics Performance Index 2023 (CC BY 4.0), rescaled 1-5 -> 0-100, used as
   the entry-ease score.
 * Currency and region for territories: mledoze/countries (ODbL); exchange rate from the existing fx_rates table.
@@ -29,13 +30,19 @@ from app.db.models import Country, DataSource, FxRate
 VAT_URL = "https://vatestimator.com/api/v1/rates.json"
 COUNTRIES_URL = "https://raw.githubusercontent.com/mledoze/countries/master/dist/countries.json"
 WB_URL = "https://api.worldbank.org/v2/country/all/indicator/{ind}?format=json&per_page=20000&mrnev=1"
-WB_TARIFF, WB_IMPORTS, WB_LPI_CUSTOMS = "TM.TAX.MRCH.SM.AR.ZS", "NE.IMP.GNFS.ZS", "LP.LPI.CUST.XQ"
+# MFN (not "applied") simple mean: the applied mean already nets off preferences and understates the duty for an exporter with no trade deal
+WB_TARIFF, WB_IMPORTS, WB_LPI_CUSTOMS = "TM.TAX.MRCH.SM.FN.ZS", "NE.IMP.GNFS.ZS", "LP.LPI.CUST.XQ"
 LPI_YEAR_NOTE = "World Bank Logistics Performance Index (customs clearance efficiency)"
 
 # Countries whose VAT source publishes no single rate. The value is an indicative rate and says so.
 VAT_NOTES = {
     "US": (0.0, "No federal VAT: the US levies state sales tax, which is not charged at import", ""),
     "BR": (17.0, "Receita Federal do Brasil: ICMS varies by state (17-23%); 17% is indicative", "https://www.gov.br/receitafederal/pt-br"),
+    "HK": (0.0, "No VAT, GST or general sales tax in Hong Kong (excise duties only on tobacco, liquor and fuel)", "https://taxsummaries.pwc.com/quick-charts/value-added-tax-vat-rates"),
+    "MO": (0.0, "No VAT or general sales tax in Macau", "https://taxsummaries.pwc.com/quick-charts/value-added-tax-vat-rates"),
+    "BN": (0.0, "No VAT or sales tax in Brunei", "https://taxsummaries.pwc.com/quick-charts/value-added-tax-vat-rates"),
+    "KW": (0.0, "Kuwait has signed the GCC VAT framework but has not enacted or implemented VAT", "https://taxsummaries.pwc.com/quick-charts/value-added-tax-vat-rates"),
+    "QA": (0.0, "Qatar passed VAT legislation in 2018 but has not implemented it; recheck when it starts", "https://taxsummaries.pwc.com/quick-charts/value-added-tax-vat-rates"),
     "MY": (10.0, "Royal Malaysian Customs: Malaysia has no VAT; sales tax is 10% on most imported goods (5% on some)", "https://www.customs.gov.my"),
 }
 
@@ -118,7 +125,7 @@ def apply(db, *, vat, tariff, imports, lpi, meta_by_iso2, rates, today: str) -> 
         if c.iso3 in tariff:
             val, yr = tariff[c.iso3]
             c.applied_tariff_mean_pct = round(val, 2)
-            src["applied_tariff_mean_pct"] = {"source": "World Bank WDI TM.TAX.MRCH.SM.AR.ZS", "year": yr}
+            src["applied_tariff_mean_pct"] = {"source": "World Bank WDI TM.TAX.MRCH.SM.FN.ZS (MFN simple mean)", "year": yr}
             n["tariff_mean"] += 1
         if c.iso3 in imports:
             val, yr = imports[c.iso3]
