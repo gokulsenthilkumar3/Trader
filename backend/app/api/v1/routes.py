@@ -213,7 +213,7 @@ def _is_org_owner(db: Session, actor: ActorContext) -> bool:
     """The organization's first account (its creator) or a platform admin may manage the team."""
     if actor.role == "admin":
         return True
-    first = (db.query(OrganizationUser).filter(OrganizationUser.org_id == actor.org_id)
+    first = (db.query(OrganizationUser).filter(OrganizationUser.org_id == actor.org_id, OrganizationUser.is_active.is_(True))
              .order_by(OrganizationUser.created_at.asc(), OrganizationUser.id.asc()).first())
     return bool(first and first.id == actor.user_id)
 
@@ -231,7 +231,8 @@ def invite_teammate(req: InviteRequest, db: Session = Depends(get_db), actor: Ac
     if not _is_org_owner(db, actor):
         raise HTTPException(status_code=403, detail="Only the organization owner can invite teammates.")
     email = req.email.strip().lower()
-    if db.query(OrganizationUser).filter(OrganizationUser.email == email).first():
+    existing = db.query(OrganizationUser).filter(OrganizationUser.email == email).first()
+    if existing and (existing.is_active or existing.org_id != actor.org_id):
         raise HTTPException(status_code=409, detail="That email already has a TradeBridge account.")
     org = db.query(Company).filter(Company.id == actor.org_id).first()
     token = make_invite_token(actor.org_id, email)
@@ -253,8 +254,19 @@ def accept_invitation(req: AcceptInviteRequest, db: Session = Depends(get_db)):
     org = db.query(Company).filter(Company.id == org_id).first()
     if not org:
         raise HTTPException(status_code=400, detail="This invitation is invalid or has expired.")
-    if db.query(OrganizationUser).filter(OrganizationUser.email == email).first():
+    previous = db.query(OrganizationUser).filter(OrganizationUser.email == email).first()
+    if previous and (previous.is_active or previous.org_id != org_id):
         raise HTTPException(status_code=409, detail="This invitation was already used. Sign in instead.")
+    if previous:  # a removed teammate rejoining: reuse the row, reset credentials, end any old sessions
+        previous.is_active = True
+        previous.full_name = req.full_name.strip()
+        previous.password_hash = hash_password(req.password)
+        previous.token_version = (previous.token_version or 0) + 1
+        previous.email_verified_at = datetime.now(timezone.utc)
+        write_audit_log(db, ActorContext(user_id=previous.id, org_id=org_id, role=previous.role, auth_method="password_jwt"),
+                        "ACCEPT_INVITATION", "organization_user", previous.id, {"org_id": org_id, "rejoined": True})
+        db.commit()
+        return _session_payload(previous)
     user = OrganizationUser(
         id=f"usr_{uuid.uuid4().hex[:8]}", email=email, full_name=req.full_name.strip(), org_id=org_id,
         role=org.role if org.role in ("exporter", "importer", "distributor") else "exporter",
@@ -2980,19 +2992,27 @@ def _alert_payload(rule: AlertRule) -> dict:
 
 @router.get("/alerts", tags=["Alerts"])
 def list_alerts(db: Session = Depends(get_db), actor: ActorContext = Depends(get_actor_context)):
-    """Your alert rules, re-evaluated against current data. Email alerts send once when a rule first triggers."""
+    """Your organization's alert rules with their last evaluated state. Read-only: it never evaluates or sends mail."""
+    rules = db.query(AlertRule).filter(AlertRule.tenant_id == actor.org_id).order_by(AlertRule.created_at.desc()).all()
+    return [_alert_payload(r) for r in rules]
+
+
+@router.post("/alerts/evaluate", tags=["Alerts"])
+def evaluate_alerts(db: Session = Depends(get_db), actor: ActorContext = Depends(get_actor_context)):
+    """Re-check every active rule against current data. An email alert goes once, to the rule's creator, when it first triggers."""
     from app.services.alerts import describe, refresh
 
-    rules = db.query(AlertRule).filter(AlertRule.tenant_id == actor.org_id).order_by(AlertRule.created_at.desc()).all()
-    user = db.query(OrganizationUser).filter(OrganizationUser.id == actor.user_id).first()
+    rules = db.query(AlertRule).filter(AlertRule.tenant_id == actor.org_id, AlertRule.is_active.is_(True)).all()
+    triggered = 0
     for rule in rules:
-        if not rule.is_active:
-            continue
         _res, newly = refresh(db, rule)
-        if newly and rule.channel == "email" and user:
-            send_email(user.email, f"TradeBridge alert: {rule.name}", f"{describe(rule)}\n\n{(rule.last_state or {}).get('detail', '')}")
-    db.commit()
-    return [_alert_payload(r) for r in rules]
+        db.commit()  # persist the state before mailing so a crash or a second worker cannot send it twice
+        if newly:
+            triggered += 1
+            owner = db.query(OrganizationUser).filter(OrganizationUser.id == rule.user_id).first()
+            if rule.channel == "email" and owner and owner.is_active:
+                send_email(owner.email, f"TradeBridge alert: {rule.name}", f"{describe(rule)}\n\n{(rule.last_state or {}).get('detail', '')}")
+    return {"evaluated": len(rules), "newly_triggered": triggered}
 
 
 @router.post("/alerts", tags=["Alerts"])

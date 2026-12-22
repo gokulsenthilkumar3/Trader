@@ -24,7 +24,10 @@ export function AlertsPanel() {
   const [dest, setDest] = useState(destCountry || "GB");
   const [channel, setChannel] = useState<"in_app" | "email">("in_app");
 
-  const list = useQuery({ queryKey: ["alerts"], queryFn: api.listAlerts, enabled: isAuthenticated, refetchInterval: 5 * 60_000 });
+  const list = useQuery({ queryKey: ["alerts"], queryFn: async () => {
+      await api.evaluateAlerts().catch(() => undefined); // explicit, user-session-driven evaluation; the list itself is read-only
+      return api.listAlerts();
+    }, enabled: isAuthenticated, refetchInterval: 5 * 60_000 });
   const create = useMutation({
     mutationFn: api.createAlert,
     onSuccess: () => {
