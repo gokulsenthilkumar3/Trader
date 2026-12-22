@@ -3,14 +3,16 @@
 import React, { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useWorkspace } from "@/components/Providers";
-import { Button, EmptyState, Panel, inputClass, useToast } from "@/components/ui";
-import { api } from "@/lib/api";
+import { Button, EmptyState, InputField, Panel, inputClass, useToast } from "@/components/ui";
+import { api, fieldErrorsOf } from "@/lib/api";
+import { EMAIL_RE, emailError } from "@/lib/formChecks";
 
 export function TeamPanel() {
   const { isAuthenticated } = useWorkspace();
   const qc = useQueryClient();
   const { toast } = useToast();
   const [email, setEmail] = useState("");
+  const [serverErrors, setServerErrors] = useState<Record<string, string>>({});
   const team = useQuery({ queryKey: ["team"], queryFn: () => api.listTeam(), enabled: isAuthenticated });
   const invite = useMutation({
     mutationFn: () => api.inviteTeammate(email.trim()),
@@ -21,8 +23,12 @@ export function TeamPanel() {
         tone: r.email_sent ? "success" : "info",
       });
       setEmail("");
+      setServerErrors({});
     },
-    onError: (e: Error) => toast({ title: "Could not invite", description: e.message, tone: "error" }),
+    onError: (e: Error) => {
+      setServerErrors(fieldErrorsOf(e));
+      toast({ title: "Could not invite", description: e.message, tone: "error" });
+    },
   });
   const remove = useMutation({
     mutationFn: (id: string) => api.removeTeammate(id),
@@ -40,11 +46,16 @@ export function TeamPanel() {
             className="flex gap-2"
             onSubmit={(e) => {
               e.preventDefault();
-              if (/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) invite.mutate();
+              if (EMAIL_RE.test(email.trim())) invite.mutate();
             }}
           >
-            <input type="email" placeholder="teammate@company.com" value={email} onChange={(e) => setEmail(e.target.value)} className={inputClass} />
-            <Button type="submit" variant="primary" size="sm" loading={invite.isPending} disabled={!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)}>
+            <div className="flex-1">
+              <InputField label="Teammate email" error={emailError(email) || serverErrors.email}>
+                <input type="email" placeholder="teammate@company.com" value={email}
+                  onChange={(e) => { setEmail(e.target.value); setServerErrors({}); }} className={inputClass} />
+              </InputField>
+            </div>
+            <Button type="submit" variant="primary" size="sm" loading={invite.isPending} disabled={!EMAIL_RE.test(email.trim())} className="self-end">
               Invite
             </Button>
           </form>

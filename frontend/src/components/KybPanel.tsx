@@ -3,7 +3,7 @@
 import React, { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useWorkspace } from "@/components/Providers";
-import { Badge, Button, EmptyState, Panel, inputClass, useToast } from "@/components/ui";
+import { Badge, Button, EmptyState, InputField, Panel, inputClass, useToast } from "@/components/ui";
 import { api } from "@/lib/api";
 
 const STATUS_COPY: Record<string, { label: string; tone: "positive" | "blue" | "risk" | "neutral" }> = {
@@ -23,6 +23,7 @@ export function KybPanel() {
   const kyb = useQuery({ queryKey: ["kyb", orgId], queryFn: () => api.getKyb(orgId), enabled: isAuthenticated && Boolean(orgId) });
   const queue = useQuery({ queryKey: ["kyb-queue"], queryFn: () => api.kybQueue(), enabled: isAuthenticated && isAdmin });
   const [notes, setNotes] = useState<Record<string, string>>({});
+  const [decideErrors, setDecideErrors] = useState<Record<string, string>>({});
   const refresh = () => {
     void qc.invalidateQueries({ queryKey: ["kyb"] });
     void qc.invalidateQueries({ queryKey: ["kyb-queue"] });
@@ -52,8 +53,14 @@ export function KybPanel() {
   });
   const decide = useMutation({
     mutationFn: (v: { id: string; approve: boolean }) => api.decideKyb(v.id, v.approve, notes[v.id] ?? ""),
-    onSuccess: refresh,
-    onError: fail("Decision failed"),
+    onSuccess: (_r, v) => {
+      setDecideErrors((m) => ({ ...m, [v.id]: "" }));
+      refresh();
+    },
+    onError: (e: Error, v) => {
+      setDecideErrors((m) => ({ ...m, [v.id]: e.message }));
+      fail("Decision failed")(e);
+    },
   });
 
   const openDoc = (id: string) =>
@@ -149,7 +156,11 @@ export function KybPanel() {
                       <div className="mt-1 text-[11px]">If this is a different entity, say why in the note (10+ characters) to approve.</div>
                     </div>
                   )}
-                  <input placeholder="Note (required to reject, or to approve over a possible match)" value={notes[q.company_id] ?? ""} onChange={(e) => setNotes({ ...notes, [q.company_id]: e.target.value })} className={inputClass} />
+                  <InputField label="Decision note" error={decideErrors[q.company_id]}>
+                    <input placeholder="Required to reject, or to approve over a possible match (10+ characters)" value={notes[q.company_id] ?? ""}
+                      onChange={(e) => { setNotes({ ...notes, [q.company_id]: e.target.value }); setDecideErrors((m) => ({ ...m, [q.company_id]: "" })); }}
+                      className={inputClass} />
+                  </InputField>
                   <div className="flex gap-2">
                     <Button size="sm" variant="primary" onClick={() => decide.mutate({ id: q.company_id, approve: true })}>Approve</Button>
                     <Button size="sm" variant="secondary" onClick={() => decide.mutate({ id: q.company_id, approve: false })}>Reject</Button>
