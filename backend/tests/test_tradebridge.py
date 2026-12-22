@@ -1402,3 +1402,21 @@ def test_expired_quotations_cannot_be_accepted(test_db_engine):
         db.close()
         late = client.post(f"/quotes/{qid}/accept", headers=buyer)
         assert late.status_code == 409 and "expired" in late.text
+
+
+def test_in_app_notifications_reach_the_other_party_and_are_tenant_scoped():
+    buyer = {"X-Org-Id": "comp_gb_midlands_eng", "X-Role": "importer"}
+    supplier = {"X-Org-Id": "comp_in_kovai_motors", "X-Role": "exporter"}
+    other = {"X-Org-Id": "comp_us_heartland_mfg", "X-Role": "importer"}
+    po = {"buyer_company_id": "comp_gb_midlands_eng", "supplier_company_id": "comp_in_kovai_motors", "hs_code": "850152",
+          "destination_iso2": "GB", "quantity": 1, "agreed_unit_price_usd": 5}
+    with TestClient(app) as client:
+        before = client.get("/notifications", headers=supplier).json()["unread"]
+        oid = client.post("/orders", headers=buyer, json=po).json()["id"]
+        client.post(f"/orders/{oid}/cancel", headers=buyer, json={"reason": "Supplier lead time too long"})
+        mine = client.get("/notifications", headers=supplier).json()
+        assert mine["unread"] == before + 1 and mine["items"][0]["kind"] == "order_cancelled"
+        assert "lead time" in mine["items"][0]["body"]
+        assert all(i["kind"] != "order_cancelled" or oid in i["title"] for i in client.get("/notifications", headers=other).json()["items"])
+        assert client.post("/notifications/read-all", headers=supplier).json()["marked"] >= 1
+        assert client.get("/notifications", headers=supplier).json()["unread"] == 0

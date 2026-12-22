@@ -1,5 +1,6 @@
 "use client";
 
+import { NotificationBell } from "@/components/NotificationBell";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
@@ -517,6 +518,7 @@ export function AppShell({
           </div>
 
           <div ref={profileRef} className="relative flex items-center gap-2">
+            <NotificationBell />
             <button
               type="button"
               onClick={() => setProfileMenuOpen((v) => !v)}
