@@ -215,7 +215,10 @@ def answer_trade_question(db: Session, req: AdvisorQueryRequest, llm_org_id: str
 
             facts = answer_text + "\n\nCited records (JSON): " + json.dumps(cited, default=str)
             wording = llm.ask(req.question, facts)
-            if wording:
+            invented = llm.ungrounded_numbers(wording, facts) if wording else []
+            if wording and invented:
+                note += f" (AI wording discarded: it contained figures not in the records: {', '.join(f'{v:g}' for v in invented[:3])}.)"
+            elif wording:
                 answer_text, engine = wording, llm.model_name()
                 note = (
                     f"Worded by {engine} from the cited TradeBridge records only (the model was told not to add numbers). "

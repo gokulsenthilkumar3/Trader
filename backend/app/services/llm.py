@@ -7,6 +7,7 @@ are sent, never company, order or account data. Calls fail soft: any error retur
 from __future__ import annotations
 
 from collections import defaultdict
+import re
 import logging
 import os
 import time
@@ -30,6 +31,37 @@ SYSTEM_PROMPT = (
 
 _calls: dict[str, list[float]] = defaultdict(list)
 MAX_CALLS_PER_HOUR = 30
+
+
+_NUM = re.compile(r"(?<![\w.])(\d[\d,]*(?:\.\d+)?)\s*(%|[kKmMbB](?:illion|n)?\b)?")
+_SCALE = {"k": 1e3, "m": 1e6, "b": 1e9}
+
+
+def _numbers(text: str) -> list[tuple[float, bool]]:
+    """(value, is_percent) for every number in a text, with K/M/B suffixes expanded."""
+    out = []
+    for raw, suffix in _NUM.findall(text):
+        try:
+            v = float(raw.replace(",", ""))
+        except ValueError:
+            continue
+        pct = suffix == "%"
+        if suffix and not pct:
+            v *= _SCALE.get(suffix[0].lower(), 1.0)
+        out.append((v, pct))
+    return out
+
+
+def ungrounded_numbers(answer: str, facts: str) -> list[float]:
+    """Numbers in the model's answer that match nothing in the retrieved facts (within 2%). Small counters (<10) are ignored."""
+    known = [v for v, _ in _numbers(facts)]
+    bad = []
+    for v, pct in _numbers(answer):
+        if v < 10 and not pct:
+            continue
+        if not any(abs(v - k) <= 0.02 * max(abs(k), 1e-9) or abs(v - k) < 0.051 for k in known):
+            bad.append(v)
+    return bad
 
 
 def configured() -> bool:

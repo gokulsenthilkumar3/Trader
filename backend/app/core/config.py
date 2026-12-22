@@ -24,6 +24,7 @@ class Settings(BaseSettings):
     jwt_audience: str = "tradebridge-api"
 
     rate_limit_per_minute: int = 600
+    link_secret: str = ""  # optional separate key for emailed links; defaults to the JWT secret. Lets you rotate one without killing the other.
     owner_approval_usd: float = 50_000.0  # orders/awards at or above this need the organization owner
     session_max_age_sec: int = 12 * 3600  # refresh cannot extend a login beyond this; the user must sign in again
     redis_url: str = "redis://localhost:6379/0"
