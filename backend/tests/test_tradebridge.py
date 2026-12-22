@@ -1306,3 +1306,22 @@ def test_large_orders_need_the_organization_owner(test_db_engine):
         assert client.post("/orders", headers=oh, json=po).status_code == 200
         small = client.post("/orders", headers=mh, json={**po, "quantity": 10})
         assert small.status_code == 200
+
+
+def test_hs_translation_between_editions_and_helpful_rejection(test_db_engine):
+    from sqlalchemy.orm import sessionmaker
+
+    from app.db.models import HsConcordance
+
+    db = sessionmaker(bind=test_db_engine)()
+    db.add_all([HsConcordance(hs2022="850152", hs2017="850151"), HsConcordance(hs2022="850152", hs2017="850152")])
+    db.commit()
+    db.close()
+    with TestClient(app) as client:
+        up = client.get("/v1/hs/translate?code=850151").json()
+        assert up["as_hs2022"] == ["850152"] and up["in_current_reference_list"] is False
+        assert client.get("/v1/hs/translate?code=85").status_code == 422
+        imp = {"X-Org-Id": "comp_gb_midlands_eng", "X-Role": "importer"}
+        res = client.post("/v1/rfqs", headers=imp, json={"buyer_company_id": "comp_gb_midlands_eng", "hs_code": "850151", "title": "Old code",
+                                                       "quantity": 5, "target_unit_price_usd": 5, "destination_iso2": "GB"})
+        assert res.status_code == 422 and "HS2017" in res.text and "850152" in res.text

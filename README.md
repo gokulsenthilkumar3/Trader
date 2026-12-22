@@ -98,3 +98,7 @@ The advisor always answers from structured records (rankings, tariffs, agreement
 - `TRADEBRIDGE_SESSION_MAX_AGE_SEC` (default 43200): a login cannot be refreshed beyond this age.
 - Verified companies can be suspended with `POST /v1/admin/kyb/{id}/revoke` (reason required). Companies in embargoed countries, and real organizations trading with fictional demo profiles, are blocked.
 - Email links carry their token in the URL fragment so it never reaches servers or referrers.
+
+## HS editions
+
+TradeBridge uses HS2022. `uv run python -m scripts.ingest_hs_concordance` loads the UN Statistics Division HS2022/HS2017 correspondence (5,613 pairs, keyless). `GET /v1/hs/translate?code=` maps either way, and a rejected old code now names its HS2022 replacement.

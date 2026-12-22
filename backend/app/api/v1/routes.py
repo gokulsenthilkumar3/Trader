@@ -1903,6 +1903,32 @@ def require_owner_for_large_value(db: Session, actor: ActorContext, value_usd: f
         )
 
 
+def hs_not_found_message(db: Session, code: str) -> str:
+    """Explain a rejected HS code, suggesting the current (HS2022) code when it is an old (HS2017) one."""
+    from app.db.models import HsConcordance
+
+    current = sorted({r.hs2022 for r in db.query(HsConcordance).filter(HsConcordance.hs2017 == code).all() if r.hs2022 != code})
+    if current:
+        return (f"HS code '{code}' is from the older HS2017 edition. TradeBridge uses HS2022; the matching code(s): "
+                f"{', '.join(current[:6])}.")
+    return f"HS code '{code}' is not in the HS6 reference list"
+
+
+@router.get("/hs/translate", tags=["Reference"])
+def translate_hs_code(code: str = Query(..., pattern=r"^\d{6}$"), db: Session = Depends(get_db)):
+    """Map between HS2017 and HS2022 six-digit codes (UN Statistics Division correspondence)."""
+    from app.db.models import HsConcordance
+
+    rows = db.query(HsConcordance).filter((HsConcordance.hs2017 == code) | (HsConcordance.hs2022 == code)).all()
+    return {
+        "code": code,
+        "as_hs2017": sorted({r.hs2017 for r in rows if r.hs2022 == code}),   # what this HS2022 code was called in 2017
+        "as_hs2022": sorted({r.hs2022 for r in rows if r.hs2017 == code}),   # what this HS2017 code is called now
+        "in_current_reference_list": db.query(HSCode).filter(HSCode.code == code).first() is not None,
+        "source": "UN Statistics Division HS2022 to HS2017 correspondence table",
+    }
+
+
 def assert_no_demo_mix(a: Company | None, b: Company | None) -> None:
     """Fictional demo companies may only trade with each other, never with a real organization."""
     if not a or not b:
@@ -1968,7 +1994,7 @@ def create_rfq(
     if not db.query(Country).filter(Country.iso2 == req.destination_iso2.upper()).first():
         raise HTTPException(status_code=422, detail=f"Unknown destination country '{req.destination_iso2}'")
     if not db.query(HSCode).filter(HSCode.code == req.hs_code).first():
-        raise HTTPException(status_code=422, detail=f"HS code '{req.hs_code}' is not in the HS6 reference list")
+        raise HTTPException(status_code=422, detail=hs_not_found_message(db, req.hs_code))
     rfq_restriction = screen_destination(req.destination_iso2)
     rfq = RFQ(
         id=f"rfq_{uuid.uuid4().hex[:8]}",
@@ -2274,7 +2300,7 @@ def create_trade_order(
     if not db.query(Country).filter(Country.iso2 == req.destination_iso2.upper()).first():
         raise HTTPException(status_code=422, detail=f"Unknown destination country '{req.destination_iso2}'")
     if not db.query(HSCode).filter(HSCode.code == req.hs_code).first():
-        raise HTTPException(status_code=422, detail=f"HS code '{req.hs_code}' is not in the HS6 reference list")
+        raise HTTPException(status_code=422, detail=hs_not_found_message(db, req.hs_code))
     order_restriction = screen_destination(req.destination_iso2)
     order = TradeOrder(
         id=f"po_tb_{uuid.uuid4().hex[:6]}",
