@@ -58,7 +58,7 @@ Open `http://localhost:3000`. Next.js rewrites `/api/v1/*` to `http://127.0.0.1:
 - Registration can no longer join an existing organization. That needs an invitation flow, which is not built yet.
 - Sessions are revocable: `POST /v1/auth/logout` and `/auth/change-password` invalidate every token for the user, `/auth/refresh` renews one, and `/auth/password-reset/*` plus `/auth/verify-email` use single-use signed links. Set `RESEND_API_KEY` (and optionally `TRADEBRIDGE_MAIL_FROM`) to deliver them; without it, strict mode logs only that a mail was not sent, and dev mode logs the link.
 - A new company is `pending_kyb`. It can browse, but RFQs, quotations, listings and purchase orders need `verified_kyb`, which only a platform admin can grant (`POST /v1/companies/{id}/verify`).
-- The login throttle lives in process memory. Behind a reverse proxy set `TRADEBRIDGE_TRUST_PROXY_HEADERS=1` so the client IP comes from `X-Forwarded-For`; with several workers, put a shared rate limiter in front.
+- The login throttle and the API rate limiter use Redis (`TRADEBRIDGE_REDIS_URL`) when it is reachable, so several workers share their counts; otherwise they count in process memory. Behind a reverse proxy set `TRADEBRIDGE_TRUST_PROXY_HEADERS=1` so the client IP comes from `X-Forwarded-For`; with several workers, put a shared rate limiter in front.
 - Demo data is `app/data/demo/demo_dataset.json`, validated by `app/services/demo_data.py`, and every demo company is flagged `DEMO_FICTIONAL`.
 - `demo_headers` mode and the dev `/auth/token` endpoint are for local development only.
 

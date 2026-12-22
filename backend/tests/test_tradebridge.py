@@ -1525,3 +1525,69 @@ def test_kyb_snapshot_reports_whether_sanctions_screening_is_actually_active(tes
         db.close()
     with TestClient(app) as client:
         assert client.get("/companies/comp_in_kovai_motors/kyb", headers=admin).json()["screening_active"] is True
+
+
+def test_rate_limits_and_login_lockout_are_shared_across_workers_when_redis_is_available(monkeypatch):
+    from starlette.requests import Request
+
+    from app.core.security import InMemoryRateLimiter, LoginThrottle
+    from app.services.cache_service import cache_service
+
+    class FakeRedis:
+        def __init__(self):
+            self.d = {}
+
+        def incr(self, k):
+            self.d[k] = self.d.get(k, 0) + 1
+            return self.d[k]
+
+        def expire(self, k, ttl):
+            pass
+
+        def get(self, k):
+            return self.d.get(k)
+
+        def delete(self, k):
+            self.d.pop(k, None)
+
+    fake = FakeRedis()
+    monkeypatch.setattr(cache_service, "_get_redis_client", lambda: fake)
+
+    def req(path="/v1/countries"):
+        return Request({"type": "http", "method": "GET", "path": path, "headers": [], "client": ("7.7.7.7", 1), "query_string": b""})
+
+    worker_a, worker_b = InMemoryRateLimiter(max_per_minute=4, heavy_per_minute=100), InMemoryRateLimiter(max_per_minute=4, heavy_per_minute=100)
+    assert [worker_a.check(req()), worker_b.check(req()), worker_a.check(req()), worker_b.check(req())] == [None] * 4
+    assert worker_a.check(req()) is not None  # the 5th request is refused even though A alone has only seen 2
+
+    t_a, t_b = LoginThrottle(max_failures=3), LoginThrottle(max_failures=3)
+    r = req("/v1/auth/login")
+    for t in (t_a, t_b, t_a):
+        t.record_failure("x@y.example", r)
+    import pytest
+    from fastapi import HTTPException
+
+    with pytest.raises(HTTPException):
+        t_b.check("x@y.example", r)  # worker B sees failures recorded by A and B
+    t_a.reset("x@y.example", r)
+    t_b.check("x@y.example", r)  # cleared for everyone
+
+
+def test_unavailable_redis_is_not_retried_on_every_call(monkeypatch):
+    from app.services import cache_service as cs
+
+    calls = []
+
+    class Boom:
+        @staticmethod
+        def from_url(*a, **k):
+            calls.append(1)
+            raise ConnectionError("down")
+
+    class FakeModule:
+        Redis = Boom
+
+    svc = cs.CacheService()
+    monkeypatch.setattr(cs, "redis", FakeModule)
+    assert [svc.incr_counter("k", 5) for _ in range(5)] == [None] * 5
+    assert len(calls) == 1  # one attempt, then cached as unavailable

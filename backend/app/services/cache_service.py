@@ -27,8 +27,8 @@ class CacheService:
         if redis is None or not settings.redis_url:
             return None
         now = time.monotonic()
-        if self._client is not None and (now - self._redis_checked_at) < 30.0:
-            return self._client if self._redis_available else None
+        if self._redis_checked_at and (now - self._redis_checked_at) < 30.0:
+            return self._client if self._redis_available else None  # also caches a failed attempt for 30s
         try:
             client = redis.Redis.from_url(
                 settings.redis_url,
@@ -45,6 +45,37 @@ class CacheService:
             self._redis_available = False
             self._redis_checked_at = now
             return None
+
+    def incr_counter(self, key: str, ttl_sec: int) -> int | None:
+        """Shared fixed-window counter (Redis). Returns the new count, or None when Redis is not available."""
+        client = self._get_redis_client()
+        if client is None:
+            return None
+        try:
+            n = int(client.incr(key))
+            if n == 1:
+                client.expire(key, ttl_sec)
+            return n
+        except Exception:
+            return None
+
+    def get_counter(self, key: str) -> int | None:
+        client = self._get_redis_client()
+        if client is None:
+            return None
+        try:
+            raw = client.get(key)
+            return int(raw) if raw is not None else 0
+        except Exception:
+            return None
+
+    def delete_key(self, key: str) -> None:
+        client = self._get_redis_client()
+        if client is not None:
+            try:
+                client.delete(key)
+            except Exception:
+                pass
 
     def get_json(self, key: str) -> Any | None:
         client = self._get_redis_client()
