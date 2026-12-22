@@ -1257,3 +1257,24 @@ def test_removed_teammate_can_be_reinvited():
         again = join("m@reinvite.example")
         assert again.status_code == 200 and again.json()["user"]["id"] == uid  # same account, reactivated
         assert len(client.get("/team", headers=oh).json()) == 2
+
+
+def test_real_organizations_cannot_trade_with_fictional_demo_profiles(test_db_engine):
+    from sqlalchemy.orm import sessionmaker
+
+    from app.db.models import Company
+
+    with TestClient(app) as client:
+        reg = client.post("/auth/register", json={"email": "real@mix.example", "password": "Str0ng!Passw0rd", "full_name": "Real Co",
+                                                  "company_name": "Real Buyer", "country_iso2": "GB", "dpdp_consent": True}).json()
+        org = reg["user"]["org_id"]
+        db = sessionmaker(bind=test_db_engine)()
+        db.query(Company).filter(Company.id == org).update({"verification_status": "verified_kyb", "sanctions_status": "clear"})
+        db.query(Company).filter(Company.id == "comp_in_kovai_motors").update({"data_provenance": "DEMO_FICTIONAL", "verification_status": "verified_kyb"})
+        db.commit()
+        db.close()
+        h = {"Authorization": f"Bearer {reg['access_token']}"}
+        po = {"buyer_company_id": org, "supplier_company_id": "comp_in_kovai_motors", "hs_code": "850152",
+              "destination_iso2": "GB", "quantity": 1, "agreed_unit_price_usd": 1}
+        res = client.post("/orders", headers=h, json=po)
+        assert res.status_code == 422 and "demo" in res.text.lower()
