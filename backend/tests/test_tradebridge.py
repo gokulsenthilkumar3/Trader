@@ -1462,3 +1462,29 @@ def test_kyb_expires_after_a_year_and_can_be_renewed(test_db_engine):
                                                     "target_unit_price_usd": 5, "destination_iso2": "GB"})
         assert rfq.status_code == 403 and "expired" in rfq.text
         assert client.post(f"/companies/{org}/kyb/submit", headers=h).json()["status"] == "kyb_submitted"  # renewal allowed
+
+
+def test_llm_answers_with_invented_numbers_are_discarded():
+    from app.services import llm
+
+    facts = "Top market: United States, $2,055,534,541 imports, +6.4% YoY, 2.5% duty. Landed cost $14.86/unit."
+    assert llm.ungrounded_numbers("The US imports about $2.06B, growing 6.4%, with a 2.5% duty.", facts) == []
+    assert llm.ungrounded_numbers("Duty is 7.5% and imports are $9.9B.", facts) == [7.5, 9.9e9]
+    assert llm.ungrounded_numbers("Consider the top 3 markets.", facts) == []  # tiny counts are not facts
+
+
+def test_link_secret_is_independent_of_the_jwt_secret(monkeypatch):
+    from app.core.config import settings
+    from app.core.security import make_invite_token, read_invite_token
+
+    monkeypatch.setattr(settings, "link_secret", "initial-link-secret-of-sufficient-length-1")
+    tok = make_invite_token("comp_x", "a@b.example")
+    assert read_invite_token(tok) == ("comp_x", "a@b.example")
+    monkeypatch.setattr(settings, "jwt_secret", settings.jwt_secret + "-rotated")
+    assert read_invite_token(tok)[0] == "comp_x"  # rotating the JWT secret leaves pending links valid
+    monkeypatch.setattr(settings, "link_secret", "a-different-link-secret-of-sufficient-length")  # rotating the link secret does
+    import pytest
+    from fastapi import HTTPException
+
+    with pytest.raises(HTTPException):
+        read_invite_token(tok)

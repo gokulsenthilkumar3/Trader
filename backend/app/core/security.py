@@ -290,10 +290,14 @@ class LoginThrottle:
 login_throttle = LoginThrottle()
 
 
+def _link_key() -> bytes:
+    return (settings.link_secret or settings.jwt_secret).encode()
+
+
 def _purpose_signature(purpose: str, user: OrganizationUser, exp: int) -> str:
     # Binds the token to the current password hash + token_version so it is single-use.
     msg = f"{purpose}|{user.id}|{exp}|{user.password_hash[-16:]}|{user.token_version}".encode()
-    return hmac.new(settings.jwt_secret.encode(), msg, hashlib.sha256).hexdigest()
+    return hmac.new(_link_key(), msg, hashlib.sha256).hexdigest()
 
 
 def make_purpose_token(purpose: str, user: OrganizationUser, ttl_sec: int) -> str:
@@ -319,7 +323,7 @@ def make_invite_token(org_id: str, email: str, ttl_sec: int = 7 * 86400) -> str:
 
     exp = int(time.time()) + ttl_sec
     payload = f"{org_id}|{email.strip().lower()}|{exp}"
-    sig = hmac.new(settings.jwt_secret.encode(), f"invite|{payload}".encode(), hashlib.sha256).hexdigest()
+    sig = hmac.new(_link_key(), f"invite|{payload}".encode(), hashlib.sha256).hexdigest()
     return base64.urlsafe_b64encode(f"{payload}|{sig}".encode()).decode()
 
 
@@ -332,7 +336,7 @@ def read_invite_token(token: str) -> tuple[str, str]:
         exp = int(exp_s)
     except Exception as exc:
         raise bad from exc
-    good = hmac.new(settings.jwt_secret.encode(), f"invite|{org_id}|{email}|{exp}".encode(), hashlib.sha256).hexdigest()
+    good = hmac.new(_link_key(), f"invite|{org_id}|{email}|{exp}".encode(), hashlib.sha256).hexdigest()
     if not hmac.compare_digest(sig, good) or exp < time.time():
         raise bad
     return org_id, email
