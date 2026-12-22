@@ -111,4 +111,36 @@ test.describe("Accessibility basics and new panels", () => {
     await page.getByLabel(/Webhook URL/).fill("https://hooks.company.example/trade");
     await expect(page.getByRole("button", { name: "Create connector" })).toBeEnabled();
   });
+
+  test("Orders: the supplier confirms a declared payment, with inline validation and a visible result", async ({ page }) => {
+    await page.goto("/?tab=orders", { waitUntil: "domcontentloaded" });
+    await signIn(page);
+    // po_2 is seeded with $5,000 declared by the buyer; po_1 has nothing declared, so only one confirm button exists
+    await expect(page.getByText(/declared \$5,000/)).toBeVisible({ timeout: 20_000 });
+    await page.getByRole("button", { name: "Confirm payment received" }).click();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog.getByText("The buyer declared $5,000.")).toBeVisible();
+    const amount = dialog.getByLabel(/Total received in your account/);
+    await amount.fill("6000");
+    await dialog.getByRole("button", { name: "Confirm", exact: true }).click();
+    await expect(dialog.getByRole("alert")).toContainText("Must be at most 5,000");
+    await amount.fill("0");
+    await dialog.getByRole("button", { name: "Confirm", exact: true }).click();
+    await expect(dialog.getByRole("alert")).toContainText("Must be greater than 0");
+    expect(await unnamedControls(page)).toEqual([]);
+    await amount.fill("2500");
+    await dialog.getByRole("button", { name: "Confirm", exact: true }).click();
+    await expect(dialog).toBeHidden();
+    await expect(page.getByText("Payment: part paid")).toBeVisible({ timeout: 20_000 });
+    await expect(page.getByText(/received \$2,500 of \$12,000/)).toBeVisible();
+  });
+
+  test("KYB: a verified organisation sees its status and cannot re-upload documents", async ({ page }) => {
+    await page.goto("/integrations", { waitUntil: "domcontentloaded" });
+    await signIn(page);
+    await expect(page.getByText("Kovai Precision Drives Pvt Ltd").first()).toBeVisible({ timeout: 20_000 });
+    await expect(page.getByText("Verified", { exact: true })).toBeVisible();
+    await expect(page.getByText(/Upload registration certificate/)).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Submit for review" })).toHaveCount(0);
+  });
 });

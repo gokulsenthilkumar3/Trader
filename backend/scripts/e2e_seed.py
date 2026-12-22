@@ -86,6 +86,8 @@ def seed_reference_data(db: Session) -> None:
     db.add(RFQ(id="rfq_gb_motors_01", tenant_id="comp_gb_midlands_eng", buyer_company_id="comp_gb_midlands_eng", hs_code="850152", title="1200 Motors", destination_iso2="GB", quantity=1200, target_unit_price_usd=162.0, required_certifications=["CE", "ISO 9001"]))
     db.add(Quotation(id="quote_1", tenant_id="comp_in_kovai_motors", rfq_id="rfq_gb_motors_01", supplier_company_id="comp_in_kovai_motors", quoted_unit_price_usd=170.0, confidential_floor_price_usd=150.0))
     db.add(TradeOrder(id="po_1", tenant_id="comp_gb_midlands_eng", rfq_id="rfq_gb_motors_01", buyer_company_id="comp_gb_midlands_eng", supplier_company_id="comp_in_kovai_motors", hs_code="850152", destination_iso2="GB", quantity=500, agreed_unit_price_usd=166.0, total_contract_value_usd=83000.0, status="coo_in_progress", order_month="2026-12"))
+    # the buyer has already declared $5,000 of this one, so the supplier can confirm receipt in the browser tests
+    db.add(TradeOrder(id="po_2", tenant_id="comp_gb_midlands_eng", rfq_id="rfq_gb_motors_01", buyer_company_id="comp_gb_midlands_eng", supplier_company_id="comp_in_kovai_motors", hs_code="850152", destination_iso2="GB", quantity=100, agreed_unit_price_usd=120.0, total_contract_value_usd=12000.0, status="coo_in_progress", order_month="2026-12", payment_status="declared", payment_declared_usd=5000.0, payment_reference="TT-20261201"))
     db.add(CountryNote(id="n1", country_iso2="GB", kind="news", title="UK CETA", summary="0% tariff active", published_at="2026-07-15"))
     db.add_all([
         DataSource(id="UN_COMTRADE_API", name="UN Comtrade Official Trade Statistics", source_type="trade_flows", license="UN Comtrade Terms", retrieved_at="2026-12-18", status="official"),
