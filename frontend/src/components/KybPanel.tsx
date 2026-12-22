@@ -10,6 +10,7 @@ const STATUS_COPY: Record<string, { label: string; tone: "positive" | "blue" | "
   pending_kyb: { label: "Not submitted", tone: "neutral" },
   kyb_submitted: { label: "With a reviewer", tone: "blue" },
   kyb_rejected: { label: "Needs changes", tone: "risk" },
+  kyb_revoked: { label: "Withdrawn", tone: "risk" },
   verified_kyb: { label: "Verified", tone: "positive" },
 };
 
@@ -62,8 +63,10 @@ export function KybPanel() {
       .catch(fail("Could not open document"));
 
   const s = kyb.data;
-  const copy = STATUS_COPY[s?.status ?? "pending_kyb"] ?? STATUS_COPY.pending_kyb;
-  const canEdit = s && (s.status === "pending_kyb" || s.status === "kyb_rejected");
+  const copy = s?.expired
+    ? { label: "Expired: renew", tone: "risk" as const }
+    : (STATUS_COPY[s?.status ?? "pending_kyb"] ?? STATUS_COPY.pending_kyb);
+  const canEdit = s && (s.status === "pending_kyb" || s.status === "kyb_rejected" || s.status === "kyb_revoked" || s.expired);
 
   return (
     <Panel title="Business verification (KYB)" subtitle="Needed before you can post RFQs, quote, list products or place orders">
@@ -77,7 +80,10 @@ export function KybPanel() {
                 <span className="font-medium text-[var(--ink)]">{s.company_name}</span>
                 <Badge tone={copy.tone}>{copy.label}</Badge>
               </div>
-              {s.status === "kyb_rejected" && s.last_decision && (
+              {s.valid_until && !s.expired && s.status === "verified_kyb" && (
+                <p className="text-[12px] text-[var(--muted)]">Valid until {s.valid_until.slice(0, 10)}. Renew before then to keep trading.</p>
+              )}
+              {(s.status === "kyb_rejected" || s.status === "kyb_revoked") && s.last_decision && (
                 <p className="rounded-lg border border-[#D6564A]/35 bg-[#D6564A]/10 px-3 py-2 text-[12px] text-[#B83B30]">
                   Reviewer note: {s.last_decision.note}
                 </p>

@@ -1432,3 +1432,33 @@ def test_capital_coordinate_supplement_is_well_formed():
         assert len(iso2) == 2 and iso2.isupper() and -90 <= lat <= 90 and -180 <= lon <= 180
     assert data["TW"][0] > 24 and data["TW"][1] > 120  # Taipei sanity
     assert not {"AQ", "BV", "HM", "UM"} & set(data)  # no capital, intentionally absent
+
+
+def test_kyb_expires_after_a_year_and_can_be_renewed(test_db_engine):
+    from datetime import datetime, timedelta, timezone
+
+    from sqlalchemy.orm import sessionmaker
+
+    from app.db.models import Company
+
+    admin = {"X-Org-Id": "comp_in_kovai_motors", "X-Role": "admin", "X-User-Id": "reviewer"}
+    with TestClient(app) as client:
+        reg = client.post("/auth/register", json={"email": "exp@kyb.example", "password": "Str0ng!Passw0rd", "full_name": "Exp Owner",
+                                                  "company_name": "Expiry Co", "country_iso2": "IN", "dpdp_consent": True}).json()
+        org, h = reg["user"]["org_id"], {"Authorization": f"Bearer {reg['access_token']}"}
+        pdf = b"%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF"
+        client.post("/documents/upload", headers=h, data={"resource_type": "company", "resource_id": org, "doc_category": "kyb_registration"},
+                    files={"file": ("reg.pdf", pdf, "application/pdf")})
+        client.post(f"/companies/{org}/kyb/submit", headers=h)
+        snap = client.post(f"/admin/kyb/{org}/decision", headers=admin, json={"approve": True, "note": ""}).json()
+        assert snap["valid_until"] and snap["expired"] is False
+        assert client.get("/auth/me", headers=h).json()["can_transact"] is True
+        db = sessionmaker(bind=test_db_engine)()
+        db.query(Company).filter(Company.id == org).update({"kyb_valid_until": datetime.now(timezone.utc) - timedelta(days=1)})
+        db.commit()
+        db.close()
+        assert client.get("/auth/me", headers=h).json()["can_transact"] is False
+        rfq = client.post("/rfqs", headers=h, json={"buyer_company_id": org, "hs_code": "850152", "title": "Late RFQ", "quantity": 5,
+                                                    "target_unit_price_usd": 5, "destination_iso2": "GB"})
+        assert rfq.status_code == 403 and "expired" in rfq.text
+        assert client.post(f"/companies/{org}/kyb/submit", headers=h).json()["status"] == "kyb_submitted"  # renewal allowed
