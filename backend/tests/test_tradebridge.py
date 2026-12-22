@@ -1120,3 +1120,33 @@ def test_kyb_review_workflow_submit_reject_resubmit_approve():
         ok = client.post(f"/admin/kyb/{org}/decision", headers=admin, json={"approve": True}).json()
         assert ok["status"] == "verified_kyb"
         assert client.get("/auth/me", headers=h).json()["can_transact"] is True
+
+
+def test_route_options_are_indicative_and_flag_landlocked_and_missing_modes(test_db_engine):
+    from sqlalchemy.orm import sessionmaker
+
+    from app.db.models import Country
+    from app.services.routes_service import haversine_km
+
+    assert abs(haversine_km(28.6353, 77.225, 52.5235, 13.4115) - 5900) < 150  # Delhi - Berlin
+    db = sessionmaker(bind=test_db_engine)()
+    for iso2, lat, lon in (("IN", 28.6353, 77.225), ("DE", 52.5235, 13.4115), ("AE", 24.4764, 54.3705)):
+        db.query(Country).filter(Country.iso2 == iso2).update({"latitude": lat, "longitude": lon})
+    if not db.query(Country).filter(Country.iso2 == "CH").first():
+        db.add(Country(iso2="CH", iso3="CHE", m49_code="756", name="Switzerland", flag_emoji="", region="Europe & Central Asia", currency="CHF",
+                       fx_to_usd=1.1, standard_vat_pct=8.1, applied_tariff_mean_pct=2.0, import_gdp_pct=50.0, ease_of_entry_score=90.0,
+                       latitude=46.948, longitude=7.448, last_updated="2026-12-18"))
+    db.commit()
+    db.close()
+    with TestClient(app) as client:
+        d = client.get("/v1/routes/options?origin=IN&destination=DE").json()
+        sea, air, land = d["options"]
+        assert 5500 < d["great_circle_km"] < 6300
+        assert sea["transit_days"]["min"] > air["transit_days"]["max"]  # sea is slower than air
+        assert air["transit_days"]["min"] >= 2
+        assert land["available"] is False and "Not modelled" in land["notes"][0]
+        assert "Indicative" in d["method"]
+        ch = client.get("/v1/routes/options?origin=IN&destination=CH").json()
+        assert ch["destination"]["landlocked"] is True and "no coast" in ch["options"][0]["notes"][0]
+        assert client.get("/v1/routes/options?origin=IN&destination=IN").status_code == 422
+        assert client.get("/v1/routes/options?origin=IN&destination=ZZ").status_code == 404

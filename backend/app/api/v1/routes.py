@@ -3013,6 +3013,23 @@ def delete_alert(alert_id: str, db: Session = Depends(get_db), actor: ActorConte
     return {"ok": True}
 
 
+@router.get("/routes/options", tags=["Trade Intelligence"])
+def transport_route_options(
+    origin: str = Query(..., min_length=2, max_length=2),
+    destination: str = Query(..., min_length=2, max_length=2),
+    db: Session = Depends(get_db),
+):
+    """Indicative sea/air options (distance, transit time) between two countries; road/rail are reported as not modelled."""
+    from app.services.routes_service import route_options
+
+    try:
+        return route_options(db, origin, destination)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
 @router.get("/trade/outlook", tags=["Trade Intelligence"])
 def trade_outlook(
     hs_code: str = Query(..., pattern=r"^\d{6}$"),

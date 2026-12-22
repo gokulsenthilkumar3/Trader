@@ -6,6 +6,7 @@ import type {
   AlertRuleItem,
   TradeOutlook,
   KybSnapshot,
+  RouteOptions,
   CompanyProfile,
   CountriesPaginatedResponse,
   CountryProfileResponse,
@@ -584,6 +585,8 @@ export const api = {
     const suffix = qs.toString() ? `?${qs.toString()}` : "";
     return request<DocumentVaultItem[]>(`/documents${suffix}`);
   },
+  getRouteOptions: (origin: string, destination: string) =>
+    request<RouteOptions>(`/routes/options?origin=${encodeURIComponent(origin)}&destination=${encodeURIComponent(destination)}`),
   getKyb: (companyId: string) => request<KybSnapshot>(`/companies/${encodeURIComponent(companyId)}/kyb`),
   submitKyb: (companyId: string) => request<KybSnapshot>(`/companies/${encodeURIComponent(companyId)}/kyb/submit`, { method: "POST" }),
   kybQueue: () => request<KybSnapshot[]>("/admin/kyb/queue"),
