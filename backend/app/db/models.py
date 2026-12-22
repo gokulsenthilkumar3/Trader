@@ -32,6 +32,9 @@ class Country(Base):
     customs_disclosure_policy: Mapped[str] = mapped_column(String(40), default="aggregated_only")
     ease_of_entry_score: Mapped[float] = mapped_column(Float, default=70.0)
     last_updated: Mapped[str] = mapped_column(String(32), default="")
+    # Where each reference value came from: {"standard_vat_pct": {"source": ..., "url": ..., "as_of": ...}, ...}.
+    # A field with no entry here is an unverified placeholder and the UI/landed cost say so.
+    field_sources: Mapped[dict | None] = mapped_column(JSON, nullable=True)
 
 
 class HSCode(Base):

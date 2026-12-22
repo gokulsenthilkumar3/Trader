@@ -25,6 +25,27 @@ SOURCE_ID = "CEPII_BACI"
 BATCH = 20_000
 
 
+# BACI/Comtrade code -> ISO2 where the source file cannot say. 490 "Other Asia, nes" is how UN Comtrade carries Taiwan
+# (the UN does not take reports from it), so BACI's mirror-reconciled flows under 490 are Taiwan's.
+CODE_OVERRIDES = {"490": "TW"}
+
+
+def map_country_codes(rows, iso3_of: dict[str, str]) -> dict[str, str]:
+    """BACI numeric country code -> our ISO2. `iso3_of` is {our iso2: iso3}.
+
+    CEPII's file has a blank country_iso2 for Namibia (its "NA" was read as "not available" upstream), so a blank ISO2
+    falls back to the ISO3 code. Without that Namibia silently drops out of every trade table.
+    """
+    by_iso3 = {v: k for k, v in iso3_of.items() if v}
+    out: dict[str, str] = {}
+    for r in rows:
+        iso = (r.get("country_iso2") or "").strip() or by_iso3.get((r.get("country_iso3") or "").strip(), "")
+        iso = CODE_OVERRIDES.get(r["country_code"], iso)
+        if iso in iso3_of:
+            out[r["country_code"]] = iso
+    return out
+
+
 def _f(x: str) -> float:
     try:
         return float(x)
@@ -40,12 +61,9 @@ def run(zip_path: str, years: list[int], min_bilateral_kusd: float) -> None:
     names = {n.split("/")[-1]: n for n in zf.namelist()}
 
     # --- reference: countries and products
-    our_iso = {c.iso2 for c in db.query(Country.iso2)}
-    num_to_iso: dict[str, str] = {}
+    iso3_of = {c.iso2: c.iso3 for c in db.query(Country.iso2, Country.iso3)}
     with zf.open(next(n for k, n in names.items() if k.startswith("country_codes"))) as f:
-        for r in csv.DictReader(io.TextIOWrapper(f, encoding="utf-8")):
-            if r["country_iso2"] in our_iso:
-                num_to_iso[r["country_code"]] = r["country_iso2"]
+        num_to_iso = map_country_codes(csv.DictReader(io.TextIOWrapper(f, encoding="utf-8")), iso3_of)
     print(f"{len(num_to_iso)} BACI countries map to our country table")
 
     existing_hs = {h[0] for h in db.query(HSCode.code)}

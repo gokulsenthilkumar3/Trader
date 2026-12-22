@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "last_reviewed": "2026-12-21",
+  "last_reviewed": "2026-12-22",
   "disclaimer": "Curated summary for screening only. Sanctions change often: always confirm against the official lists (OFAC SDN/country programs, EU consolidated list, UN Security Council, UK OFSI) and take legal advice before trading.",
   "countries": [
     {
@@ -32,14 +32,16 @@
     },
     {
       "iso2": "SY",
-      "level": "embargo",
+      "level": "targeted",
       "regimes": [
         "US OFAC",
-        "EU"
+        "EU",
+        "UN"
       ],
-      "summary": "Extensive US and EU sanctions with narrow exemptions. Licences are usually required.",
+      "summary": "The US comprehensive programme ended in July 2025 (Executive Order 14312) and the EU and UK have eased many measures. Targeted listings remain (Assad-linked persons, captagon trafficking, terrorist designations such as HTS) and some export controls apply. Screen counterparties and check licences for dual-use items.",
       "sources": [
-        "https://ofac.treasury.gov/sanctions-programs-and-country-information/syria-sanctions"
+        "https://ofac.treasury.gov/sanctions-programs-and-country-information/syria-related-sanctions",
+        "https://www.federalregister.gov/documents/2025/07/03/2025-12506/providing-for-the-revocation-of-syria-sanctions"
       ]
     },
     {
@@ -161,6 +163,104 @@
       "summary": "Arms embargo and targeted sanctions.",
       "sources": [
         "https://main.un.org/securitycouncil/en/sanctions/2140"
+      ]
+    },
+    {
+      "iso2": "CF",
+      "level": "targeted",
+      "regimes": [
+        "UN",
+        "US OFAC",
+        "EU"
+      ],
+      "summary": "UN arms embargo and targeted sanctions with US and EU listings. Screen counterparties.",
+      "sources": [
+        "https://ofac.treasury.gov/sanctions-programs-and-country-information/central-african-republic-sanctions"
+      ]
+    },
+    {
+      "iso2": "CD",
+      "level": "targeted",
+      "regimes": [
+        "UN",
+        "US OFAC",
+        "EU"
+      ],
+      "summary": "UN arms embargo and targeted sanctions on armed groups and their supporters. Screen counterparties.",
+      "sources": [
+        "https://ofac.treasury.gov/sanctions-programs-and-country-information/democratic-republic-of-the-congo-related-sanctions"
+      ]
+    },
+    {
+      "iso2": "SS",
+      "level": "targeted",
+      "regimes": [
+        "UN",
+        "US OFAC",
+        "EU"
+      ],
+      "summary": "UN arms embargo and targeted sanctions. Screen counterparties.",
+      "sources": [
+        "https://ofac.treasury.gov/sanctions-programs-and-country-information/south-sudan-related-sanctions"
+      ]
+    },
+    {
+      "iso2": "HT",
+      "level": "targeted",
+      "regimes": [
+        "UN",
+        "EU"
+      ],
+      "summary": "UN targeted sanctions and an arms embargo aimed at gangs and their financiers. Screen counterparties.",
+      "sources": [
+        "https://main.un.org/securitycouncil/en/sanctions/2653"
+      ]
+    },
+    {
+      "iso2": "IQ",
+      "level": "targeted",
+      "regimes": [
+        "UN",
+        "US OFAC"
+      ],
+      "summary": "Targeted US and UN sanctions on listed persons. Screen counterparties.",
+      "sources": [
+        "https://ofac.treasury.gov/sanctions-programs-and-country-information/iraq-related-sanctions"
+      ]
+    },
+    {
+      "iso2": "LB",
+      "level": "targeted",
+      "regimes": [
+        "US OFAC"
+      ],
+      "summary": "Targeted US sanctions, including Hizballah-linked persons and those undermining stability. Screen counterparties.",
+      "sources": [
+        "https://ofac.treasury.gov/sanctions-programs-and-country-information/lebanon-related-sanctions"
+      ]
+    },
+    {
+      "iso2": "ML",
+      "level": "targeted",
+      "regimes": [
+        "US OFAC",
+        "EU"
+      ],
+      "summary": "Targeted US and EU sanctions on listed persons (the UN regime ended in 2023). Screen counterparties.",
+      "sources": [
+        "https://ofac.treasury.gov/sanctions-programs-and-country-information/mali-related-sanctions"
+      ]
+    },
+    {
+      "iso2": "NI",
+      "level": "targeted",
+      "regimes": [
+        "US OFAC",
+        "EU"
+      ],
+      "summary": "Targeted US and EU sanctions on government-linked persons and entities. Screen counterparties.",
+      "sources": [
+        "https://ofac.treasury.gov/sanctions-programs-and-country-information/nicaragua-related-sanctions"
       ]
     }
   ]

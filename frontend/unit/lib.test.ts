@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { validateField } from "../src/lib/formValidation.ts";
 import { cronError, emailError, httpsUrlError, noteError } from "../src/lib/formChecks.ts";
-import { formatMoney, formatPct, isAverageOnlyTariff } from "../src/lib/format.ts";
+import { fieldSourceLabel, formatMoney, formatPct, isAverageOnlyTariff } from "../src/lib/format.ts";
 
 const amount = { name: "amount", label: "Amount", kind: "number" as const, min: 0, max: 1000 };
 const reason = { name: "reason", label: "Reason", kind: "textarea" as const, minLength: 5 };
@@ -49,4 +49,11 @@ test("form checks explain what is wrong and accept good input", () => {
   assert.equal(cronError("0 9 * *"), "Use five fields, for example 0 9 * * 1.");
   assert.equal(noteError("too short"), "Write at least 10 characters.");
   assert.equal(noteError("a clear reason"), "");
+});
+
+test("a country value with no recorded source is shown as an unverified placeholder", () => {
+  const sources = { standard_vat_pct: { source: "Federal Tax Authority", as_of: "2026-08-19" }, import_gdp_pct: { source: "World Bank WDI", year: 2023 } };
+  assert.deepEqual(fieldSourceLabel(sources, "standard_vat_pct"), { verified: true, text: "Federal Tax Authority (2026-08-19)" });
+  assert.deepEqual(fieldSourceLabel(sources, "import_gdp_pct"), { verified: true, text: "World Bank WDI (2023)" });
+  for (const s of [sources, null, undefined, {}]) assert.deepEqual(fieldSourceLabel(s, "applied_tariff_mean_pct"), { verified: false, text: "Unverified placeholder" });
 });

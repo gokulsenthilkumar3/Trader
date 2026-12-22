@@ -43,6 +43,7 @@ export interface CountrySummary {
   is_reexport_hub: boolean;
   customs_disclosure_policy: string;
   ease_of_entry_score: number;
+  field_sources?: Record<string, { source?: string; url?: string; as_of?: string; year?: number }> | null;
 }
 
 export interface CountriesPaginatedResponse {

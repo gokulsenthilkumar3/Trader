@@ -2068,3 +2068,109 @@ def test_wits_request_path_makes_one_short_attempt_and_loaders_keep_retrying(mon
     with pytest.raises(RuntimeError):
         wits.fetch("840", "356", "610910")
     assert calls == [180.0] * 3 and sleeps == [3, 6]  # bulk loaders keep their patient defaults
+
+
+def test_baci_country_codes_recover_namibia_and_taiwan_which_the_source_file_leaves_blank():
+    from scripts.ingest_baci import map_country_codes
+
+    ours = {"IN": "IND", "NA": "NAM", "TW": "TWN", "DE": "DEU"}
+    rows = [{"country_code": "699", "country_iso2": "IN", "country_iso3": "IND"},
+            {"country_code": "516", "country_iso2": "", "country_iso3": "NAM"},  # Namibia: blank ISO2 in CEPII's file
+            {"country_code": "490", "country_iso2": "", "country_iso3": "S19"},  # "Other Asia, nes" = Taiwan in UN data
+            {"country_code": "530", "country_iso2": "AN", "country_iso3": "ANT"},  # not in our table: ignored
+            {"country_code": "999", "country_iso2": "", "country_iso3": "ZZZ"}]
+    assert map_country_codes(rows, ours) == {"699": "IN", "516": "NA", "490": "TW"}
+
+
+def test_country_reference_loader_replaces_placeholders_and_records_sources(test_db_engine):
+    from sqlalchemy.orm import sessionmaker
+
+    from app.db.models import Country
+    from scripts.ingest_country_reference import apply, ease_from_lpi, parse_vat, parse_wb, pick_currency, region_for
+
+    vat = parse_vat({"rates": [
+        {"code": "AT", "standard_rate": 20, "source_name": "BMF", "official_source_url": "https://bmf.gv.at", "last_verified": "2026-11-05T00:00"},
+        {"code": "BR", "standard_rate": None, "source_name": "Receita"},  # multi-tax country: no single rate, skipped
+        {"code": "XX", "standard_rate": 99}, {"code": "YY", "standard_rate": True}]})  # absurd and non-numeric rows are skipped
+    assert vat == {"AT": {"rate": 20.0, "source": "BMF", "url": "https://bmf.gv.at", "as_of": "2026-11-05"}}
+
+    wb = [{"page": 1}, [{"countryiso3code": "AUT", "value": 3.1, "date": "2022"}, {"countryiso3code": "EUU", "value": 9.9, "date": "2022"},  # EUU: aggregate
+                         {"countryiso3code": "NGA", "value": None, "date": "2023"}]]
+    assert parse_wb(wb, {"AUT", "NGA"}) == {"AUT": (3.1, 2022)} and parse_wb([{"page": 1}, None], {"AUT"}) == {}
+    assert ease_from_lpi(1) == 0 and ease_from_lpi(5) == 100 and ease_from_lpi(3.4) == 60.0
+    assert pick_currency(["PAB", "USD"], {"PAB": 1.0}) == "PAB" and pick_currency(["XXX"], {"EUR": 0.9}) is None and pick_currency(["USD"], {}) == "USD"
+    assert region_for({"subregion": "Eastern Asia"}) == "East Asia & Pacific" and region_for({"subregion": ""}) is None
+
+    db = sessionmaker(bind=test_db_engine)()
+    for iso2, iso3, name, region in (("AT", "AUT", "Austria", "Europe & Central Asia"), ("NG", "NGA", "Nigeria", "Sub-Saharan Africa"),
+                                    ("TW", "TWN", "Taiwan, Province of China", "Global"), ("US", "USA", "United States", "North America")):
+        if not db.get(Country, iso2):
+            db.add(Country(iso2=iso2, iso3=iso3, m49_code="1", name=name, region=region, currency="USD", fx_to_usd=1.0, standard_vat_pct=15.0,
+                           applied_tariff_mean_pct=6.0, import_gdp_pct=34.0, ease_of_entry_score=65.0, last_updated="2026-12-01"))
+        else:
+            db.query(Country).filter(Country.iso2 == iso2).update({"region": region, "standard_vat_pct": 15.0, "field_sources": None})
+    db.commit()
+    meta = {"AT": {"currencies": ["EUR"], "subregion": "Western Europe"}, "NG": {"currencies": ["NGN"], "subregion": "Western Africa"},
+            "TW": {"currencies": ["TWD"], "subregion": "Eastern Asia"}, "US": {"currencies": ["USD"], "subregion": "Northern America"}}
+    n = apply(db, vat=vat, tariff={"AUT": (3.1, 2022)}, imports={"AUT": (53.2, 2023)}, lpi={"AUT": (4.0, 2023)}, meta_by_iso2=meta,
+              rates={"EUR": 0.9, "NGN": 1500.0, "TWD": 32.0}, today="2026-12-22")
+    db.commit()
+    at, ng, tw, us = (db.get(Country, k) for k in ("AT", "NG", "TW", "US"))
+    assert (at.standard_vat_pct, at.applied_tariff_mean_pct, at.import_gdp_pct, at.ease_of_entry_score) == (20.0, 3.1, 53.2, 75.0)
+    assert "MFN simple mean" in at.field_sources["applied_tariff_mean_pct"]["source"]  # the MFN mean, not the preference-netted "applied" one
+    assert at.currency == "EUR" and round(at.fx_to_usd, 4) == round(1 / 0.9, 4) and at.field_sources["standard_vat_pct"]["source"] == "BMF"
+    assert ng.currency == "NGN" and ng.standard_vat_pct == 15.0 and "standard_vat_pct" not in ng.field_sources  # no source: stays flagged as a placeholder
+    assert tw.region == "East Asia & Pacific" and tw.currency == "TWD" and us.standard_vat_pct == 0.0 and "No federal VAT" in us.field_sources["standard_vat_pct"]["source"]
+    assert n["vat"] == 2 and n["region"] == 1
+    db.close()
+
+
+def test_landed_cost_flags_an_unsourced_vat_rate_and_stops_when_it_is_sourced(test_db_engine):
+    from sqlalchemy.orm import sessionmaker
+
+    from app.db.models import Country
+
+    db = sessionmaker(bind=test_db_engine)()
+    if not db.get(Country, "DE"):
+        db.add(Country(iso2="DE", iso3="DEU", m49_code="276", name="Germany", flag_emoji="", region="Europe & Central Asia", currency="EUR", fx_to_usd=1.1,
+                       standard_vat_pct=19, applied_tariff_mean_pct=5.1, import_gdp_pct=40, ease_of_entry_score=90, last_updated="2026-12-18"))
+    db.query(Country).filter(Country.iso2 == "DE").update({"field_sources": None})
+    db.commit()
+    body = {"origin_country": "IN", "destination_country": "DE", "hs_code": "850152", "quantity": 10, "unit_factory_cost_usd": 100, "unit_weight_kg": 5}
+    with TestClient(app) as client:
+        w = client.post("/v1/landed-cost/calculate", json=body).json()["warnings"]
+        assert any("No verified VAT/GST rate is on file for Germany" in x and "19%" in x for x in w)
+        db.query(Country).filter(Country.iso2 == "DE").update({"field_sources": {"standard_vat_pct": {"source": "BMF", "url": "", "as_of": "2026-11-05"}}})
+        db.commit()
+        w = client.post("/v1/landed-cost/calculate", json=body).json()["warnings"]
+        assert not any("No verified VAT/GST" in x for x in w)
+        row = [c for c in client.get("/v1/countries?pageSize=300").json()["items"] if c["iso2"] == "DE"][0]
+        assert row["field_sources"]["standard_vat_pct"]["source"] == "BMF"  # the API exposes provenance
+    db.close()
+
+
+def test_restriction_registry_matches_the_official_programme_lists():
+    from app.services.restrictions import get_restriction, load_registry
+
+    reg = load_registry()
+    assert {c.iso2 for c in reg.countries if c.level == "embargo"} == {"KP", "IR", "CU"}  # comprehensive programmes only
+    sy = get_restriction("SY")
+    assert sy.level == "targeted" and "ended in July 2025" in sy.summary and sy.sources[0].endswith("syria-related-sanctions")  # US programme terminated 2025
+    for iso in ("CF", "CD", "SS", "HT", "IQ", "LB", "ML", "NI", "SD", "LY", "SO", "YE", "RU", "BY", "MM", "VE", "AF"):
+        assert get_restriction(iso) is not None, iso
+    assert all(c.sources and c.regimes and c.summary for c in reg.countries) and reg.last_reviewed == "2026-12-22"
+
+
+def test_landed_cost_warns_about_sanctioned_destinations_and_origins(test_db_engine):
+    def warnings(client, origin, dest):
+        r = client.post("/v1/landed-cost/calculate", json={"origin_country": origin, "destination_country": dest, "hs_code": "850152", "quantity": 10,
+                        "unit_factory_cost_usd": 100, "unit_weight_kg": 5, "freight_mode": "SEA_FCL", "incoterm": "DDP"})
+        assert r.status_code == 200, r.text
+        return [w for w in r.json()["warnings"] if w.startswith("Sanctions:")]
+
+    with TestClient(app) as client:
+        kp = warnings(client, "IN", "KP")
+        assert len(kp) == 1 and "destination (KP)" in kp[0] and "comprehensive embargo" in kp[0]
+        ru = warnings(client, "RU", "DE")
+        assert len(ru) == 1 and "origin (RU)" in ru[0] and "sectoral" in ru[0]
+        assert warnings(client, "IN", "DE") == []

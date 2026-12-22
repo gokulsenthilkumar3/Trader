@@ -289,6 +289,16 @@ def calculate_landed_cost(db: Session, req: LandedCostRequest) -> LandedCostResp
     )
 
     warnings: list[str] = []
+    from app.services.restrictions import get_restriction, load_registry
+
+    for role, iso in (("destination", dest), ("origin", origin)):
+        sanction = get_restriction(iso)
+        if sanction:
+            kind = {"embargo": "is under a comprehensive embargo", "sectoral": "is under sectoral sanctions", "targeted": "has targeted sanctions"}[sanction.level]
+            warnings.append(
+                f"Sanctions: the {role} ({iso}) {kind} ({', '.join(sanction.regimes)}). {sanction.summary} "
+                f"This price is not an offer to trade; confirm licensing with counsel (screening registry reviewed {load_registry().last_reviewed})."
+            )
     if dest in ("US", "PR"):
         warnings.append(
             "Duty shown is the base US tariff (HTS general or special-programme rate). Additional US duties - Section 232 and 301 measures and "
@@ -304,6 +314,12 @@ def calculate_landed_cost(db: Session, req: LandedCostRequest) -> LandedCostResp
     if not dest_country:
         warnings.append(f"Destination {dest} not in reference catalog; using 15% default VAT.")
     vat_pct = dest_country.standard_vat_pct if dest_country else 15.0
+    sourced = (dest_country.field_sources or {}) if dest_country else {}
+    if dest_country and "standard_vat_pct" not in sourced:
+        warnings.append(
+            f"No verified VAT/GST rate is on file for {dest_country.name}; {vat_pct:g}% is a placeholder, so the import-tax line may be wrong. "
+            "Confirm the rate with a local broker."
+        )
 
     product_total = req.quantity * req.unit_factory_cost_usd
     total_weight_kg = req.quantity * req.unit_weight_kg
@@ -415,6 +431,11 @@ def calculate_landed_cost(db: Session, req: LandedCostRequest) -> LandedCostResp
         db, origin, dest, req.hs_code, req.apply_preferential_fta
     )
 
+    if tariff_source_id == "WORLD_BANK_WDI_APPLIED_MEAN" and dest_country and "applied_tariff_mean_pct" not in sourced:
+        warnings.append(
+            f"No product-level tariff schedule and no sourced country average are on file for {dest_country.name}; "
+            f"{mfn_pct:g}% is a placeholder. Confirm the duty before quoting."
+        )
     if req.apply_preferential_fta and ag_status == "signed_pending_ratification":
         warnings.append(
             f"{ag_name} is signed but awaiting ratification; MFN rate ({mfn_pct}%) applies until ratified."

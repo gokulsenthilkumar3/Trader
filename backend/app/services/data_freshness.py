@@ -14,7 +14,9 @@ DATASETS: list[tuple[str, str, int, str]] = [
     ("Sanctions lists (OFAC, UN)", "SANCTIONS_LISTS", 14, "uv run python -m scripts.ingest_sanctions_lists"),
     ("Exchange rates", "OPEN_ER_API_FX", 3, "refreshed automatically by the API when stale"),
     ("Observed US freight (Census)", "US_CENSUS_IMPORT_CHARGES", 500, "uv run python -m scripts.ingest_us_freight --download <year>"),
-    ("Bilateral trade flows (CEPII BACI)", "CEPII_BACI", 500, "uv run python -m scripts.ingest_real_data"),
+    ("Bilateral trade flows (CEPII BACI)", "CEPII_BACI", 500, "uv run python -m scripts.ingest_baci --zip <BACI zip>"),
+    ("Country VAT/GST rates", "VAT_VATESTIMATOR", 120, "uv run python -m scripts.ingest_country_reference"),
+    ("Country tariff mean, import share, customs efficiency (World Bank)", "WORLD_BANK_WDI_COUNTRY_REF", 400, "uv run python -m scripts.ingest_country_reference"),
 ]
 
 
