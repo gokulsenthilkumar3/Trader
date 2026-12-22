@@ -119,11 +119,19 @@ async def get_server_fx_rates(db: Session, force_refresh: bool = False) -> dict:
     }
 
 
+def request_memo(db: Session, key: tuple, compute):
+    """Memoise a lookup for the lifetime of one DB session (= one API request), killing N+1 query loops."""
+    memo = db.info.setdefault("request_memo", {})
+    if key not in memo:
+        memo[key] = compute()
+    return memo[key]
+
+
 def get_fx_multiplier(db: Session, currency: str) -> float:
     cur = currency.upper()
     if cur == "USD" or not is_valid_iso4217(cur):
         return 1.0
-    row = db.query(FxRate).filter(FxRate.currency == cur).first()
+    row = request_memo(db, ("fx", cur), lambda: db.query(FxRate).filter(FxRate.currency == cur).first())
     return float(row.rate_from_usd) if row else 1.0
 
 
@@ -149,7 +157,7 @@ _FALLBACK_SOURCE_NAMES = {
 
 def format_source_label(db: Session, source_id: str, status: str = "official", retrieved_at: str = "") -> str:
     """Resolve raw source enum & timestamp to a clear human-readable provenance label."""
-    ds = db.query(DataSource).filter(DataSource.id == source_id).first()
+    ds = request_memo(db, ("ds", source_id), lambda: db.query(DataSource).filter(DataSource.id == source_id).first())
     name = ds.name if ds else _FALLBACK_SOURCE_NAMES.get(source_id, source_id.replace("_", " ").title())
     status_clean = (
         "official"
@@ -248,7 +256,7 @@ async def ingest_comtrade_public_preview(
 
     url = (
         f"https://comtradeapi.un.org/public/v1/preview/C/A/HS"
-        f"?reporterCode={int(country.m49_code)}&cmdCode={hs_code}&period={period}"
+        f"?reporterCode={comtrade_code(country)}&cmdCode={hs_code}&period={period}"
         f"&partnerCode=0&motCode=0&customsCode=C00&partner2Code=0"
     )
     now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%d")
@@ -492,3 +500,115 @@ async def prefetch_portfolio_hs_codes(db: Session, limit_hs: int = 4) -> dict:
         res = await ensure_trade_coverage_on_demand(db, code, "IN", force_refresh=False)
         processed.append({"hs_code": code, "ingested": res.get("records_ingested", 0)})
     return {"prefetched": processed}
+
+
+# UN Comtrade uses its own reporter codes for a few economies (verified against the live API:
+# India 356 and USA 841/840 return no data, 699 and 842 do). Country.m49_code holds ISO numeric.
+COMTRADE_CODE_OVERRIDES = {"IN": "699", "US": "842", "IT": "381", "TW": "490"}
+
+
+def comtrade_code(country: "Country") -> int:
+    return int(COMTRADE_CODE_OVERRIDES.get(country.iso2, country.m49_code))
+
+
+async def ensure_bilateral_flows(
+    db: Session,
+    origin_iso2: str,
+    hs_code: str,
+    period: str,
+    destinations: list[str],
+    max_new_fetches: int = 30,
+) -> dict:
+    """Fetch reported origin->destination flows from UN Comtrade for destinations not yet stored.
+
+    A reported absence of trade is stored with has_trade=False so it is not refetched. Failures are
+    returned (not raised) so callers can tell the user the origin-specific data is incomplete.
+    """
+    import asyncio
+
+    from app.db.models import BilateralTradeFlow
+
+    origin = origin_iso2.upper()
+    origin_c = db.query(Country).filter(Country.iso2 == origin).first()
+    if not settings.enable_live_external_fetch or not origin_c or not origin_c.m49_code:
+        return {"fetched": 0, "failed": 0, "skipped_reason": "live fetch disabled or origin has no M49 code"}
+
+    have = {
+        r[0]
+        for r in db.query(BilateralTradeFlow.reporter_iso2).filter(
+            BilateralTradeFlow.partner_iso2 == origin,
+            BilateralTradeFlow.hs_code == hs_code,
+            BilateralTradeFlow.period == period,
+            BilateralTradeFlow.is_active.is_(True),
+        )
+    }
+    m49 = {c.iso2: c.m49_code for c in db.query(Country).filter(Country.iso2.in_(destinations)) if c.m49_code}
+    comtrade_code_by_iso = {c.iso2: comtrade_code(c) for c in db.query(Country).filter(Country.iso2.in_(destinations)) if c.m49_code}
+    todo = [d for d in destinations if d not in have and d != origin and d in m49][:max_new_fetches]
+    if not todo:
+        return {"fetched": 0, "failed": 0}
+
+    now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+    async def one(client: httpx.AsyncClient, dest: str):
+        """Comtrade's keyless preview allows ~1 call per 3s: go sequentially and retry on 429."""
+        url = (
+            "https://comtradeapi.un.org/public/v1/preview/C/A/HS"
+            f"?reporterCode={comtrade_code_by_iso[dest]}&partnerCode={comtrade_code(origin_c)}&cmdCode={hs_code}"
+            f"&period={period}&flowCode=M&motCode=0&customsCode=C00&partner2Code=0"
+        )
+        for _ in range(4):
+            try:
+                resp = await client.get(url)
+            except Exception:
+                await asyncio.sleep(2.0)
+                continue
+            if resp.status_code == 200:
+                await asyncio.sleep(1.6)
+                return dest, resp.json().get("data", [])
+            if resp.status_code == 429:
+                await asyncio.sleep(3.2)
+                continue
+            return dest, None
+        return dest, None
+
+    results = []
+    async with httpx.AsyncClient(timeout=settings.external_http_timeout_sec) as client:
+        for d in todo:
+            results.append(await one(client, d))
+
+    fetched = failed = unreported = 0
+    for dest, recs in results:
+        if recs is None:
+            failed += 1
+            continue
+        val = sum(float(r.get("primaryValue") or 0.0) for r in recs)
+        if not recs:
+            # An empty answer is only evidence of "no trade" when the destination demonstrably
+            # reported imports of this product for the period; otherwise it is simply unreported.
+            reported = (
+                db.query(TradeObservation.id)
+                .filter(
+                    TradeObservation.reporter_iso2 == dest,
+                    TradeObservation.hs_code == hs_code,
+                    TradeObservation.flow == "IMPORT",
+                    TradeObservation.period == period,
+                    TradeObservation.is_active.is_(True),
+                )
+                .first()
+            )
+            if not reported:
+                unreported += 1
+                continue
+        db.add(
+            BilateralTradeFlow(
+                reporter_iso2=dest, partner_iso2=origin, hs_code=hs_code, period=period,
+                trade_value_usd=val, has_trade=val > 0,
+                net_weight_kg=sum(float(r.get("netWgt") or 0.0) for r in recs),
+                quantity=sum(float(r.get("qty") or 0.0) for r in recs),
+                retrieved_at=now_iso,
+            )
+        )
+        fetched += 1
+    db.commit()
+    return {"fetched": fetched, "failed": failed, "unreported": unreported}

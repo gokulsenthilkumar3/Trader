@@ -45,3 +45,76 @@ pnpm dev
 ```
 
 Open `http://localhost:3000`. Next.js rewrites `/api/v1/*` to `http://127.0.0.1:8000/v1/*`.
+
+
+## Real data and real login
+
+**Data.** `uv run python -m scripts.ingest_real_data` loads only real reference data: World Bank / UN Comtrade countries and HS2022 nomenclature, multi-year Comtrade trade flows, live FX rates, FTAs and tariffs. It creates no companies, listings, RFQs, orders or users. To load the fictional demo tenants too, add `--demo`. Set `TRADEBRIDGE_DEMO_PASSWORD`, or a random password is printed once.
+
+**Login.** The API defaults to `TRADEBRIDGE_AUTH_MODE=jwt_strict`:
+
+- Set `TRADEBRIDGE_JWT_SECRET` to a random string of 32+ characters. The API refuses to start without one.
+- Users sign up at `POST /v1/auth/register`, which creates a new organization, and sign in at `POST /v1/auth/login`. Passwords are PBKDF2-hashed and repeated failed logins are throttled.
+- Registration can no longer join an existing organization. That needs an invitation flow, which is not built yet.
+- Sessions are revocable: `POST /v1/auth/logout` and `/auth/change-password` invalidate every token for the user, `/auth/refresh` renews one, and `/auth/password-reset/*` plus `/auth/verify-email` use single-use signed links. Set `RESEND_API_KEY` (and optionally `TRADEBRIDGE_MAIL_FROM`) to deliver them; without it, strict mode logs only that a mail was not sent, and dev mode logs the link.
+- A new company is `pending_kyb`. It can browse, but RFQs, quotations, listings and purchase orders need `verified_kyb`, which only a platform admin can grant (`POST /v1/companies/{id}/verify`).
+- The login throttle and the API rate limiter use Redis (`TRADEBRIDGE_REDIS_URL`) when it is reachable, so several workers share their counts; otherwise they count in process memory. Behind a reverse proxy set `TRADEBRIDGE_TRUST_PROXY_HEADERS=1` so the client IP comes from `X-Forwarded-For`; with several workers, put a shared rate limiter in front.
+- Demo data is `app/data/demo/demo_dataset.json`, validated by `app/services/demo_data.py`, and every demo company is flagged `DEMO_FICTIONAL`.
+- `demo_headers` mode and the dev `/auth/token` endpoint are for local development only.
+
+## Full global trade coverage (no API key)
+
+`scripts/ingest_baci.py` loads CEPII BACI, the reconciled UN Comtrade dataset: every country and all 6,897 HS6 codes, bilateral, for 2022 to 2024. The data is free and needs no key.
+
+1. Download `BACI_HS22_V202601.zip` (about 300 MB) from https://www.cepii.fr/CEPII/en/bdd_modele/bdd_modele_item.asp?id=37 and cite Gaulier & Zignago (2010).
+2. Run `uv run alembic upgrade head`, then `uv run python -m scripts.ingest_baci --zip <path>`. It takes about 10 minutes and the SQLite file grows to about 2.5 GB. Use PostgreSQL for production.
+
+BACI reports weight, not units, so unit prices are shown per kg unless a product's unit weight is known. Flows under $100k are not stored and count as "no meaningful trade". Rows from other sources are never overwritten.
+
+
+## Tariffs and trade agreements (no API key)
+
+`uv run python -m scripts.ingest_wits_tariffs` loads each country's applied MFN tariff at HS6 (simple average, minimum and maximum over national tariff lines) from World Bank WITS/TRAINS, one request per country. It takes about an hour for ~220 reporters. The EU is one reporter whose schedule is copied to the 27 member states. `uv run python -m scripts.ingest_wits_preferences` finds which partners each importer gives preferential rates to (FTAs, customs unions, GSP).
+
+Landed cost uses, in order: a curated row for the exact lane, the importer's WITS MFN rate, then the World Bank country mean (flagged as a fallback). A preferential rate for one lane is fetched from WITS the first time that lane is calculated and cached. WITS preferential data stops around 2021, rates are HS6 averages, and tariff-rate quotas and specific duties are not modelled, so confirm with a customs broker before quoting.
+
+Other scripts: `scripts.reconcile_comtrade_world_rows --zip <BACI zip>` replaces legacy Comtrade world rows with BACI figures. The country flag font in `frontend/public/fonts` is Twemoji (CC-BY 4.0).
+
+## Alerts
+
+`GET/POST/DELETE /v1/alerts` (also on the Integrations page): notify when the duty for a lane falls below or rises above a threshold, when a market's imports pass a USD threshold, or when a country's restriction status changes. Rules are re-checked whenever the list loads; email alerts send once, when a rule first triggers.
+
+## Trade advisor and the LLM
+
+The advisor always answers from structured records (rankings, tariffs, agreements, open RFQs). To let signed-in users get a plain-language answer to their exact question, set `ANTHROPIC_API_KEY` on the API (model defaults to `claude-sonnet-5-5`; override with `TRADEBRIDGE_LLM_MODEL`). The model receives only the question and the retrieved public trade figures, is told not to add numbers, and is limited to 30 calls per organization per hour. Anonymous requests never reach the LLM, and any provider error falls back to the deterministic answer. Note that this sends the question text to Anthropic.
+
+## Transport options
+
+`GET /v1/routes/options?origin=IN&destination=DE` returns indicative sea and air distance and transit time from World Bank capital coordinates, flags landlocked countries, and shows road/rail as "not modelled" (it needs a land-border and rail dataset). It is shown on the Landed cost tab and is not a quote or schedule.
+
+## Operating controls
+
+- `TRADEBRIDGE_OWNER_APPROVAL_USD` (default 50000): orders and quote awards at or above this value must be made by the organization owner.
+- `TRADEBRIDGE_SESSION_MAX_AGE_SEC` (default 43200): a login cannot be refreshed beyond this age.
+- Verified companies can be suspended with `POST /v1/admin/kyb/{id}/revoke` (reason required). Companies in embargoed countries, and real organizations trading with fictional demo profiles, are blocked.
+- Email links carry their token in the URL fragment so it never reaches servers or referrers.
+
+## HS editions
+
+TradeBridge uses HS2022. `uv run python -m scripts.ingest_hs_concordance` loads the UN Statistics Division HS2022/HS2017 correspondence (5,613 pairs, keyless). `GET /v1/hs/translate?code=` maps either way, and a rejected old code now names its HS2022 replacement.
+
+## Sanctions screening
+
+`uv run python -m scripts.ingest_sanctions_lists` loads the public OFAC SDN list (entities and aliases) and the UN Security Council consolidated list (about 22,000 names, keyless). A company whose name closely matches is moved to sanctions `review` when it submits for KYB, which blocks trading until a reviewer clears it with a written reason. This is name screening only. It tolerates misspellings and extra words, but it misses renamed or obfuscated entities and transliterations with no listed alias, it ignores the EU and UK lists and the US Entity List, and a clean result is not a clearance. Reload the lists often and confirm against the official sources.
+
+Set `TRADEBRIDGE_LINK_SECRET` to sign emailed links (verify, reset, invite) with a key separate from the JWT secret, so rotating one does not invalidate the other. Falls back to the JWT secret when unset.
+
+## Payments
+
+TradeBridge does not move money. For each order the buyer records a payment it sent (amount and bank/L-C reference) and the supplier confirms what actually arrived; only the supplier can mark an order paid. Every step is audited and notified. Cancelled orders are excluded from contract-value totals.
+
+## Preferential duties and freight
+
+* **UK and US preferences** come straight from the official tariff authorities (UK Global Tariff API and the USITC Harmonized Tariff Schedule), looked up per lane and cached. WITS has no recent preference data for these two importers. The US lookup covers programmes that name the exporter's country (FTAs, USMCA, CAFTA-DR); GSP, AGOA and CBERA lists, Section 232/301 and other additional duties are NOT modelled. Specific or compound duties (for example 3% + 2 GBP/100 kg) are skipped rather than guessed.
+* **WITS reporter codes:** WITS needs zero-padded three-digit country codes (036, not 36). A bug dropped the leading zero, so every importer with a code below 100 (Australia, Brazil, Argentina, Bangladesh, Afghanistan and others, about 80 in all) silently fell back to a country-wide average. Fixed and reloaded; a test guards it. Importers that publish no schedule to WITS still fall back to the World Bank country average and say so (`mfn_country_mean_fallback`). Mexico and Singapore have no preference rows in WITS; India has no FTA with Mexico, and Singapore's tariff is almost entirely 0%.
+* **Freight** has no free live index. Without a lane benchmark the estimate is scaled by distance and the result states a typical quote range (+/-35% sea, +/-25% air). Entering the forwarder's quote replaces it.

@@ -2,8 +2,10 @@ import math
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from app.db.models import Company, Country, HSCode, Product, RFQ, TradeObservation
+from app.db.models import BilateralTradeFlow, Company, Country, HSCode, Product, RFQ, TradeObservation
+from app.services.restrictions import get_restriction
 from app.schemas.trade import (
+    RestrictionNotice,
     IncotermType,
     LandedCostRequest,
     MarketOpportunityResult,
@@ -22,6 +24,42 @@ def _clamp(value: float, low: float = 0.0, high: float = 100.0) -> float:
     return round(max(low, min(high, value)), 1)
 
 
+MIN_MARKET_IMPORT_USD = 250_000.0
+OUTLIER_FACTOR = 4.0
+# An HS6 line mixes many products; if the market's average customs unit value is more than this multiple of
+# the seller's own unit cost the two are almost certainly not the same product (size/grade mix), not an arbitrage.
+PRICE_COMPARABILITY_MAX = 3.0
+
+
+def _raw_unit_value(o: TradeObservation) -> tuple[str, float] | None:
+    if o.quantity > 0:
+        return "qty", o.trade_value_usd / o.quantity
+    if o.net_weight_kg > 0:
+        return "kg", o.trade_value_usd / o.net_weight_kg
+    return None
+
+
+_BACI_FLAG: dict[str, tuple[float, bool]] = {}
+
+
+def _baci_loaded_for(db: Session, period: str) -> bool:
+    """Whether CEPII BACI bilateral rows exist for the period. Scanning 8M rows per request is far too slow,
+    so the answer is remembered for 10 minutes (it only changes when an ingestion run finishes)."""
+    import time as _t
+
+    hit = _BACI_FLAG.get(period)
+    if hit and _t.time() - hit[0] < 600:
+        return hit[1]
+    found = (
+        db.query(BilateralTradeFlow.id)
+        .filter(BilateralTradeFlow.source_id == "CEPII_BACI", BilateralTradeFlow.period == period)
+        .first()
+        is not None
+    )
+    _BACI_FLAG[period] = (_t.time(), found)
+    return found
+
+
 def find_export_opportunities(
     db: Session, req: OpportunitySearchRequest
 ) -> OpportunitySearchResponse:
@@ -30,17 +68,10 @@ def find_export_opportunities(
     hs = db.query(HSCode).filter(HSCode.code == req.hs_code).first()
     hs_title = hs.title if hs else f"HS {req.hs_code}"
 
+    # The seller's cost comes only from the request. (It used to fall back to whichever company's product shared the
+    # HS code and origin, which silently applied another tenant's price to every search.)
     unit_price = req.exporter_unit_price_usd
-    unit_weight_kg = 18.0
-    if unit_price is None:
-        prod = (
-            db.query(Product)
-            .filter(Product.hs_code == req.hs_code, Product.origin_iso2 == origin_u)
-            .first()
-        )
-        if prod:
-            unit_price = prod.unit_price_usd
-            unit_weight_kg = prod.unit_weight_kg
+    unit_weight_kg: float | None = req.unit_weight_kg  # only ever user-supplied; never assumed
 
     latest_period = (
         db.query(func.max(TradeObservation.period))
@@ -81,11 +112,27 @@ def find_export_opportunities(
         TradeObservation.period == latest_period,
         TradeObservation.is_active.is_(True),
     )
+    if not req.target_markets:
+        # Tiny markets produce unstable unit values; an explicit target list bypasses this floor.
+        obs_query = obs_query.filter(TradeObservation.trade_value_usd >= req.min_market_import_usd)
     if req.target_markets:
         targets = [c.upper() for c in req.target_markets]
         obs_query = obs_query.filter(TradeObservation.reporter_iso2.in_(targets))
 
     observations = obs_query.all()
+
+    origin_restriction = get_restriction(origin_u)
+    bilateral = {
+        b.reporter_iso2: b
+        for b in db.query(BilateralTradeFlow).filter(
+            BilateralTradeFlow.partner_iso2 == origin_u,
+            BilateralTradeFlow.hs_code == req.hs_code,
+            BilateralTradeFlow.period == latest_period,
+            BilateralTradeFlow.is_active.is_(True),
+        )
+    }
+    excluded_restricted: list[str] = []
+    baci_loaded = _baci_loaded_for(db, latest_period)
     max_import_val = max((o.trade_value_usd for o in observations), default=1.0)
     max_import_qty = max(
         ((o.quantity if o.quantity > 0 else o.net_weight_kg) for o in observations),
@@ -149,6 +196,27 @@ def find_export_opportunities(
         if (origin_exp and origin_exp.quantity > 0)
         else None
     )
+    origin_exp_per_kg = (
+        origin_exp.trade_value_usd / origin_exp.net_weight_kg if (origin_exp and origin_exp.net_weight_kg > 0) else None
+    )
+    # Cost basis, strictly sourced: user input, else origin's own Comtrade export unit value, else unknown.
+    if unit_price is not None:
+        cost_basis, cost_unit = "user_input", unit_price
+    elif origin_exp_unit or origin_exp_per_kg:
+        cost_basis, cost_unit = "comtrade_origin_export_unit_value", round(origin_exp_unit or origin_exp_per_kg, 2)
+    else:
+        cost_basis, cost_unit = "missing", 0.0
+    cost_warning = {
+        "user_input": None,
+        "comtrade_origin_export_unit_value": (
+            f"No product cost entered. Margins use {origin_u}'s average export unit value from UN Comtrade "
+            f"(${cost_unit}/{'unit' if origin_exp_unit else 'kg'}) as a market proxy. Enter your own cost for an accurate margin."
+        ),
+        "missing": (
+            "No product cost entered and no origin export unit value exists in the data, so margins are not "
+            "calculated. Enter your unit cost to see profitability."
+        ),
+    }[cost_basis]
     high_cost_or_slow_comp = [
         e
         for e in competitor_exports
@@ -176,8 +244,19 @@ def find_export_opportunities(
         + weights.risk
     ) or 1.0
 
+    import statistics
+
+    uv_by_basis: dict[str, list[float]] = {}
+    for o in observations:
+        r = _raw_unit_value(o)
+        if r:
+            uv_by_basis.setdefault(r[0], []).append(r[1])
+    uv_median = {b: statistics.median(v) for b, v in uv_by_basis.items() if v}
+
     all_companies = db.query(Company).all()
     all_results: list[MarketOpportunityResult] = []
+    price_bases: set[str] = set()
+    margin_rows = 0
     search_term = req.search.strip().lower()
 
     for obs in observations:
@@ -188,9 +267,41 @@ def find_export_opportunities(
             continue
 
         obs_qty = obs.quantity if obs.quantity > 0 else obs.net_weight_kg
-        denom = obs.quantity if obs.quantity > 0 else (obs.net_weight_kg if obs.net_weight_kg > 0 else 0)
-        benchmark_unit = round(obs.trade_value_usd / denom, 2) if denom > 0 else 150.0
-        baseline_factory_unit = unit_price if unit_price is not None else round(benchmark_unit * 0.72, 2)
+        # Unit value: per unit when units were reported, else per kg (converted via a real product weight if known).
+        if obs.quantity > 0:
+            per_kg_row = False
+            benchmark_unit = round(obs.trade_value_usd / obs.quantity, 2)
+            row_weight = unit_weight_kg or (obs.net_weight_kg / obs.quantity if obs.net_weight_kg > 0 else None)
+        elif obs.net_weight_kg > 0:
+            per_kg_row = True
+            row_weight = unit_weight_kg or 1.0
+            benchmark_unit = round(obs.trade_value_usd / obs.net_weight_kg * row_weight, 2)
+        else:
+            continue  # no quantity or weight reported, so no real unit value; never invent one
+        price_bases.add("per_kg" if (per_kg_row and unit_weight_kg is None) else "per_unit")
+
+        row_missing = cost_basis == "missing"
+        raw = _raw_unit_value(obs)
+        med = uv_median.get(raw[0]) if raw else None
+        unit_outlier = bool(raw and med and (raw[1] > req.price_outlier_factor * med or raw[1] < med / req.price_outlier_factor))
+        if unit_outlier:
+            row_missing = True  # reported unit value is far from the global median: likely a different product mix
+        row_cost = cost_unit
+        if cost_basis == "user_input" and per_kg_row and unit_weight_kg is None:
+            row_missing = True  # a per-unit cost can't be compared with a per-kg price without a unit weight
+        elif cost_basis == "comtrade_origin_export_unit_value":
+            if per_kg_row and origin_exp_per_kg:
+                row_cost = round(origin_exp_per_kg * row_weight, 2)
+            elif not per_kg_row and origin_exp_unit:
+                row_cost = round(origin_exp_unit, 2)
+            else:
+                row_missing = True
+        price_incomparable = bool(
+            not row_missing and row_cost and row_cost > 0 and benchmark_unit > PRICE_COMPARABILITY_MAX * row_cost
+        )
+        if price_incomparable:
+            row_missing = True
+        baseline_factory_unit = benchmark_unit if row_missing else row_cost  # missing: customs-value proxy only
 
         lc = calculate_landed_cost(
             db,
@@ -200,7 +311,7 @@ def find_export_opportunities(
                 hs_code=req.hs_code,
                 quantity=req.quantity,
                 unit_factory_cost_usd=baseline_factory_unit,
-                unit_weight_kg=unit_weight_kg,
+                unit_weight_kg=row_weight or 1.0,
                 incoterm="CIF",
                 apply_preferential_fta=req.apply_preferential_fta,
                 target_buyer_selling_price_usd=benchmark_unit,
@@ -214,6 +325,23 @@ def find_export_opportunities(
         )
         if req.fta_only and ag_status != "in_force":
             continue
+
+        dest_restriction = get_restriction(country.iso2)
+        if dest_restriction and dest_restriction.level == "embargo" and not req.include_restricted:
+            excluded_restricted.append(country.iso2)
+            continue
+        bil = bilateral.get(country.iso2)
+        origin_value = bil.trade_value_usd if bil else None
+        origin_share = (
+            round(bil.trade_value_usd / obs.trade_value_usd * 100.0, 2) if bil and obs.trade_value_usd > 0 else None
+        )
+        origin_status = (
+            ("no_reported_trade" if baci_loaded else "not_available")
+            if not bil
+            else ("reported" if bil.has_trade else "no_reported_trade")
+        )
+        if not bil and baci_loaded:
+            origin_value, origin_share = 0.0, 0.0
 
         # 8 Normalized Factor Scores (0-100 each)
         f_demand = _clamp((obs.trade_value_usd / max_import_val) * 100.0, 10.0, 100.0)
@@ -234,17 +362,22 @@ def find_export_opportunities(
 
         market_attractiveness = _clamp(0.40 * f_demand + 0.30 * f_growth + 0.30 * f_volume)
         trade_feasibility = _clamp(0.45 * f_tariff + 0.30 * f_logistics + 0.25 * f_risk)
-        unit_margin = round(benchmark_unit - lc.landed_cost_per_unit_usd, 2)
+        if row_missing:
+            price_gap_pct = 0.0
+            f_price = 50.0
+        margin_rows += 0 if row_missing else 1
+        unit_margin = 0.0 if row_missing else round(benchmark_unit - lc.landed_cost_per_unit_usd, 2)
         total_profit = round(unit_margin * req.quantity, 2)
         margin_pct = (
             round((unit_margin / lc.landed_cost_per_unit_usd) * 100.0, 1)
-            if lc.landed_cost_per_unit_usd > 0
+            if lc.landed_cost_per_unit_usd > 0 and not row_missing
             else 0.0
         )
         profitability_score = _clamp(0.65 * f_price + 0.35 * _clamp(45.0 + margin_pct * 1.5), 5.0, 99.0)
 
+        access_bonus = min(8.0, (origin_share or 0.0) * 0.8)  # demonstrated supply into this market
         overall_score = round(
-            (
+            min(100.0, access_bonus + (
                 weights.demand * f_demand
                 + weights.growth * f_growth
                 + weights.volume * f_volume
@@ -254,12 +387,57 @@ def find_export_opportunities(
                 + weights.logistics * f_logistics
                 + weights.risk * f_risk
             )
-            / weight_sum,
+            / weight_sum),
             1,
         )
 
         # Hidden opportunity signals
         signals: list[OpportunitySignal] = []
+        if origin_status == "reported" and origin_share is not None:
+            signals.append(
+                OpportunitySignal(
+                    code="ESTABLISHED_SUPPLIER" if origin_share >= 5.0 else "FOOTHOLD",
+                    label="Established supplier" if origin_share >= 5.0 else "Existing foothold",
+                    detail=f"{origin_u} already supplied ${origin_value / 1e6:.2f}M ({origin_share:.1f}% of {country.name}'s imports) in {latest_period}.",
+                    severity="positive",
+                )
+            )
+        elif origin_status == "no_reported_trade":
+            signals.append(
+                OpportunitySignal(
+                    code="UNTAPPED_MARKET",
+                    label="Untapped market",
+                    detail=f"No meaningful {origin_u} exports of this product to {country.name} in {latest_period} (under $100k reported), so you would be a new entrant.",
+                    severity="caution",
+                )
+            )
+        if price_incomparable:
+            signals.append(
+                OpportunitySignal(
+                    code="PRICE_NOT_COMPARABLE",
+                    label="Prices not like-for-like",
+                    detail=f"{country.name}'s average import unit value (${benchmark_unit:,.2f}) is over {PRICE_COMPARABILITY_MAX:.0f}x your unit cost (${row_cost:,.2f}). HS {req.hs_code} mixes products of different size/grade, so the margin is hidden. Compare against a quote or price list for your exact product.",
+                    severity="caution",
+                )
+            )
+        if unit_outlier:
+            signals.append(
+                OpportunitySignal(
+                    code="UNIT_VALUE_OUTLIER",
+                    label="Unit value outlier",
+                    detail=f"{country.name}'s reported unit value (${raw[1]:,.2f}/{raw[0]}) is more than {req.price_outlier_factor:.0f}x away from the global median (${med:,.2f}). Margin hidden; check product comparability.",
+                    severity="caution",
+                )
+            )
+        if dest_restriction:
+            signals.append(
+                OpportunitySignal(
+                    code="TRADE_RESTRICTION",
+                    label=f"{dest_restriction.level.title()} restrictions",
+                    detail=dest_restriction.summary,
+                    severity="risk",
+                )
+            )
         vol_rank = qty_rank_map.get(country.iso2, 99)
         val_rank = val_rank_map.get(country.iso2, 99)
         high_vol_low_comp = vol_rank <= max(4, math.ceil(len(observations) * 0.4)) and (
@@ -436,6 +614,10 @@ def find_export_opportunities(
                 source_label=format_source_label(db, obs.source_id or obs.source, obs.data_status, obs.source_updated_at),
                 source_updated_at=obs.source_updated_at,
                 classification_version=obs.classification_version,
+                origin_import_value_usd=origin_value,
+                origin_share_pct=origin_share,
+                origin_trade_status=origin_status,
+                restriction=RestrictionNotice(**dest_restriction.model_dump()) if dest_restriction else None,
                 sparkline=hist_by_country.get(country.iso2, [round(obs.trade_value_usd / 1e6, 2)]),
                 scores=OpportunityScoreBreakdown(
                     market_attractiveness=market_attractiveness,
@@ -495,7 +677,24 @@ def find_export_opportunities(
         "active_fta_count": sum(1 for r in all_results if r.agreement_status == "in_force"),
         "pending_fta_count": sum(1 for r in all_results if r.agreement_status == "signed_pending_ratification"),
         "high_vol_low_comp_count": sum(1 for r in all_results if r.high_volume_low_competition),
-        "best_margin_pct": max((r.scores.margin_pct for r in all_results), default=0.0),
+        "best_margin_pct": (
+            None if margin_rows == 0 else max((r.scores.margin_pct for r in all_results), default=0.0)
+        ),
+        "price_basis": "per_kg" if price_bases == {"per_kg"} else ("mixed" if len(price_bases) > 1 else "per_unit"),
+        "min_market_import_usd": req.min_market_import_usd,
+        "price_outlier_factor": req.price_outlier_factor,
+        "excluded_restricted_countries": sorted(set(excluded_restricted)),
+        "origin_restriction": origin_restriction.model_dump() if origin_restriction else None,
+        "origin_data_coverage": f"{len(bilateral)} of {len(observations)} markets have origin-specific trade data",
+        "cost_basis": cost_basis,
+        "cost_unit_usd": cost_unit if cost_basis != "missing" else None,
+        "cost_warning": cost_warning,
+        "benchmark_note": (
+            f"Benchmarks are the average import unit value for all of HS {req.hs_code}, which mixes "
+            "products of different specification and size. Check comparability before relying on a margin."
+            + (" Prices are shown per kg because most markets report weight, not units. Add your product's unit weight to compare per unit."
+               if price_bases == {"per_kg"} else "")
+        ),
         "top_country": all_results[0].country_name if all_results else None,
         "top_country_flag": all_results[0].flag_emoji if all_results else None,
         "top_country_iso2": all_results[0].country_iso2 if all_results else None,

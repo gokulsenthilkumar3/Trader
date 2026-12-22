@@ -126,11 +126,25 @@ def test_tenant_isolation_bola_and_audit_logs(test_db_engine):
         assert own.status_code == 200
         assert "confidential_floor_price_usd" not in own.json()[0]
 
+        dup = client.post(
+            "/v1/quotes",
+            headers={"X-Org-Id": "comp_in_kovai_motors", "X-Role": "exporter", "X-User-Id": "u1"},
+            json={"rfq_id": "rfq_gb_motors_01", "supplier_company_id": "comp_in_kovai_motors", "quoted_unit_price_usd": 168.0},
+        )
+        assert dup.status_code == 409  # seed already holds an active quote from this supplier
+
+        new_rfq = client.post(
+            "/v1/rfqs",
+            headers={"X-Org-Id": "comp_gb_midlands_eng", "X-Role": "importer"},
+            json={"buyer_company_id": "comp_gb_midlands_eng", "hs_code": "850152", "title": "Fresh motors RFQ",
+                  "destination_iso2": "GB", "quantity": 500, "target_unit_price_usd": 150.0},
+        )
+        assert new_rfq.status_code == 200, new_rfq.text
         submit_ok = client.post(
             "/v1/quotes",
             headers={"X-Org-Id": "comp_in_kovai_motors", "X-Role": "exporter", "X-User-Id": "u1"},
             json={
-                "rfq_id": "rfq_gb_motors_01",
+                "rfq_id": new_rfq.json()["id"],
                 "supplier_company_id": "comp_in_kovai_motors",
                 "quoted_unit_price_usd": 168.0,
                 "confidential_floor_price_usd": 149.0,
@@ -509,7 +523,8 @@ def test_org_user_register_login_dpdp_and_metrics(test_db_engine):
                 "email": "nodpdp@midlands.co.uk",
                 "password": "StrongPassword!123",
                 "full_name": "No Consent",
-                "org_id": "comp_gb_midlands_eng",
+                "company_name": "Midlands Motion & Gear Ltd",
+                "country_iso2": "GB",
                 "role": "importer",
                 "dpdp_consent": False,
             },
@@ -522,17 +537,29 @@ def test_org_user_register_login_dpdp_and_metrics(test_db_engine):
                 "email": "buyer.lead@midlands.co.uk",
                 "password": "StrongPassword!123",
                 "full_name": "Midlands Procurement Lead",
-                "org_id": "comp_gb_midlands_eng",
+                "company_name": "Midlands Motion & Gear Ltd",
+                "country_iso2": "GB",
                 "role": "importer",
                 "dpdp_consent": True,
             },
         )
         assert reg_ok.status_code == 200
         tok = reg_ok.json()["access_token"]
+        new_org = reg_ok.json()["user"]["org_id"]
+        assert new_org.startswith("comp_") and new_org != "comp_gb_midlands_eng"
 
         me = client.get("/v1/auth/me", headers={"Authorization": f"Bearer {tok}"})
         assert me.status_code == 200
-        assert me.json()["org_id"] == "comp_gb_midlands_eng"
+        assert me.json()["org_id"] == new_org
+
+        bad_country = client.post(
+            "/v1/auth/register",
+            json={
+                "email": "x@nowhere.example", "password": "StrongPassword!123", "full_name": "Bad Country",
+                "company_name": "Nowhere Co", "country_iso2": "ZZ", "role": "importer", "dpdp_consent": True,
+            },
+        )
+        assert bad_country.status_code == 400
 
         bad_login = client.post(
             "/v1/auth/login",
@@ -639,3 +666,1017 @@ def test_quote_accept_to_po_ssrf_webhook_blocking_and_delivery(test_db_engine):
             d["event_type"] == "tradebridge.order.created" and d["signature_header"].startswith("t=")
             for d in deliveries.json()
         )
+
+
+def test_login_throttle_locks_after_repeated_failures(test_db_engine):
+    with TestClient(app) as client:
+        for _ in range(5):
+            r = client.post("/v1/auth/login", json={"email": "victim@example.com", "password": "wrong-password"})
+            assert r.status_code == 401
+        locked = client.post("/v1/auth/login", json={"email": "victim@example.com", "password": "wrong-password"})
+        assert locked.status_code == 429
+
+
+def test_strict_mode_rejects_default_jwt_secret():
+    import pytest
+    from app.core.config import Settings
+
+    with pytest.raises(RuntimeError):
+        Settings(auth_mode="jwt_strict").assert_auth_config_safe()
+    Settings(auth_mode="jwt_strict", jwt_secret="x" * 40).assert_auth_config_safe()
+    Settings(auth_mode="demo_headers").assert_auth_config_safe()
+
+
+def test_opportunity_margin_never_uses_fabricated_cost(test_db_engine):
+    def search(origin, **extra):
+        with TestClient(app) as client:
+            r = client.post(
+                "/opportunities/search",
+                json={"origin_country": origin, "hs_code": "850152", "quantity": 100, "page": 1, "pageSize": 5, **extra},
+            )
+        assert r.status_code == 200
+        return r.json()["summary"]
+
+    entered = search("IN", exporter_unit_price_usd=120.0)
+    assert entered["cost_basis"] == "user_input" and entered["cost_warning"] is None
+
+    proxy = search("DE")  # no product, but Comtrade has Germany's export unit value
+    assert proxy["cost_basis"] == "comtrade_origin_export_unit_value"
+    assert proxy["cost_warning"]
+
+    missing = search("AE")  # no product and no export observation: no margin invented
+    assert missing["cost_basis"] == "missing"
+    assert missing["best_margin_pct"] is None
+
+
+def test_embargoed_market_hidden_by_default_and_origin_share_applied(test_db_engine):
+    from app.db.models import BilateralTradeFlow, Country, TradeObservation
+
+    Session = next(iter(app.dependency_overrides.values()))
+    gen = Session()
+    db = next(gen)
+    try:
+        db.add(Country(iso2="KP", iso3="PRK", m49_code="408", name="North Korea", flag_emoji="", region="East Asia & Pacific", currency="KPW", fx_to_usd=1.0, standard_vat_pct=0.0, applied_tariff_mean_pct=5.0, import_gdp_pct=10.0, ease_of_entry_score=10.0, last_updated="2026-12-18"))
+        db.add(TradeObservation(reporter_iso2="KP", partner_iso2="WLD", flow="IMPORT", hs_code="850152", period="2023", trade_value_usd=9_000_000, net_weight_kg=1_000_000, quantity=50_000, data_status="official", source="UN_COMTRADE_API", source_updated_at="2026-12-18"))
+        db.add(BilateralTradeFlow(reporter_iso2="GB", partner_iso2="IN", hs_code="850152", period="2023", trade_value_usd=48_000_000, has_trade=True))
+        db.commit()
+    finally:
+        db.close()
+
+    body = {"origin_country": "IN", "hs_code": "850152", "quantity": 100, "page": 1, "pageSize": 20}
+    with TestClient(app) as client:
+        hidden = client.post("/opportunities/search", json={**body, "search": ""}).json()
+        assert "KP" not in [i["country_iso2"] for i in hidden["items"]]
+        assert "KP" in hidden["summary"]["excluded_restricted_countries"]
+
+        shown = client.post("/opportunities/search", json={**body, "include_restricted": True}).json()
+        kp = next(i for i in shown["items"] if i["country_iso2"] == "KP")
+        assert kp["restriction"]["level"] == "embargo"
+
+        gb = next(i for i in hidden["items"] if i["country_iso2"] == "GB")
+        assert gb["origin_trade_status"] == "reported" and gb["origin_share_pct"] == 10.0
+
+
+def test_validation_and_business_rules(test_db_engine):
+    exp = {"X-Org-Id": "comp_in_kovai_motors", "X-Role": "exporter"}
+    imp = {"X-Org-Id": "comp_gb_midlands_eng", "X-Role": "importer"}
+    with TestClient(app) as client:
+        # malformed HS code / currency / country are rejected by schema
+        assert client.post("/v1/rfqs", headers=imp, json={
+            "buyer_company_id": "comp_gb_midlands_eng", "hs_code": "85A152", "title": "bad hs",
+            "destination_iso2": "GB", "quantity": 10, "target_unit_price_usd": 5}).status_code == 422
+        assert client.post("/v1/rfqs", headers=imp, json={
+            "buyer_company_id": "comp_gb_midlands_eng", "hs_code": "850152", "title": "bad dest",
+            "destination_iso2": "ZZ", "quantity": 10, "target_unit_price_usd": 5}).status_code == 422
+        assert client.post("/opportunities/search", json={"origin_country": "IN", "hs_code": "12"}).status_code == 422
+        # weak password
+        assert client.post("/auth/register", json={
+            "email": "a@b.co", "password": "alllowercase1", "full_name": "A B",
+            "company_name": "Acme", "country_iso2": "IN", "dpdp_consent": True}).status_code == 422
+        # a company cannot self-approve KYB
+        assert client.post("/v1/companies/comp_in_kovai_motors/verify", headers=exp).status_code == 403
+        # supplier cannot issue a PO; buyer cannot skip order milestones
+        po = {"buyer_company_id": "comp_gb_midlands_eng", "supplier_company_id": "comp_in_kovai_motors",
+              "hs_code": "850152", "destination_iso2": "GB", "quantity": 10, "agreed_unit_price_usd": 100}
+        assert client.post("/v1/orders", headers=exp, json=po).status_code == 403
+        made = client.post("/v1/orders", headers=imp, json=po)
+        assert made.status_code == 200, made.text
+        oid = made.json()["id"]
+        skip = client.patch(f"/v1/orders/{oid}/status", headers=exp, json={"status": "shipped"})
+        assert skip.status_code == 409
+        assert client.patch(f"/v1/orders/{oid}/status", headers=imp, json={"status": "coo_in_progress"}).status_code == 403
+        assert client.patch(f"/v1/orders/{oid}/status", headers=exp, json={"status": "coo_in_progress"}).status_code == 200
+
+
+def test_pending_kyb_company_cannot_transact(test_db_engine):
+    with TestClient(app) as client:
+        reg = client.post("/auth/register", json={
+            "email": "newco@example.com", "password": "Str0ng!Passw0rd", "full_name": "New Co",
+            "company_name": "New Co Exports", "country_iso2": "IN", "role": "exporter", "dpdp_consent": True})
+        assert reg.status_code == 200, reg.text
+        tok = reg.json()["access_token"]
+        me = client.get("/auth/me", headers={"Authorization": f"Bearer {tok}"}).json()
+        org = me.get("org_id") or me.get("organization_id")
+        r = client.post("/v1/marketplace/listings", headers={"Authorization": f"Bearer {tok}"}, json={
+            "company_id": org, "category": "physical_goods", "subcategory": "motors", "title": "Motors", "price_usd": 10})
+        assert r.status_code == 403 and "verification" in r.text.lower()
+
+
+def test_session_revocation_password_change_and_reset(test_db_engine):
+    from app.core.security import make_purpose_token
+    from sqlalchemy.orm import sessionmaker
+
+    from app.db.models import OrganizationUser
+
+    SessionLocal = sessionmaker(bind=test_db_engine)
+
+    with TestClient(app) as client:
+        reg = client.post("/auth/register", json={
+            "email": "sess@example.com", "password": "Str0ng!Passw0rd", "full_name": "Sess User",
+            "company_name": "Sess Co", "country_iso2": "IN", "dpdp_consent": True})
+        assert reg.status_code == 200, reg.text
+        h = {"Authorization": f"Bearer {reg.json()['access_token']}"}
+        assert client.get("/auth/me", headers=h).status_code == 200
+        # change password signs out the old token and returns a fresh one
+        bad = client.post("/auth/change-password", headers=h, json={"current_password": "nope", "new_password": "An0ther!Passw0rd"})
+        assert bad.status_code == 403
+        ch = client.post("/auth/change-password", headers=h, json={"current_password": "Str0ng!Passw0rd", "new_password": "An0ther!Passw0rd"})
+        assert ch.status_code == 200
+        assert client.get("/auth/me", headers=h).status_code == 401  # old session revoked
+        h2 = {"Authorization": f"Bearer {ch.json()['access_token']}"}
+        assert client.get("/auth/me", headers=h2).status_code == 200
+        # logout revokes
+        assert client.post("/auth/logout", headers=h2).status_code == 200
+        assert client.get("/auth/me", headers=h2).status_code == 401
+        # reset request never reveals whether the email exists
+        a = client.post("/auth/password-reset/request", json={"email": "sess@example.com"}).json()
+        b = client.post("/auth/password-reset/request", json={"email": "ghost@example.com"}).json()
+        assert a == b
+        # reset token is single use
+        with SessionLocal() as db:
+            user = db.query(OrganizationUser).filter(OrganizationUser.email == "sess@example.com").first()
+            tok = make_purpose_token("reset_password", user, 600)
+        assert client.post("/auth/password-reset/confirm", json={"token": tok, "new_password": "Br4nd!NewPassw0rd"}).status_code == 200
+        assert client.post("/auth/password-reset/confirm", json={"token": tok, "new_password": "Br4nd!NewPassw0rd2"}).status_code == 400
+        login = client.post("/auth/login", json={"email": "sess@example.com", "password": "Br4nd!NewPassw0rd"})
+        assert login.status_code == 200
+
+
+def test_tariff_resolution_prefers_real_mfn_over_country_mean(test_db_engine):
+    from sqlalchemy.orm import sessionmaker
+
+    from app.db.models import MfnTariff, PreferentialTariff
+    from app.services.landed_cost import resolve_effective_tariff_with_meta
+
+    db = sessionmaker(bind=test_db_engine)()
+    try:
+        # no curated row for FR->JP on this code: falls back to the destination's country mean
+        _, eff, _, _, elig, status, *_ = resolve_effective_tariff_with_meta(db, "FR", "JP", "090111", True)
+        assert elig == "mfn_country_mean_fallback" and status == "official_fallback"
+
+        db.add(MfnTariff(importer_iso2="JP", hs_code="090111", year=2023, avg_pct=0.0, min_pct=0.0, max_pct=0.0))
+        db.add(MfnTariff(importer_iso2="JP", hs_code="300490", year=2023, avg_pct=4.0, min_pct=0.0, max_pct=6.0))
+        db.add(PreferentialTariff(importer_iso2="JP", exporter_iso2="IN", hs_code="300490", year=2023,
+                                  tariff_type="PREF", avg_pct=1.5, min_pct=0.0, max_pct=3.0))
+        db.commit()
+        db.info.clear()  # lookups are memoised per request; this test spans several "requests"
+        mfn, eff, name, status_ag, elig, *_ = resolve_effective_tariff_with_meta(db, "FR", "JP", "090111", True)
+        assert (mfn, eff, elig) == (0.0, 0.0, "mfn_applied_hs6_average")
+        # cached preferential lane lowers the effective duty only when preferences are requested
+        mfn, eff, name, status_ag, elig, *_ = resolve_effective_tariff_with_meta(db, "IN", "JP", "300490", True)
+        assert (mfn, eff, status_ag) == (4.0, 1.5, "in_force") and "Preferential" in name
+        db.info.clear()
+        mfn, eff, *_ = resolve_effective_tariff_with_meta(db, "IN", "JP", "300490", False)
+        assert (mfn, eff) == (4.0, 4.0)
+    finally:
+        db.close()
+
+
+def test_cross_tenant_access_is_denied_everywhere(test_db_engine):
+    gb = {"X-Org-Id": "comp_gb_midlands_eng", "X-Role": "importer"}
+    outsider = {"X-Org-Id": "comp_us_heartland_mfg", "X-Role": "importer"}
+    with TestClient(app) as client:
+        # create an order only GB/Kovai are party to
+        po = {"buyer_company_id": "comp_gb_midlands_eng", "supplier_company_id": "comp_in_kovai_motors",
+              "hs_code": "850152", "destination_iso2": "GB", "quantity": 5, "agreed_unit_price_usd": 100}
+        oid = client.post("/v1/orders", headers=gb, json=po).json()["id"]
+        # outsider cannot see it in listings, nor modify it
+        listed = client.get("/v1/orders", headers=outsider).json()
+        ids = {o["id"] for o in listed.get("items", listed.get("orders", []))}
+        assert oid not in ids
+        assert client.patch(f"/v1/orders/{oid}/status", headers=outsider, json={"status": "coo_in_progress"}).status_code == 403
+        assert client.post(f"/v1/orders/{oid}/documents", headers=outsider,
+                           json={"document_name": "bill_of_lading", "status": "ready"}).status_code == 403
+        # outsider cannot accept quotes on GB's RFQ, nor read its quotes, nor impersonate GB to create RFQs/orders
+        quotes = client.get("/v1/rfqs/rfq_gb_motors_01/quotes", headers=gb).json()
+        assert quotes
+        assert client.post(f"/v1/quotes/{quotes[0]['id']}/accept", headers=outsider).status_code == 403
+        assert client.get("/v1/rfqs/rfq_gb_motors_01/quotes", headers=outsider).status_code == 403
+        assert client.post("/v1/rfqs", headers=outsider, json={
+            "buyer_company_id": "comp_gb_midlands_eng", "hs_code": "850152", "title": "spoof",
+            "destination_iso2": "GB", "quantity": 1, "target_unit_price_usd": 1}).status_code == 403
+        assert client.post("/v1/orders", headers=outsider, json=po).status_code == 403
+        # private resources are scoped to the caller's org
+        assert client.post("/v1/reports/saved", headers=gb, json={"name": "private", "config_json": {}}).status_code in (200, 201)
+        names = {r["name"] for r in client.get("/v1/reports/saved", headers=outsider).json()}
+        assert "private" not in names
+        # internals and admin actions are not open to ordinary tenants
+        assert client.post("/v1/ingestion/prefetch", headers=outsider).status_code == 403
+        assert client.get("/v1/audit-logs", headers=outsider).status_code == 200
+        logs = client.get("/v1/audit-logs", headers=outsider).json()
+        assert all(l.get("tenant_id", "comp_us_heartland_mfg") == "comp_us_heartland_mfg" for l in logs)
+
+
+def test_upload_content_must_match_declared_type():
+    import pytest
+    from fastapi import HTTPException
+
+    from app.services.storage_service import validate_upload_file
+
+    validate_upload_file("ok.pdf", "application/pdf", b"%PDF-1.7 body")
+    with pytest.raises(HTTPException):
+        validate_upload_file("fake.pdf", "application/pdf", b"MZ\x90\x00 this is an exe")
+    with pytest.raises(HTTPException):
+        validate_upload_file("fake.png", "image/png", b"<html><script>alert(1)</script>")
+    with pytest.raises(HTTPException):
+        validate_upload_file("data.csv", "text/csv", b"a,b\n1,\x00\x01")
+
+
+def test_alert_rules_evaluate_and_are_tenant_scoped(test_db_engine):
+    exp = {"X-Org-Id": "comp_in_kovai_motors", "X-Role": "exporter", "X-User-Id": "usr_kovai_01"}
+    other = {"X-Org-Id": "comp_gb_midlands_eng", "X-Role": "importer"}
+    with TestClient(app) as client:
+        bad = client.post("/v1/alerts", headers=exp, json={"name": "x", "kind": "tariff_below", "destination_iso2": "GB", "hs_code": "850152"})
+        assert bad.status_code == 422  # needs origin + threshold
+        ok = client.post("/v1/alerts", headers=exp, json={
+            "name": "UK motor duty drops", "kind": "tariff_below", "destination_iso2": "GB",
+            "origin_iso2": "IN", "hs_code": "850152", "threshold": 99})
+        assert ok.status_code == 200, ok.text
+        a = ok.json()
+        assert a["triggered"] is True and a["current_value"] is not None  # any real duty is below 99%
+        low = client.post("/v1/alerts", headers=exp, json={
+            "name": "never", "kind": "tariff_above", "destination_iso2": "GB",
+            "origin_iso2": "IN", "hs_code": "850152", "threshold": 99}).json()
+        assert low["triggered"] is False
+        rs = client.post("/v1/alerts", headers=exp, json={"name": "GB status", "kind": "restriction_change", "destination_iso2": "GB"})
+        assert rs.status_code == 200 and rs.json()["triggered"] is False
+        mails = []
+        import app.api.v1.routes as _r
+        _orig = _r.send_email
+        _r.send_email = lambda to, subj, body: mails.append(to) or True
+        try:
+            before = client.get("/v1/alerts", headers=exp).json()
+            assert mails == []  # GET is read-only and never sends mail
+            ev = client.post("/v1/alerts/evaluate", headers=exp).json()
+            assert ev["evaluated"] >= 1
+            client.post("/v1/alerts/evaluate", headers=exp)
+        finally:
+            _r.send_email = _orig
+        mine = client.get("/v1/alerts", headers=exp).json()
+        assert len(mine) == 3
+        assert client.get("/v1/alerts", headers=other).json() == []
+        assert client.delete(f"/v1/alerts/{a['id']}", headers=other).status_code == 403
+        assert client.delete(f"/v1/alerts/{a['id']}", headers=exp).status_code == 200
+
+
+def test_demo_dataset_is_schema_valid_flagged_and_seedable(tmp_path):
+    import json
+
+    import pytest
+    from pydantic import ValidationError
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from app.db.database import Base
+    from app.db.models import Company, OrganizationUser, TradeOrder
+    from app.services.demo_data import DATASET_PATH, DemoDataset, load_demo_dataset, seed_demo
+
+    ds = load_demo_dataset()
+    assert all(c.data_provenance == "DEMO_FICTIONAL" for c in ds.companies)
+
+    # the schema rejects corrupted fixtures: bad HS code, unknown reference, wrong order total
+    raw = json.loads(DATASET_PATH.read_text(encoding="utf-8"))
+    bad = json.loads(json.dumps(raw))
+    bad["rfqs"][0]["hs_code"] = "85A"
+    with pytest.raises(ValidationError):
+        DemoDataset.model_validate(bad)
+    bad = json.loads(json.dumps(raw))
+    bad["orders"][0]["buyer_company_id"] = "comp_missing"
+    with pytest.raises(ValidationError):
+        DemoDataset.model_validate(bad)
+    bad = json.loads(json.dumps(raw))
+    bad["orders"][0]["total_contract_value_usd"] += 5
+    with pytest.raises(ValidationError):
+        DemoDataset.model_validate(bad)
+
+    eng = create_engine(f"sqlite:///{tmp_path/'demo.db'}")
+    Base.metadata.create_all(eng)
+    db = sessionmaker(bind=eng)()
+    added = seed_demo(db, "Tmp!Passw0rd-for-test")
+    assert added["companies"] == 7 and added["users"] == 4
+    assert seed_demo(db, "x") == {}  # idempotent: never duplicates
+    assert {c.data_provenance for c in db.query(Company)} == {"DEMO_FICTIONAL"}
+    assert db.query(TradeOrder).count() == 3
+    assert all(u.password_hash and "Tmp!Passw0rd" not in u.password_hash for u in db.query(OrganizationUser))
+    db.close()
+
+
+def test_embargoed_destinations_are_blocked_and_sectoral_ones_warn(test_db_engine):
+    from sqlalchemy.orm import sessionmaker
+
+    from app.db.models import Country
+
+    db = sessionmaker(bind=test_db_engine)()
+    for iso2, iso3, name in (("KP", "PRK", "North Korea"), ("RU", "RUS", "Russia")):
+        if not db.query(Country).filter(Country.iso2 == iso2).first():
+            db.add(Country(iso2=iso2, iso3=iso3, m49_code="408" if iso2 == "KP" else "643", name=name, flag_emoji="", region="Other",
+                           currency="USD", fx_to_usd=1.0, standard_vat_pct=0.0, applied_tariff_mean_pct=5.0, import_gdp_pct=20.0,
+                           ease_of_entry_score=10.0, last_updated="2026-12-18"))
+    db.commit()
+    db.close()
+    imp = {"X-Org-Id": "comp_gb_midlands_eng", "X-Role": "importer"}
+    body = {"buyer_company_id": "comp_gb_midlands_eng", "hs_code": "850152", "title": "Screening test", "quantity": 10, "target_unit_price_usd": 5}
+    with TestClient(app) as client:
+        blocked = client.post("/v1/rfqs", headers=imp, json={**body, "destination_iso2": "KP"})
+        assert blocked.status_code == 422 and "blocked" in blocked.text.lower() and "not legal advice" in blocked.text.lower()
+        warned = client.post("/v1/rfqs", headers=imp, json={**body, "destination_iso2": "RU"})
+        assert warned.status_code == 200
+        assert warned.json()["restriction_warning"]["level"] == "sectoral"
+        clean = client.post("/v1/rfqs", headers=imp, json={**body, "destination_iso2": "GB"})
+        assert clean.status_code == 200 and clean.json()["restriction_warning"] is None
+        po = {"buyer_company_id": "comp_gb_midlands_eng", "supplier_company_id": "comp_in_kovai_motors", "hs_code": "850152",
+              "destination_iso2": "KP", "quantity": 1, "agreed_unit_price_usd": 1}
+        assert client.post("/v1/orders", headers=imp, json=po).status_code == 422
+
+
+def test_advisor_llm_wording_is_opt_in_grounded_and_fails_soft(test_db_engine, monkeypatch):
+    from app.services import llm
+
+    seen = {}
+
+    def fake_ask(question, facts, timeout=45.0):
+        seen["facts"], seen["question"] = facts, question
+        return "Worded answer from facts."
+
+    with TestClient(app) as client:
+        reg = client.post("/auth/register", json={
+            "email": "llm@example.com", "password": "Str0ng!Passw0rd", "full_name": "Llm User",
+            "company_name": "Llm Co", "country_iso2": "IN", "dpdp_consent": True}).json()
+        bearer = {"Authorization": f"Bearer {reg['access_token']}"}
+        body = {"question": "Which market should I target for motors?", "origin_country": "IN", "hs_code": "850152"}
+
+        # no key configured: deterministic for everyone
+        monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+        assert client.post("/v1/advisor/ask", json=body, headers=bearer).json()["engine"] == "deterministic"
+
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+        monkeypatch.setattr(llm, "ask", fake_ask)
+        anon = client.post("/v1/advisor/ask", json=body).json()
+        assert anon["engine"] == "deterministic"  # anonymous users never trigger paid LLM calls
+        signed = client.post("/v1/advisor/ask", json=body, headers=bearer).json()
+        assert signed["engine"] == llm.model_name() and signed["answer"] == "Worded answer from facts."
+        assert "850152" in seen["facts"] and "Cited records" in seen["facts"]  # grounded in retrieved records
+        assert "Llm Co" not in seen["facts"] and "llm@example.com" not in seen["facts"]  # no account data leaves
+
+        monkeypatch.setattr(llm, "ask", lambda *a, **k: None)  # provider down: fall back, don't fail
+        fallback = client.post("/v1/advisor/ask", json=body, headers=bearer)
+        assert fallback.status_code == 200 and fallback.json()["engine"] == "deterministic"
+
+
+def test_trade_outlook_projection_is_transparent_extrapolation(test_db_engine):
+    from sqlalchemy.orm import sessionmaker
+
+    from app.db.models import TradeObservation
+
+    db = sessionmaker(bind=test_db_engine)()
+    for year, val in ((2022, 100e6), (2023, 110e6), (2024, 121e6)):
+        db.add(TradeObservation(reporter_iso2="AE", partner_iso2="WLD", flow="IMPORT", hs_code="720851", period=str(year),
+                                trade_value_usd=val, net_weight_kg=val / 10, quantity=0.0, quantity_unit="kg", yoy_growth_pct=10.0,
+                                supplier_concentration_hhi=0.2, import_dependency_pct=50.0, version=7, is_active=True,
+                                data_status="official", source="TEST", source_id="TEST"))
+    db.commit()
+    db.close()
+    with TestClient(app) as client:
+        res = client.get("/v1/trade/outlook?hs_code=720851&destination=AE")
+        assert res.status_code == 200, res.text
+        d = res.json()
+        assert [h["year"] for h in d["history"]] == [2022, 2023, 2024]
+        p1, p2 = d["projection"]
+        assert p1["year"] == 2025 and abs(p1["value_usd"] - 133.1e6) < 0.2e6 and abs(p2["value_usd"] - 146.4e6) < 0.3e6
+        assert p1["low_usd"] <= p1["value_usd"] <= p1["high_usd"]
+        assert "Not a forecast" in d["projection_method"]
+        assert d["projection_confidence"] == "low"  # only 3 years of history
+        assert client.get("/v1/trade/outlook?hs_code=720851&destination=ZZ").status_code == 404
+        assert client.get("/v1/trade/outlook?hs_code=72&destination=AE").status_code == 422
+
+
+def test_rate_limiter_returns_429_with_retry_after_and_heavy_tier():
+    from starlette.requests import Request
+
+    from app.core.security import InMemoryRateLimiter
+
+    def req(path):
+        return Request({"type": "http", "method": "GET", "path": path, "headers": [], "client": ("9.9.9.9", 1), "query_string": b""})
+
+    rl = InMemoryRateLimiter(max_per_minute=100, heavy_per_minute=3)
+    assert [rl.check(req("/v1/opportunities/search")) for _ in range(3)] == [None, None, None]
+    wait = rl.check(req("/v1/opportunities/search"))
+    assert wait is not None and 1 <= wait <= 61
+    assert rl.check(req("/v1/countries")) is None  # cheap endpoints keep their own, larger budget
+
+
+def test_team_invitations_join_the_same_org_once_and_removal_revokes():
+    with TestClient(app) as client:
+        owner = client.post("/auth/register", json={
+            "email": "owner@teamco.example", "password": "Str0ng!Passw0rd", "full_name": "Owner One",
+            "company_name": "Team Co", "country_iso2": "IN", "dpdp_consent": True}).json()
+        oh = {"Authorization": f"Bearer {owner['access_token']}"}
+        inv = client.post("/team/invitations", headers=oh, json={"email": "mate@teamco.example"})
+        assert inv.status_code == 200, inv.text
+        link = inv.json()["dev_link"]
+        token = link.split("accept_invite=")[1]
+        body = {"token": token, "password": "Str0ng!Passw0rd", "full_name": "Team Mate", "dpdp_consent": True}
+        assert client.post("/auth/accept-invitation", json={**body, "token": token[:-4] + "AAAA"}).status_code == 400  # tampered
+        joined = client.post("/auth/accept-invitation", json=body)
+        assert joined.status_code == 200 and joined.json()["user"]["org_id"] == owner["user"]["org_id"]
+        assert client.post("/auth/accept-invitation", json=body).status_code == 409  # single use
+        mh = {"Authorization": f"Bearer {joined.json()['access_token']}"}
+        assert client.post("/team/invitations", headers=mh, json={"email": "x@teamco.example"}).status_code == 403  # not owner
+        assert len(client.get("/team", headers=oh).json()) == 2
+        assert client.delete(f"/team/{joined.json()['user']['id']}", headers=oh).status_code == 200
+        assert client.get("/auth/me", headers=mh).status_code == 401  # removed member's session is dead
+
+
+def test_kyb_review_workflow_submit_reject_resubmit_approve():
+    admin = {"X-Org-Id": "comp_in_kovai_motors", "X-Role": "admin", "X-User-Id": "reviewer"}
+    with TestClient(app) as client:
+        reg = client.post("/auth/register", json={
+            "email": "kyb@flow.example", "password": "Str0ng!Passw0rd", "full_name": "Kyb Flow",
+            "company_name": "Flow Co", "country_iso2": "IN", "dpdp_consent": True}).json()
+        org = reg["user"]["org_id"]
+        h = {"Authorization": f"Bearer {reg['access_token']}"}
+        assert client.post(f"/companies/{org}/kyb/submit", headers=h).status_code == 422  # no document yet
+        pdf = b"%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF"
+        up = client.post("/documents/upload", headers=h, data={"resource_type": "company", "resource_id": org, "doc_category": "kyb_registration"},
+                         files={"file": ("registration.pdf", pdf, "application/pdf")})
+        assert up.status_code == 200, up.text
+        assert client.post(f"/companies/{org}/kyb/submit", headers=h).json()["status"] == "kyb_submitted"
+        assert client.post(f"/companies/{org}/kyb/submit", headers=h).status_code == 409
+        assert client.get("/admin/kyb/queue", headers=h).status_code == 403
+        queue = client.get("/admin/kyb/queue", headers=admin).json()
+        assert any(q["company_id"] == org and q["documents"] for q in queue)
+        assert client.post(f"/admin/kyb/{org}/decision", headers=h, json={"approve": True}).status_code == 403
+        assert client.post(f"/admin/kyb/{org}/decision", headers=admin, json={"approve": False, "note": ""}).status_code == 422
+        rej = client.post(f"/admin/kyb/{org}/decision", headers=admin, json={"approve": False, "note": "Certificate is unreadable"}).json()
+        assert rej["status"] == "kyb_rejected" and rej["last_decision"]["note"] == "Certificate is unreadable"
+        assert client.post(f"/companies/{org}/kyb/submit", headers=h).json()["status"] == "kyb_submitted"  # fix and resubmit
+        ok = client.post(f"/admin/kyb/{org}/decision", headers=admin, json={"approve": True}).json()
+        assert ok["status"] == "verified_kyb"
+        assert client.get("/auth/me", headers=h).json()["can_transact"] is True
+
+
+def test_route_options_are_indicative_and_flag_landlocked_and_missing_modes(test_db_engine):
+    from sqlalchemy.orm import sessionmaker
+
+    from app.db.models import Country
+    from app.services.routes_service import haversine_km
+
+    assert abs(haversine_km(28.6353, 77.225, 52.5235, 13.4115) - 5900) < 150  # Delhi - Berlin
+    db = sessionmaker(bind=test_db_engine)()
+    for iso2, lat, lon in (("IN", 28.6353, 77.225), ("DE", 52.5235, 13.4115), ("AE", 24.4764, 54.3705)):
+        db.query(Country).filter(Country.iso2 == iso2).update({"latitude": lat, "longitude": lon})
+    if not db.query(Country).filter(Country.iso2 == "CH").first():
+        db.add(Country(iso2="CH", iso3="CHE", m49_code="756", name="Switzerland", flag_emoji="", region="Europe & Central Asia", currency="CHF",
+                       fx_to_usd=1.1, standard_vat_pct=8.1, applied_tariff_mean_pct=2.0, import_gdp_pct=50.0, ease_of_entry_score=90.0,
+                       latitude=46.948, longitude=7.448, last_updated="2026-12-18"))
+    db.commit()
+    db.close()
+    with TestClient(app) as client:
+        d = client.get("/v1/routes/options?origin=IN&destination=DE").json()
+        sea, air, land = d["options"]
+        assert 5500 < d["great_circle_km"] < 6300
+        assert sea["transit_days"]["min"] > air["transit_days"]["max"]  # sea is slower than air
+        assert air["transit_days"]["min"] >= 2
+        assert land["available"] is False and "Not modelled" in land["notes"][0]
+        assert "Indicative" in d["method"]
+        ch = client.get("/v1/routes/options?origin=IN&destination=CH").json()
+        assert ch["destination"]["landlocked"] is True and "no coast" in ch["options"][0]["notes"][0]
+        assert client.get("/v1/routes/options?origin=IN&destination=IN").status_code == 422
+        assert client.get("/v1/routes/options?origin=IN&destination=ZZ").status_code == 404
+
+
+def test_legacy_verify_needs_review_and_kyb_can_be_revoked_and_parties_are_screened(test_db_engine):
+    from sqlalchemy.orm import sessionmaker
+
+    from app.db.models import Company, Country
+
+    admin = {"X-Org-Id": "comp_in_kovai_motors", "X-Role": "admin", "X-User-Id": "reviewer"}
+    with TestClient(app) as client:
+        reg = client.post("/auth/register", json={
+            "email": "legacy@flow.example", "password": "Str0ng!Passw0rd", "full_name": "Legacy Flow",
+            "company_name": "Legacy Co", "country_iso2": "IN", "dpdp_consent": True}).json()
+        org = reg["user"]["org_id"]
+        # old endpoint can no longer approve a company that never submitted documents
+        assert client.post(f"/companies/{org}/verify", headers=admin).status_code == 409
+        db = sessionmaker(bind=test_db_engine)()
+        db.query(Company).filter(Company.id == org).update({"verification_status": "kyb_submitted"})
+        db.commit()
+        assert client.post(f"/companies/{org}/verify", headers=admin).json()["verification_status"] == "verified_kyb"
+        h = {"Authorization": f"Bearer {reg['access_token']}"}
+        assert client.get("/auth/me", headers=h).json()["can_transact"] is True
+        # revoke
+        assert client.post(f"/admin/kyb/{org}/revoke", headers=h, json={"approve": False, "note": "fraud suspected"}).status_code == 403
+        assert client.post(f"/admin/kyb/{org}/revoke", headers=admin, json={"approve": False, "note": ""}).status_code == 422
+        assert client.post(f"/admin/kyb/{org}/revoke", headers=admin, json={"approve": False, "note": "fraud suspected"}).json()["status"] == "kyb_revoked"
+        assert client.get("/auth/me", headers=h).json()["can_transact"] is False
+        # a verified company based in an embargoed country still cannot transact
+        if not db.query(Country).filter(Country.iso2 == "KP").first():
+            db.add(Country(iso2="KP", iso3="PRK", m49_code="408", name="North Korea", flag_emoji="", region="Other", currency="USD", fx_to_usd=1.0,
+                           standard_vat_pct=0.0, applied_tariff_mean_pct=5.0, import_gdp_pct=20.0, ease_of_entry_score=10.0, last_updated="2026-12-18"))
+        db.query(Company).filter(Company.id == org).update({"verification_status": "verified_kyb", "country_iso2": "KP", "sanctions_status": "clear"})
+        db.commit()
+        db.close()
+        body = {"buyer_company_id": org, "hs_code": "850152", "title": "x1x", "quantity": 5, "target_unit_price_usd": 5, "destination_iso2": "GB"}
+        blocked = client.post("/rfqs", headers=h, json=body)
+        assert blocked.status_code == 422 and "blocked" in blocked.text.lower()
+
+
+def test_refresh_cannot_extend_a_session_past_the_absolute_limit(monkeypatch):
+    from app.core.config import settings
+
+    with TestClient(app) as client:
+        reg = client.post("/auth/register", json={
+            "email": "age@flow.example", "password": "Str0ng!Passw0rd", "full_name": "Age Flow",
+            "company_name": "Age Co", "country_iso2": "IN", "dpdp_consent": True}).json()
+        h = {"Authorization": f"Bearer {reg['access_token']}"}
+        first = client.post("/auth/refresh", headers=h)
+        assert first.status_code == 200
+        h2 = {"Authorization": f"Bearer {first.json()['access_token']}"}
+        monkeypatch.setattr(settings, "session_max_age_sec", 0)
+        late = client.post("/auth/refresh", headers=h2)
+        assert late.status_code == 401 and "maximum length" in late.text
+
+
+def test_freight_estimate_depends_on_origin_not_just_destination(test_db_engine):
+    from sqlalchemy.orm import sessionmaker
+
+    from app.db.models import Country
+
+    db = sessionmaker(bind=test_db_engine)()
+    for iso2, lat, lon in (("IN", 28.6353, 77.225), ("DE", 52.5235, 13.4115), ("US", 38.8895, -77.032)):
+        db.query(Country).filter(Country.iso2 == iso2).update({"latitude": lat, "longitude": lon})
+    db.commit()
+    db.close()
+
+    def freight(origin):
+        with TestClient(app) as client:
+            r = client.post("/v1/landed-cost/calculate", json={"origin_country": origin, "destination_country": "DE", "hs_code": "850152",
+                                                              "quantity": 1000, "unit_factory_cost_usd": 100, "unit_weight_kg": 10, "incoterm": "CIF"}).json()
+        line = next(i for i in r["line_items"] if i["component"].startswith("International"))
+        return line["total_usd"], r["warnings"]
+
+    from_in, _ = freight("IN")
+    from_us, warns = freight("US")
+    assert from_us != from_in
+    assert any("scaled" in w for w in warns)
+
+
+def test_removed_teammate_can_be_reinvited():
+    with TestClient(app) as client:
+        owner = client.post("/auth/register", json={"email": "o@reinvite.example", "password": "Str0ng!Passw0rd", "full_name": "Owner",
+                                                    "company_name": "Reinvite Co", "country_iso2": "IN", "dpdp_consent": True}).json()
+        oh = {"Authorization": f"Bearer {owner['access_token']}"}
+
+        def join(email):
+            tok = client.post("/team/invitations", headers=oh, json={"email": email}).json()["dev_link"].split("accept_invite=")[1]
+            return client.post("/auth/accept-invitation", json={"token": tok, "password": "Str0ng!Passw0rd", "full_name": "Mate", "dpdp_consent": True})
+
+        first = join("m@reinvite.example")
+        assert first.status_code == 200
+        uid = first.json()["user"]["id"]
+        assert client.delete(f"/team/{uid}", headers=oh).status_code == 200
+        again = join("m@reinvite.example")
+        assert again.status_code == 200 and again.json()["user"]["id"] == uid  # same account, reactivated
+        assert len(client.get("/team", headers=oh).json()) == 2
+
+
+def test_real_organizations_cannot_trade_with_fictional_demo_profiles(test_db_engine):
+    from sqlalchemy.orm import sessionmaker
+
+    from app.db.models import Company
+
+    with TestClient(app) as client:
+        reg = client.post("/auth/register", json={"email": "real@mix.example", "password": "Str0ng!Passw0rd", "full_name": "Real Co",
+                                                  "company_name": "Real Buyer", "country_iso2": "GB", "dpdp_consent": True}).json()
+        org = reg["user"]["org_id"]
+        db = sessionmaker(bind=test_db_engine)()
+        db.query(Company).filter(Company.id == org).update({"verification_status": "verified_kyb", "sanctions_status": "clear"})
+        db.query(Company).filter(Company.id == "comp_in_kovai_motors").update({"data_provenance": "DEMO_FICTIONAL", "verification_status": "verified_kyb"})
+        db.commit()
+        db.close()
+        h = {"Authorization": f"Bearer {reg['access_token']}"}
+        po = {"buyer_company_id": org, "supplier_company_id": "comp_in_kovai_motors", "hs_code": "850152",
+              "destination_iso2": "GB", "quantity": 1, "agreed_unit_price_usd": 1}
+        res = client.post("/orders", headers=h, json=po)
+        assert res.status_code == 422 and "demo" in res.text.lower()
+
+
+def test_large_orders_need_the_organization_owner(test_db_engine):
+    from sqlalchemy.orm import sessionmaker
+
+    from app.db.models import Company
+
+    with TestClient(app) as client:
+        owner = client.post("/auth/register", json={"email": "own@big.example", "password": "Str0ng!Passw0rd", "full_name": "Owner",
+                                                    "company_name": "Big Buyer", "country_iso2": "GB", "dpdp_consent": True}).json()
+        org = owner["user"]["org_id"]
+        oh = {"Authorization": f"Bearer {owner['access_token']}"}
+        tok = client.post("/team/invitations", headers=oh, json={"email": "mate@big.example"}).json()["dev_link"].split("accept_invite=")[1]
+        mate = client.post("/auth/accept-invitation", json={"token": tok, "password": "Str0ng!Passw0rd", "full_name": "Mate", "dpdp_consent": True}).json()
+        mh = {"Authorization": f"Bearer {mate['access_token']}"}
+        db = sessionmaker(bind=test_db_engine)()
+        db.query(Company).filter(Company.id == org).update({"verification_status": "verified_kyb", "sanctions_status": "clear"})
+        db.query(Company).filter(Company.id == "comp_in_kovai_motors").update({"data_provenance": "SELF_REGISTERED", "verification_status": "verified_kyb"})
+        db.commit()
+        db.close()
+        po = {"buyer_company_id": org, "supplier_company_id": "comp_in_kovai_motors", "hs_code": "850152", "destination_iso2": "GB",
+              "quantity": 1000, "agreed_unit_price_usd": 100}  # $100,000
+        denied = client.post("/orders", headers=mh, json=po)
+        assert denied.status_code == 403 and "owner" in denied.text
+        assert client.post("/orders", headers=oh, json=po).status_code == 200
+        small = client.post("/orders", headers=mh, json={**po, "quantity": 10})
+        assert small.status_code == 200
+
+
+def test_hs_translation_between_editions_and_helpful_rejection(test_db_engine):
+    from sqlalchemy.orm import sessionmaker
+
+    from app.db.models import HsConcordance
+
+    db = sessionmaker(bind=test_db_engine)()
+    db.add_all([HsConcordance(hs2022="850152", hs2017="850151"), HsConcordance(hs2022="850152", hs2017="850152")])
+    db.commit()
+    db.close()
+    with TestClient(app) as client:
+        up = client.get("/v1/hs/translate?code=850151").json()
+        assert up["as_hs2022"] == ["850152"] and up["in_current_reference_list"] is False
+        assert client.get("/v1/hs/translate?code=85").status_code == 422
+        imp = {"X-Org-Id": "comp_gb_midlands_eng", "X-Role": "importer"}
+        res = client.post("/v1/rfqs", headers=imp, json={"buyer_company_id": "comp_gb_midlands_eng", "hs_code": "850151", "title": "Old code",
+                                                       "quantity": 5, "target_unit_price_usd": 5, "destination_iso2": "GB"})
+        assert res.status_code == 422 and "HS2017" in res.text and "850152" in res.text
+
+
+def test_sanctions_name_screening_flags_for_review_and_needs_a_reasoned_override(test_db_engine):
+    from sqlalchemy.orm import sessionmaker
+
+    from app.db.models import SanctionsEntry
+    from app.services.sanctions_screening import normalize, reset_cache, screen_name
+
+    assert normalize("Acme Trading Co., Ltd.") == "acme trading"
+    db = sessionmaker(bind=test_db_engine)()
+    db.add(SanctionsEntry(source="OFAC_SDN", source_uid="1", name="BLACKROCK SHIPPING LLC", name_norm=normalize("BLACKROCK SHIPPING LLC"), programs="TEST"))
+    db.commit()
+    reset_cache()
+    assert screen_name(db, "Blackrock Shipping Limited")[0]["exact"] is True
+    assert screen_name(db, "Kovai Precision Drives") == []
+    db.add_all([SanctionsEntry(source="OFAC_SDN", source_uid="2", name="BANK MELLAT", name_norm=normalize("BANK MELLAT"), programs="TEST"),
+                SanctionsEntry(source="OFAC_SDN", source_uid="3", name="ROSOBORONEXPORT JSC", name_norm=normalize("ROSOBORONEXPORT JSC"), programs="TEST")])
+    db.commit()
+    reset_cache()
+    assert screen_name(db, "Bank Melat Trading")[0]["listed_name"] == "BANK MELLAT"      # misspelt word plus extra words
+    assert screen_name(db, "Rosoboronexport Trading House")[0]["partial_name"] is True    # distinctive word inside a longer name
+    assert screen_name(db, "Bank of Commerce Ltd") == [] and screen_name(db, "National Bank of India") == []  # generic words alone never match
+    db.close()
+    admin = {"X-Org-Id": "comp_in_kovai_motors", "X-Role": "admin", "X-User-Id": "reviewer"}
+    with TestClient(app) as client:
+        reg = client.post("/auth/register", json={"email": "ship@sanc.example", "password": "Str0ng!Passw0rd", "full_name": "Ship Owner",
+                                                  "company_name": "Blackrock Shipping Ltd", "country_iso2": "GB", "dpdp_consent": True}).json()
+        org, h = reg["user"]["org_id"], {"Authorization": f"Bearer {reg['access_token']}"}
+        pdf = b"%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF"
+        client.post("/documents/upload", headers=h, data={"resource_type": "company", "resource_id": org, "doc_category": "kyb_registration"},
+                    files={"file": ("reg.pdf", pdf, "application/pdf")})
+        snap = client.post(f"/companies/{org}/kyb/submit", headers=h).json()
+        assert snap["sanctions_hits"] and snap["sanctions_hits"][0]["list"] == "OFAC_SDN"
+        assert client.post(f"/admin/kyb/{org}/decision", headers=admin, json={"approve": True, "note": ""}).status_code == 409
+        ok = client.post(f"/admin/kyb/{org}/decision", headers=admin, json={"approve": True, "note": "Different company: UK registered 2009, checked Companies House"})
+        assert ok.status_code == 200 and ok.json()["status"] == "verified_kyb"
+
+
+def test_order_cancel_before_production_dispute_after_and_admin_resolution():
+    buyer = {"X-Org-Id": "comp_gb_midlands_eng", "X-Role": "importer"}
+    supplier = {"X-Org-Id": "comp_in_kovai_motors", "X-Role": "exporter"}
+    admin = {"X-Org-Id": "comp_in_kovai_motors", "X-Role": "admin", "X-User-Id": "reviewer"}
+    po = {"buyer_company_id": "comp_gb_midlands_eng", "supplier_company_id": "comp_in_kovai_motors", "hs_code": "850152",
+          "destination_iso2": "GB", "quantity": 2, "agreed_unit_price_usd": 10}
+    with TestClient(app) as client:
+        a = client.post("/orders", headers=buyer, json=po).json()["id"]
+        assert client.post(f"/orders/{a}/cancel", headers=buyer, json={"reason": "no"}).status_code == 422  # reason too short
+        assert client.post(f"/orders/{a}/cancel", headers=buyer, json={"reason": "Ordered by mistake"}).json()["status"] == "cancelled"
+        assert client.post(f"/orders/{a}/cancel", headers=buyer, json={"reason": "Ordered by mistake"}).status_code == 409
+
+        b = client.post("/orders", headers=buyer, json=po).json()["id"]
+        assert client.post(f"/orders/{b}/dispute", headers=buyer, json={"reason": "Goods not made yet"}).status_code == 409
+        assert client.patch(f"/orders/{b}/status", headers=supplier, json={"status": "coo_in_progress"}).status_code == 200
+        assert "dispute" in client.post(f"/orders/{b}/cancel", headers=buyer, json={"reason": "Changed my mind"}).text
+        assert client.post(f"/orders/{b}/dispute", headers=buyer, json={"reason": "Spec differs from the PO"}).json()["status"] == "disputed"
+        assert client.patch(f"/orders/{b}/status", headers=supplier, json={"status": "shipped"}).status_code == 409  # frozen
+        assert client.post(f"/admin/orders/{b}/resolve", headers=buyer, json={"outcome": "resume", "note": "all fine now"}).status_code == 403
+        assert client.post(f"/admin/orders/{b}/resolve", headers=admin, json={"outcome": "resume", "note": "Spec confirmed in writing"}).json()["status"] == "coo_in_progress"
+
+
+def test_expired_quotations_cannot_be_accepted(test_db_engine):
+    from datetime import datetime, timedelta, timezone
+
+    from sqlalchemy.orm import sessionmaker
+
+    from app.db.models import Quotation
+
+    buyer = {"X-Org-Id": "comp_gb_midlands_eng", "X-Role": "importer"}
+    supplier = {"X-Org-Id": "comp_in_kovai_motors", "X-Role": "exporter"}
+    with TestClient(app) as client:
+        rfq = client.post("/rfqs", headers=buyer, json={"buyer_company_id": "comp_gb_midlands_eng", "hs_code": "850152", "title": "Expiry test",
+                                                         "quantity": 3, "target_unit_price_usd": 50, "destination_iso2": "GB"}).json()["id"]
+        q = client.post("/quotes", headers=supplier, json={"rfq_id": rfq, "supplier_company_id": "comp_in_kovai_motors",
+                                                            "quoted_unit_price_usd": 40, "valid_days": 7})
+        assert q.status_code == 200, q.text
+        qid = q.json()["id"]
+        assert client.post("/quotes", headers=supplier, json={"rfq_id": rfq, "supplier_company_id": "comp_in_kovai_motors", "quoted_unit_price_usd": 40,
+                                                              "valid_days": 0}).status_code == 422
+        db = sessionmaker(bind=test_db_engine)()
+        db.query(Quotation).filter(Quotation.id == qid).update({"valid_until": datetime.now(timezone.utc) - timedelta(days=1)})
+        db.commit()
+        db.close()
+        late = client.post(f"/quotes/{qid}/accept", headers=buyer)
+        assert late.status_code == 409 and "expired" in late.text
+
+
+def test_in_app_notifications_reach_the_other_party_and_are_tenant_scoped():
+    buyer = {"X-Org-Id": "comp_gb_midlands_eng", "X-Role": "importer"}
+    supplier = {"X-Org-Id": "comp_in_kovai_motors", "X-Role": "exporter"}
+    other = {"X-Org-Id": "comp_us_heartland_mfg", "X-Role": "importer"}
+    po = {"buyer_company_id": "comp_gb_midlands_eng", "supplier_company_id": "comp_in_kovai_motors", "hs_code": "850152",
+          "destination_iso2": "GB", "quantity": 1, "agreed_unit_price_usd": 5}
+    with TestClient(app) as client:
+        before = client.get("/notifications", headers=supplier).json()["unread"]
+        oid = client.post("/orders", headers=buyer, json=po).json()["id"]
+        client.post(f"/orders/{oid}/cancel", headers=buyer, json={"reason": "Supplier lead time too long"})
+        mine = client.get("/notifications", headers=supplier).json()
+        assert mine["unread"] == before + 1 and mine["items"][0]["kind"] == "order_cancelled"
+        assert "lead time" in mine["items"][0]["body"]
+        assert all(i["kind"] != "order_cancelled" or oid in i["title"] for i in client.get("/notifications", headers=other).json()["items"])
+        assert client.post("/notifications/read-all", headers=supplier).json()["marked"] >= 1
+        assert client.get("/notifications", headers=supplier).json()["unread"] == 0
+
+
+def test_capital_coordinate_supplement_is_well_formed():
+    import json
+    from pathlib import Path
+
+    data = json.loads((Path(__file__).resolve().parent.parent / "app" / "data" / "capital_coordinates_supplement.json").read_text(encoding="utf-8"))["coordinates"]
+    assert len(data) >= 30
+    for iso2, (lat, lon) in data.items():
+        assert len(iso2) == 2 and iso2.isupper() and -90 <= lat <= 90 and -180 <= lon <= 180
+    assert data["TW"][0] > 24 and data["TW"][1] > 120  # Taipei sanity
+    assert not {"AQ", "BV", "HM", "UM"} & set(data)  # no capital, intentionally absent
+
+
+def test_kyb_expires_after_a_year_and_can_be_renewed(test_db_engine):
+    from datetime import datetime, timedelta, timezone
+
+    from sqlalchemy.orm import sessionmaker
+
+    from app.db.models import Company
+
+    admin = {"X-Org-Id": "comp_in_kovai_motors", "X-Role": "admin", "X-User-Id": "reviewer"}
+    with TestClient(app) as client:
+        reg = client.post("/auth/register", json={"email": "exp@kyb.example", "password": "Str0ng!Passw0rd", "full_name": "Exp Owner",
+                                                  "company_name": "Expiry Co", "country_iso2": "IN", "dpdp_consent": True}).json()
+        org, h = reg["user"]["org_id"], {"Authorization": f"Bearer {reg['access_token']}"}
+        pdf = b"%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF"
+        client.post("/documents/upload", headers=h, data={"resource_type": "company", "resource_id": org, "doc_category": "kyb_registration"},
+                    files={"file": ("reg.pdf", pdf, "application/pdf")})
+        client.post(f"/companies/{org}/kyb/submit", headers=h)
+        snap = client.post(f"/admin/kyb/{org}/decision", headers=admin, json={"approve": True, "note": ""}).json()
+        assert snap["valid_until"] and snap["expired"] is False
+        assert client.get("/auth/me", headers=h).json()["can_transact"] is True
+        db = sessionmaker(bind=test_db_engine)()
+        db.query(Company).filter(Company.id == org).update({"kyb_valid_until": datetime.now(timezone.utc) - timedelta(days=1)})
+        db.commit()
+        db.close()
+        assert client.get("/auth/me", headers=h).json()["can_transact"] is False
+        rfq = client.post("/rfqs", headers=h, json={"buyer_company_id": org, "hs_code": "850152", "title": "Late RFQ", "quantity": 5,
+                                                    "target_unit_price_usd": 5, "destination_iso2": "GB"})
+        assert rfq.status_code == 403 and "expired" in rfq.text
+        assert client.post(f"/companies/{org}/kyb/submit", headers=h).json()["status"] == "kyb_submitted"  # renewal allowed
+
+
+def test_llm_answers_with_invented_numbers_are_discarded():
+    from app.services import llm
+
+    facts = "Top market: United States, $2,055,534,541 imports, +6.4% YoY, 2.5% duty. Landed cost $14.86/unit."
+    assert llm.ungrounded_numbers("The US imports about $2.06B, growing 6.4%, with a 2.5% duty.", facts) == []
+    assert llm.ungrounded_numbers("Duty is 7.5% and imports are $9.9B.", facts) == [7.5, 9.9e9]
+    assert llm.ungrounded_numbers("Consider the top 3 markets.", facts) == []  # tiny counts are not facts
+
+
+def test_link_secret_is_independent_of_the_jwt_secret(monkeypatch):
+    from app.core.config import settings
+    from app.core.security import make_invite_token, read_invite_token
+
+    monkeypatch.setattr(settings, "link_secret", "initial-link-secret-of-sufficient-length-1")
+    tok = make_invite_token("comp_x", "a@b.example")
+    assert read_invite_token(tok) == ("comp_x", "a@b.example")
+    monkeypatch.setattr(settings, "jwt_secret", settings.jwt_secret + "-rotated")
+    assert read_invite_token(tok)[0] == "comp_x"  # rotating the JWT secret leaves pending links valid
+    monkeypatch.setattr(settings, "link_secret", "a-different-link-secret-of-sufficient-length")  # rotating the link secret does
+    import pytest
+    from fastapi import HTTPException
+
+    with pytest.raises(HTTPException):
+        read_invite_token(tok)
+
+
+def test_landed_cost_warns_when_no_preferential_data_exists_for_the_destination():
+    with TestClient(app) as client:
+        r = client.post("/v1/landed-cost/calculate", json={"origin_country": "IN", "destination_country": "AE", "hs_code": "850152", "quantity": 100,
+                                                          "unit_factory_cost_usd": 50, "unit_weight_kg": 5, "incoterm": "CIF"}).json()
+        assert any("No preferential-tariff data on file for AE" in w for w in r["warnings"])
+
+
+def test_kyb_snapshot_reports_whether_sanctions_screening_is_actually_active(test_db_engine):
+    from sqlalchemy.orm import sessionmaker
+
+    from app.db.models import SanctionsEntry
+
+    admin = {"X-Org-Id": "comp_in_kovai_motors", "X-Role": "admin", "X-User-Id": "reviewer"}
+    db = sessionmaker(bind=test_db_engine)()
+    saved = [(e.source, e.source_uid, e.name, e.name_norm, e.programs) for e in db.query(SanctionsEntry).all()]
+    db.query(SanctionsEntry).delete()
+    db.commit()
+    try:
+        with TestClient(app) as client:
+            snap = client.get("/companies/comp_in_kovai_motors/kyb", headers=admin).json()
+            assert snap["screening_active"] is False
+    finally:
+        db.add_all(SanctionsEntry(source=a, source_uid=b, name=c, name_norm=d, programs=e) for a, b, c, d, e in saved)
+        db.add(SanctionsEntry(source="OFAC_SDN", source_uid="9", name="X CORP", name_norm="x corp", programs="T"))
+        db.commit()
+        db.close()
+    with TestClient(app) as client:
+        assert client.get("/companies/comp_in_kovai_motors/kyb", headers=admin).json()["screening_active"] is True
+
+
+def test_rate_limits_and_login_lockout_are_shared_across_workers_when_redis_is_available(monkeypatch):
+    from starlette.requests import Request
+
+    from app.core.security import InMemoryRateLimiter, LoginThrottle
+    from app.services.cache_service import cache_service
+
+    class FakeRedis:
+        def __init__(self):
+            self.d = {}
+
+        def incr(self, k):
+            self.d[k] = self.d.get(k, 0) + 1
+            return self.d[k]
+
+        def expire(self, k, ttl):
+            pass
+
+        def get(self, k):
+            return self.d.get(k)
+
+        def delete(self, k):
+            self.d.pop(k, None)
+
+    fake = FakeRedis()
+    monkeypatch.setattr(cache_service, "_get_redis_client", lambda: fake)
+
+    def req(path="/v1/countries"):
+        return Request({"type": "http", "method": "GET", "path": path, "headers": [], "client": ("7.7.7.7", 1), "query_string": b""})
+
+    worker_a, worker_b = InMemoryRateLimiter(max_per_minute=4, heavy_per_minute=100), InMemoryRateLimiter(max_per_minute=4, heavy_per_minute=100)
+    assert [worker_a.check(req()), worker_b.check(req()), worker_a.check(req()), worker_b.check(req())] == [None] * 4
+    assert worker_a.check(req()) is not None  # the 5th request is refused even though A alone has only seen 2
+
+    t_a, t_b = LoginThrottle(max_failures=3), LoginThrottle(max_failures=3)
+    r = req("/v1/auth/login")
+    for t in (t_a, t_b, t_a):
+        t.record_failure("x@y.example", r)
+    import pytest
+    from fastapi import HTTPException
+
+    with pytest.raises(HTTPException):
+        t_b.check("x@y.example", r)  # worker B sees failures recorded by A and B
+    t_a.reset("x@y.example", r)
+    t_b.check("x@y.example", r)  # cleared for everyone
+
+
+def test_unavailable_redis_is_not_retried_on_every_call(monkeypatch):
+    from app.services import cache_service as cs
+
+    calls = []
+
+    class Boom:
+        @staticmethod
+        def from_url(*a, **k):
+            calls.append(1)
+            raise ConnectionError("down")
+
+    class FakeModule:
+        Redis = Boom
+
+    svc = cs.CacheService()
+    monkeypatch.setattr(cs, "redis", FakeModule)
+    assert [svc.incr_counter("k", 5) for _ in range(5)] == [None] * 5
+    assert len(calls) == 1  # one attempt, then cached as unavailable
+
+
+def test_manual_payment_ledger_buyer_declares_supplier_confirms_and_cancelled_orders_drop_out_of_totals(test_db_engine):
+    buyer = {"X-Org-Id": "comp_gb_midlands_eng", "X-Role": "importer"}
+    supplier = {"X-Org-Id": "comp_in_kovai_motors", "X-Role": "exporter"}
+    po = {"buyer_company_id": "comp_gb_midlands_eng", "supplier_company_id": "comp_in_kovai_motors", "hs_code": "850152",
+          "destination_iso2": "GB", "quantity": 10, "agreed_unit_price_usd": 100}  # $1,000
+    with TestClient(app) as client:
+        oid = client.post("/orders", headers=buyer, json=po).json()["id"]
+        assert client.post(f"/orders/{oid}/payment/confirm", headers=supplier, json={"received_usd": 500}).status_code == 409  # nothing declared
+        assert client.post(f"/orders/{oid}/payment/declare", headers=supplier, json={"amount_usd": 500, "reference": "TT-1"}).status_code == 403
+        assert client.post(f"/orders/{oid}/payment/declare", headers=buyer, json={"amount_usd": 2000, "reference": "TT-1"}).status_code == 422  # > contract
+        assert client.post(f"/orders/{oid}/payment/declare", headers=buyer, json={"amount_usd": 500, "reference": "TT-1"}).json()["payment_status"] == "declared"
+        assert client.post(f"/orders/{oid}/payment/confirm", headers=buyer, json={"received_usd": 500}).status_code == 403  # buyer cannot self-confirm
+        assert client.post(f"/orders/{oid}/payment/confirm", headers=supplier, json={"received_usd": 900}).status_code == 422
+        assert client.post(f"/orders/{oid}/payment/confirm", headers=supplier, json={"received_usd": 500}).json()["payment_status"] == "part_paid"
+        client.post(f"/orders/{oid}/payment/declare", headers=buyer, json={"amount_usd": 500, "reference": "TT-2"})
+        assert client.post(f"/orders/{oid}/payment/confirm", headers=supplier, json={"received_usd": 1000}).json()["payment_status"] == "paid"
+        assert client.post(f"/orders/{oid}/payment/declare", headers=buyer, json={"amount_usd": 1, "reference": "TT-3"}).status_code == 409
+
+        before = sum(m["value"] for m in client.get("/orders", headers=buyer).json()["value_by_month"])
+        extra = client.post("/orders", headers=buyer, json={**po, "quantity": 1000}).json()["id"]  # $100,000
+        client.post(f"/orders/{extra}/cancel", headers=buyer, json={"reason": "Ordered by mistake"})
+        listing = client.get("/orders", headers=buyer).json()
+        row = next(i for i in listing["items"] if i["id"] == oid)
+        assert row["payment_status"] == "paid" and row["payment_received_usd"] == 1000
+        after = sum(m["value"] for m in listing["value_by_month"])
+        assert after == before  # the cancelled $100k order is not counted
+
+
+def test_government_tariff_parsers_read_uk_preference_measures_and_us_special_programmes():
+    from app.services import gov_tariffs as g
+
+    uk = {"included": [
+        {"type": "duty_expression", "id": "a", "attributes": {"base": "6.00 %"}},
+        {"type": "duty_expression", "id": "b", "attributes": {"base": "0.00 %"}},
+        {"type": "duty_expression", "id": "c", "attributes": {"base": "3.00 % + 2.00 GBP / 100 kg"}},
+        {"type": "measure", "id": "1", "relationships": {"measure_type": {"data": {"id": "103"}}, "duty_expression": {"data": {"id": "a"}}}},
+        {"type": "measure", "id": "2", "relationships": {"measure_type": {"data": {"id": "142"}}, "duty_expression": {"data": {"id": "b"}}}},
+        {"type": "measure", "id": "3", "relationships": {"measure_type": {"data": {"id": "142"}}, "duty_expression": {"data": {"id": "c"}}}},  # compound: ignored
+    ]}
+    assert g.parse_uk_commodity(uk) == (6.0, 0.0)
+
+    lines = [{"htsno": "8501.52.40.00", "general": "3.7%", "special": "Free (A,AU,BH,CL,KR,S,SG)"},
+             {"htsno": "8501.52.80", "general": "Free", "special": ""},
+             {"htsno": "8501.52.80.20", "general": "", "special": ""},
+             {"htsno": "8501.53.00", "general": "9%", "special": ""}]  # other HS6: ignored
+    sg = g.parse_us(lines, "850152", "SG")
+    assert (sg.tariff_type, sg.avg, sg.max) == ("PREF", 0.0, 0.0)
+    india = g.parse_us(lines, "850152", "IN")  # no US programme names India
+    assert (india.tariff_type, india.avg, india.max) == ("MFN", 1.85, 3.7)
+    assert g.parse_us([{"htsno": "1.1", "general": "1.5¢/kg", "special": ""}], "850152", "IN") is None  # specific duties are not guessed
+    assert g._pct("Free") == 0.0 and g._pct("3.70 %") == 3.7 and g._pct("5% + 2c/kg") is None
+
+
+def test_lane_preference_prefers_official_uk_data_and_labels_its_source(test_db_engine, monkeypatch):
+    from sqlalchemy.orm import sessionmaker
+
+    from app.core.config import settings
+    from app.services import gov_tariffs, landed_cost
+
+    monkeypatch.setattr(settings, "enable_live_external_fetch", True)
+    monkeypatch.setattr(gov_tariffs, "fetch", lambda imp, exp, hs: gov_tariffs.GovObs(2026, "PREF", 0.0, 0.0, 0.0, "UK_TRADE_TARIFF", 4))
+    db = sessionmaker(bind=test_db_engine)()
+    db.info["allow_live_lane_lookup"] = True
+    try:
+        row = landed_cost._lane_preference(db, "VN", "GB", "640399")
+        assert (row.source_id, row.tariff_type, row.avg_pct) == ("UK_TRADE_TARIFF", "PREF", 0.0)
+        assert landed_cost._lane_preference(db, "VN", "GB", "640399").id == row.id  # cached, not refetched
+    finally:
+        db.close()
+
+
+def test_benchmark_freight_shows_a_quote_range_and_a_forwarder_quote_replaces_it(test_db_engine):
+    base = {"origin_country": "IN", "destination_country": "GB", "hs_code": "850152", "quantity": 100, "unit_factory_cost_usd": 100,
+            "unit_weight_kg": 10, "freight_mode": "SEA_LCL"}  # no seeded SEA_LCL lane, so the benchmark path runs
+    with TestClient(app) as client:
+        est = client.post("/v1/landed-cost/calculate", json=base).json()
+        assert any("benchmark estimate" in w and "between $" in w for w in est["warnings"])
+        quoted = client.post("/v1/landed-cost/calculate", json={**base, "international_freight_total_usd": 900}).json()
+        assert not any("benchmark estimate" in w for w in quoted["warnings"])
+
+
+def test_wits_reporter_codes_are_zero_padded():
+    from app.services import wits
+
+    assert wits.wits_code("AU", "36") == "036" and wits.wits_code("BR", "076") == "076" and wits.wits_code("AF", "4") == "004"
+    assert wits.wits_code("IN", "356") == "356" and wits.wits_code("US", "842") == "840"
+    assert wits.wits_code("CH", "757") == "756" and wits.wits_code("NO", "579") == "578"

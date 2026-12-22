@@ -1,13 +1,14 @@
 from datetime import date
 from sqlalchemy.orm import Session
 
-from app.db.models import Country, FreightLane, HSCode, TariffRate, TradeAgreement, TradeObservation
+from app.core.config import settings
+from app.db.models import Country, FreightLane, HSCode, MfnTariff, PreferentialTariff, TariffRate, TradeAgreement, TradeObservation
 from app.schemas.trade import (
     LandedCostLineItem,
     LandedCostRequest,
     LandedCostResponse,
 )
-from app.services.external_data import format_source_label, get_fx_multiplier, get_fx_timestamp
+from app.services.external_data import format_source_label, get_fx_multiplier, get_fx_timestamp, request_memo
 
 FREIGHT_USD_PER_KG_BY_DEST: dict[str, float] = {
     "AE": 0.22,
@@ -38,6 +39,54 @@ def _is_schedule_active_on(effective_from: str | None, effective_to: str | None,
     return True
 
 
+
+def _lane_preference(db: Session, origin: str, dest: str, hs_code: str) -> PreferentialTariff | None:
+    """Lane (importer, exporter, HS6) tariff from WITS, cached incl. 'no preference' outcomes."""
+    cached = (
+        db.query(PreferentialTariff)
+        .filter(PreferentialTariff.importer_iso2 == dest, PreferentialTariff.exporter_iso2 == origin,
+                PreferentialTariff.hs_code == hs_code)
+        .first()
+    )
+    # Live WITS lookups are for single-lane calculations only; bulk rankings (158+ markets) must stay offline.
+    if cached or not settings.enable_live_external_fetch or not db.info.get("allow_live_lane_lookup"):
+        return cached
+    from app.services import gov_tariffs, wits
+
+    # GB and US publish official preferential rates through keyless APIs; WITS has no recent preference data for them.
+    gov = gov_tariffs.fetch(dest, origin, hs_code) if dest in ("GB", "US") else None
+    if gov is not None:
+        row = PreferentialTariff(importer_iso2=dest, exporter_iso2=origin, hs_code=hs_code, year=gov.year, tariff_type=gov.tariff_type,
+                                 avg_pct=gov.avg, min_pct=gov.min, max_pct=gov.max, source_id=gov.source_id,
+                                 retrieved_at=date.today().isoformat())
+        db.add(row)
+        db.commit()
+        return row
+
+    imp = db.query(Country).filter(Country.iso2 == dest).first()
+    exp = db.query(Country).filter(Country.iso2 == origin).first()
+    if not imp or not exp or not imp.m49_code or not exp.m49_code:
+        return None
+    reporter = wits.EU_REPORTER if dest in wits.EU27 else wits.wits_code(dest, imp.m49_code)
+    partner = wits.EU_REPORTER if origin in wits.EU27 else wits.wits_code(origin, exp.m49_code)
+    try:
+        obs = [o for o in wits.fetch(reporter, partner, hs_code, "reported", start=2019, end=2023) if o.partner == partner]
+        obs.sort(key=lambda o: (o.tariff_type != "PREF", -o.year))  # a preferential observation wins over MFN
+    except Exception:
+        return None  # transient failure: do not cache, fall back to MFN this time
+    pref = obs[0] if obs else None
+    row = PreferentialTariff(
+        importer_iso2=dest, exporter_iso2=origin, hs_code=hs_code,
+        year=pref.year if pref else None,
+        tariff_type=pref.tariff_type if pref else "MFN",
+        avg_pct=pref.avg if pref else None, min_pct=pref.min if pref else None, max_pct=pref.max if pref else None,
+        retrieved_at=date.today().isoformat(),
+    )
+    db.add(row)
+    db.commit()
+    return row
+
+
 def resolve_effective_tariff_with_meta(
     db: Session,
     origin: str,
@@ -46,6 +95,19 @@ def resolve_effective_tariff_with_meta(
     apply_preferential_fta: bool,
 ) -> tuple[float, float, str | None, str | None, str, str, str, str, str, str]:
     """Return tariff rates + provenance enforcing active effective_from/effective_to windows."""
+    return request_memo(
+        db, ("tariff", origin.upper(), dest.upper(), hs_code, apply_preferential_fta),
+        lambda: _resolve_effective_tariff_with_meta(db, origin, dest, hs_code, apply_preferential_fta),
+    )
+
+
+def _resolve_effective_tariff_with_meta(
+    db: Session,
+    origin: str,
+    dest: str,
+    hs_code: str,
+    apply_preferential_fta: bool,
+) -> tuple[float, float, str | None, str | None, str, str, str, str, str, str]:
     today_iso = date.today().isoformat()
     candidates = (
         db.query(TariffRate)
@@ -63,6 +125,32 @@ def resolve_effective_tariff_with_meta(
         None,
     )
     if not tariff:
+        mfn_row = (
+            db.query(MfnTariff)
+            .filter(MfnTariff.importer_iso2 == dest.upper(), MfnTariff.hs_code == hs_code)
+            .first()
+        )
+        if mfn_row:
+            effective = mfn_row.avg_pct
+            agreement_name = agreement_status = None
+            eligibility = "mfn_applied_hs6_average"
+            if apply_preferential_fta:
+                pref = _lane_preference(db, origin.upper(), dest.upper(), hs_code)
+                if pref and pref.tariff_type == "PREF" and pref.avg_pct is not None and pref.avg_pct < effective:
+                    effective = pref.avg_pct
+                    agreement_name = {"UK_TRADE_TARIFF": "Preferential scheme (UK Global Tariff, gov.uk)",
+                                      "US_HTS_USITC": "Preferential programme (US HTS special column, USITC)"}.get(
+                        pref.source_id, "Preferential scheme (per WITS/TRAINS lane data)")
+                    agreement_status = "in_force"
+                    eligibility = "verify_origin_rule"
+            src = mfn_row.source_id
+            return (
+                round(mfn_row.avg_pct, 2), round(effective, 2), agreement_name, agreement_status, eligibility,
+                "official", src,
+                f"World Bank WITS/TRAINS applied tariff, HS6 simple average of national lines ({mfn_row.year}); "
+                f"range {mfn_row.min_pct if mfn_row.min_pct is not None else '?'}-{mfn_row.max_pct if mfn_row.max_pct is not None else '?'}%",
+                mfn_row.retrieved_at, str(mfn_row.year),
+            )
         dest_country = db.query(Country).filter(Country.iso2 == dest.upper()).first()
         fallback_mfn = dest_country.applied_tariff_mean_pct if dest_country else 5.0
         ret = dest_country.last_updated if dest_country else ""
@@ -128,13 +216,33 @@ def resolve_effective_tariff(
     return mfn, eff, ag_name, ag_status, elig
 
 
+def _origin_distance_scale(db: Session, origin: str, dest: str) -> float | None:
+    """Benchmark rates are per destination (calibrated on an India origin); scale by relative distance, bounded 0.4x to 2.5x."""
+    from app.db.models import Country
+    from app.services.routes_service import haversine_km
+
+    def coords(iso2: str):
+        c = request_memo(db, ("coords", iso2), lambda: db.query(Country).filter(Country.iso2 == iso2).first())
+        return (c.latitude, c.longitude) if c and c.latitude is not None and c.longitude is not None else None
+
+    if origin == "IN":
+        return 1.0
+    o, d, ref = coords(origin), coords(dest), coords("IN")
+    if not (o and d and ref):
+        return None
+    base = haversine_km(*ref, *d)
+    if base < 300:
+        return None
+    return max(0.4, min(2.5, haversine_km(*o, *d) / base))
+
+
 def calculate_landed_cost(db: Session, req: LandedCostRequest) -> LandedCostResponse:
     """Calculate landed cost across Incoterms 2020 with ICC 110% CIF insurance and VAT excluded from landed cost."""
     origin = req.origin_country.upper()
     dest = req.destination_country.upper()
 
-    dest_country = db.query(Country).filter(Country.iso2 == dest).first()
-    hs = db.query(HSCode).filter(HSCode.code == req.hs_code).first()
+    dest_country = request_memo(db, ("country", dest), lambda: db.query(Country).filter(Country.iso2 == dest).first())
+    hs = request_memo(db, ("hs", req.hs_code), lambda: db.query(HSCode).filter(HSCode.code == req.hs_code).first())
     obs = (
         db.query(TradeObservation)
         .filter(
@@ -167,14 +275,11 @@ def calculate_landed_cost(db: Session, req: LandedCostRequest) -> LandedCostResp
     docs_total = req.export_docs_total_usd if req.export_docs_total_usd is not None else 180.0
 
     # Lookup DB freight lane first, fallback to benchmark table
-    lane = (
-        db.query(FreightLane)
-        .filter(
-            FreightLane.origin_iso2 == origin,
-            FreightLane.destination_iso2 == dest,
-            FreightLane.mode == req.freight_mode,
-        )
-        .first()
+    lane = request_memo(
+        db, ("lane", origin, dest, req.freight_mode),
+        lambda: db.query(FreightLane)
+        .filter(FreightLane.origin_iso2 == origin, FreightLane.destination_iso2 == dest, FreightLane.mode == req.freight_mode)
+        .first(),
     )
     if lane:
         freight_rate = lane.rate_per_kg_usd
@@ -184,6 +289,15 @@ def calculate_landed_cost(db: Session, req: LandedCostRequest) -> LandedCostResp
     else:
         mode_mult = {"SEA_FCL": 1.0, "SEA_LCL": 1.25, "AIR": 4.8}[req.freight_mode]
         freight_rate = FREIGHT_USD_PER_KG_BY_DEST.get(dest, 0.45) * mode_mult
+        scale = _origin_distance_scale(db, origin, dest)
+        if scale is not None and abs(scale - 1.0) > 0.01:
+            freight_rate *= scale
+            warnings.append(
+                f"Freight estimated from the benchmark for {dest}, scaled x{scale:.2f} for the {origin}→{dest} distance "
+                f"relative to the India→{dest} lane the benchmark reflects. Get a forwarder quote before committing."
+            )
+        elif scale is None and origin != "IN":
+            warnings.append(f"Freight benchmark for {dest} reflects an India origin and could not be adjusted for {origin} (no coordinates). Treat as rough.")
         min_freight = 350.0
         freight_src_id = "TRADEBRIDGE_FREIGHT_BENCHMARK"
         freight_date = ""
@@ -194,6 +308,13 @@ def calculate_landed_cost(db: Session, req: LandedCostRequest) -> LandedCostResp
         else round(max(min_freight, total_weight_kg * freight_rate), 2)
     )
     intl_freight_total = round(base_intl_freight * (1.0 + req.freight_sensitivity_pct / 100.0), 2)
+    if req.international_freight_total_usd is None:
+        band = 0.25 if req.freight_mode == "AIR" else 0.35  # spot freight swings widely; there is no free live rate index
+        warnings.append(
+            f"International freight is a benchmark estimate (${intl_freight_total:,.0f}); real quotes for this lane commonly fall "
+            f"between ${intl_freight_total * (1 - band):,.0f} and ${intl_freight_total * (1 + band):,.0f}. Enter your forwarder's quote "
+            f"in 'International freight total' to replace it."
+        )
 
     fob_total = product_total + packaging_total + inland_total + docs_total
     cfr_total = fob_total + intl_freight_total
@@ -265,6 +386,32 @@ def calculate_landed_cost(db: Session, req: LandedCostRequest) -> LandedCostResp
         if req.destination_clearance_total_usd is not None
         else round(max(220.0, cif_total * 0.015), 2)
     )
+
+    estimated = []
+    if req.international_freight_total_usd is None:
+        estimated.append("international freight" + (" (lane rate from DB)" if lane else " (generic benchmark per kg, NOT a carrier quote)"))
+    if req.export_packaging_total_usd is None:
+        estimated.append("export packaging (3% of goods value)")
+    if req.inland_freight_total_usd is None:
+        estimated.append("origin inland freight")
+    if req.export_docs_total_usd is None:
+        estimated.append("export documentation (flat $180)")
+    if req.destination_clearance_total_usd is None:
+        estimated.append("destination clearance (1.5% of CIF, min $220)")
+    if estimated:
+        warnings.append(
+            "Estimated, not quoted: " + "; ".join(estimated) + ". Enter your forwarder/broker quotes to replace these before committing to a price."
+        )
+
+    if req.apply_preferential_fta and not ag_name:
+        from app.db.models import PreferentialPartner
+
+        covered = request_memo(db, ("pref-cov", dest), lambda: db.query(PreferentialPartner.importer_iso2).filter(PreferentialPartner.importer_iso2 == dest).first() is not None)
+        if not covered:
+            warnings.append(
+                f"No preferential-tariff data on file for {dest}. The duty shown is the standard (MFN) rate; if a trade agreement between "
+                f"{origin} and {dest} applies, the real duty may be lower. Ask your customs broker for the preferential rate and certificate-of-origin rules."
+            )
 
     # Recoverable import VAT is a cash-flow item, NEVER added into total_landed_cost_usd
     recoverable_vat_total = round((cif_total + customs_duty_total) * (vat_pct / 100.0), 2)

@@ -4,7 +4,7 @@ import React, { createContext, Suspense, useContext, useEffect, useState } from 
 import { QueryClient, QueryClientProvider, useMutation, useQuery } from "@tanstack/react-query";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { ToastProvider } from "@/components/ui/Toast";
-import { api, setActorContext, setBearerToken } from "@/lib/api";
+import { api, getStoredBearerToken, SESSION_EXPIRED_EVENT, setActorContext, setBearerToken } from "@/lib/api";
 import type { AuthSessionUser, FinancialPerspective, OrganizationSummary } from "@/lib/types";
 
 export type ThemeMode = "light" | "dark";
@@ -31,11 +31,17 @@ interface WorkspaceState {
   openCountryDrawer: (iso2: string) => void;
   closeCountryDrawer: () => void;
   authUser: AuthSessionUser | null;
+  /** True with a signed-in account, or in local dev-auth mode (NEXT_PUBLIC_DEV_AUTH=1). */
+  isAuthenticated: boolean;
   loginWithAccount: (email: string, password: string) => Promise<AuthSessionUser>;
+  registerWithAccount: (payload: Parameters<typeof api.registerAccount>[0]) => Promise<AuthSessionUser>;
+  acceptInvitation: (payload: Parameters<typeof api.acceptInvitation>[0]) => Promise<AuthSessionUser>;
   logoutAccount: () => void;
 }
 
 const WorkspaceContext = createContext<WorkspaceState | null>(null);
+
+const DEV_AUTH = process.env.NEXT_PUBLIC_DEV_AUTH === "1";
 
 function WorkspaceProviderInner({ children }: { children: React.ReactNode }) {
   const router = useRouter();
@@ -64,6 +70,7 @@ function WorkspaceProviderInner({ children }: { children: React.ReactNode }) {
   const prefQuery = useQuery({
     queryKey: ["user-preferences", actorOrg],
     queryFn: api.getPreferences,
+    enabled: Boolean(authUser) || DEV_AUTH,
   });
 
   const prefMutation = useMutation({
@@ -74,7 +81,7 @@ function WorkspaceProviderInner({ children }: { children: React.ReactNode }) {
   const activeAccent: AccentName = prefQuery.data?.accent ?? accent;
 
   useEffect(() => {
-    if (authUser) return;
+    if (authUser || !DEV_AUTH) return;
     const [orgId, role] = actorOrg.split("|");
     if (orgId && role) {
       setActorContext(orgId, role);
@@ -116,6 +123,52 @@ function WorkspaceProviderInner({ children }: { children: React.ReactNode }) {
     }
     router.replace(`${pathname}?${params.toString()}`, { scroll: false });
   };
+
+  const startSession = (res: Awaited<ReturnType<typeof api.loginAccount>>) => {
+    setAuthUser(res.user);
+    setActorContext(res.user.org_id, res.user.role, res.user.id);
+    setBearerToken(res.access_token);
+    const nextOrgVal = `${res.user.org_id}|${res.user.role}`;
+    setActorOrgState(nextOrgVal);
+    const mappedRole: FinancialPerspective = res.user.role === "importer" ? "importer" : "exporter";
+    setPerspectiveState(mappedRole);
+    syncUrl({ org: nextOrgVal, role: mappedRole });
+    return res.user;
+  };
+
+  // Restore the session after a reload, keep it fresh, and sign out cleanly when the server rejects the token.
+  const startSessionRef = React.useRef(startSession);
+  useEffect(() => {
+    startSessionRef.current = startSession;
+  });
+  useEffect(() => {
+    if (DEV_AUTH) return;
+    const stored = getStoredBearerToken();
+    if (stored) {
+      setBearerToken(stored);
+      api
+        .refreshSession()
+        .then((res) => startSessionRef.current(res))
+        .catch(() => setBearerToken(null));
+    }
+    const onExpired = () => {
+      setAuthUser(null);
+      setBearerToken(null);
+    };
+    window.addEventListener(SESSION_EXPIRED_EVENT, onExpired);
+    return () => window.removeEventListener(SESSION_EXPIRED_EVENT, onExpired);
+  }, []);
+
+  useEffect(() => {
+    if (!authUser || DEV_AUTH) return;
+    const id = window.setInterval(() => {
+      api
+        .refreshSession()
+        .then((res) => setBearerToken(res.access_token))
+        .catch(() => undefined);
+    }, 40 * 60 * 1000); // tokens last 60 minutes
+    return () => window.clearInterval(id);
+  }, [authUser]);
 
   const setHsCode = (v: string) => {
     setHsCodeState(v);
@@ -212,20 +265,12 @@ function WorkspaceProviderInner({ children }: { children: React.ReactNode }) {
         openCountryDrawer: (iso2) => setDrawerCountryIso(iso2.toUpperCase()),
         closeCountryDrawer: () => setDrawerCountryIso(null),
         authUser,
-        loginWithAccount: async (email, password) => {
-          const res = await api.loginAccount({ email, password });
-          setAuthUser(res.user);
-          setActorContext(res.user.org_id, res.user.role, res.user.id);
-          setBearerToken(res.access_token);
-          const nextOrgVal = `${res.user.org_id}|${res.user.role}`;
-          setActorOrgState(nextOrgVal);
-          const mappedRole: FinancialPerspective =
-            res.user.role === "importer" ? "importer" : "exporter";
-          setPerspectiveState(mappedRole);
-          syncUrl({ org: nextOrgVal, role: mappedRole });
-          return res.user;
-        },
+        isAuthenticated: Boolean(authUser) || DEV_AUTH,
+        loginWithAccount: async (email, password) => startSession(await api.loginAccount({ email, password })),
+        registerWithAccount: async (payload) => startSession(await api.registerAccount(payload)),
+        acceptInvitation: async (payload) => startSession(await api.acceptInvitation(payload)),
         logoutAccount: () => {
+          void api.logoutSession().catch(() => undefined); // revoke server-side, then clear locally
           setAuthUser(null);
           setBearerToken(null);
         },

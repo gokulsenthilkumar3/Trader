@@ -172,7 +172,18 @@ export interface OpportunitySignal {
   severity: "positive" | "caution" | "risk";
 }
 
+export interface RestrictionNotice {
+  level: "embargo" | "sectoral" | "targeted";
+  regimes: string[];
+  summary: string;
+  sources: string[];
+}
+
 export interface MarketOpportunityResult {
+  origin_import_value_usd?: number | null;
+  origin_share_pct?: number | null;
+  origin_trade_status?: "reported" | "no_reported_trade" | "not_available";
+  restriction?: RestrictionNotice | null;
   country_iso2: string;
   country_iso3: string;
   country_name: string;
@@ -235,7 +246,15 @@ export interface OpportunitySearchResponse {
     active_fta_count: number;
     pending_fta_count: number;
     high_vol_low_comp_count: number;
-    best_margin_pct: number;
+    best_margin_pct: number | null;
+    cost_basis?: "user_input" | "comtrade_origin_export_unit_value" | "missing";
+    cost_unit_usd?: number | null;
+    cost_warning?: string | null;
+    benchmark_note?: string;
+    origin_data_state?: "loading" | "complete" | "disabled" | "no_data";
+    origin_data_note?: string;
+    excluded_restricted_countries?: string[];
+    origin_restriction?: RestrictionNotice | null;
     top_country: string | null;
     top_country_flag: string | null;
     top_country_iso2: string | null;
@@ -455,6 +474,7 @@ export interface MarketplaceListingItem {
   buyer_countries: string[];
   certifications: string[];
   status: string;
+  is_demo?: boolean;
 }
 
 // Cleaned types file without unused aliases
@@ -496,6 +516,7 @@ export interface QuotationItem {
   supplier_company_id: string;
   supplier_name: string;
   quoted_unit_price_usd: number;
+  valid_until?: string | null;
   incoterm: IncotermType;
   lead_time_days: number;
   notes: string;
@@ -518,6 +539,10 @@ export interface MatchCandidate {
 
 export interface TradeOrderItem {
   id: string;
+  payment_status?: "unpaid" | "declared" | "part_paid" | "paid";
+  payment_reference?: string;
+  payment_declared_usd?: number;
+  payment_received_usd?: number;
   rfq_id: string | null;
   buyer_company_id: string;
   buyer_name: string;
@@ -820,6 +845,20 @@ export interface AuthSessionUser {
   role: string;
 }
 
+export interface AccountStatus {
+  user_id: string;
+  org_id: string;
+  role: string;
+  auth_mode: string;
+  email: string | null;
+  full_name: string | null;
+  email_verified: boolean;
+  company_name: string | null;
+  company_country: string | null;
+  verification_status: string | null;
+  can_transact: boolean;
+}
+
 export interface AuthLoginResponse {
   access_token: string;
   token_type: string;
@@ -857,4 +896,64 @@ export interface QuoteAcceptResponse {
   status: string;
   total_contract_value_usd: number;
   webhook_deliveries: Record<string, unknown>[];
+}
+
+
+export interface AlertRuleItem {
+  id: string;
+  name: string;
+  kind: "tariff_below" | "tariff_above" | "market_import_above" | "restriction_change";
+  description: string;
+  hs_code: string | null;
+  origin_iso2: string | null;
+  destination_iso2: string;
+  threshold: number | null;
+  channel: "in_app" | "email";
+  is_active: boolean;
+  triggered: boolean;
+  current_value: number | string | null;
+  detail: string | null;
+  checked_at: string | null;
+}
+
+export interface TradeOutlook {
+  hs_code: string;
+  destination: string;
+  history: { year: number; value_usd: number; weight_kg: number }[];
+  projection: { year: number; value_usd: number; low_usd: number; high_usd: number }[];
+  projection_method: string | null;
+  projection_confidence: "none" | "low" | "medium";
+  top_suppliers: { iso2: string; name: string; flag: string; value_usd: number; share_pct: number }[];
+  source: string;
+}
+
+export interface KybSnapshot {
+  company_id: string;
+  company_name: string;
+  country_iso2: string;
+  status: string;
+  documents: { id: string; category: string; filename: string; size_bytes: number; sha256: string }[];
+  required: string[];
+  last_decision: { outcome: string; note: string; at: string } | null;
+  valid_until?: string | null;
+  expired?: boolean;
+  sanctions_hits?: { listed_name: string; list: string; programs: string; score: number; exact: boolean }[];
+  sanctions_note?: string;
+  screening_active?: boolean;
+}
+
+export interface RouteOptions {
+  origin: { iso2: string; name: string; landlocked: boolean };
+  destination: { iso2: string; name: string; landlocked: boolean };
+  great_circle_km: number;
+  options: {
+    mode: string;
+    label: string;
+    available: boolean;
+    distance_km: number | null;
+    transit_days: { min: number; max: number } | null;
+    notes: string[];
+    benchmark: { rate_per_kg_usd: number; min_charge_usd: number; source: string } | null;
+  }[];
+  method: string;
 }

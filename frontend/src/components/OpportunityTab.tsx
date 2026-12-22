@@ -4,10 +4,12 @@ import React, { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { EChartBox } from "@/components/EChartBox";
+import { OutlookPanel } from "@/components/OutlookPanel";
 import { useWorkspace } from "@/components/Providers";
 import {
   Badge,
   Button,
+  inputClass,
   DataColumn,
   DataTable,
   EmptyState,
@@ -135,7 +137,15 @@ function HeroMarketCard({
             <span>Vol #{market.volume_rank || "—"}</span>
             {isPrimaryBenchmark && <Badge tone="blue">US Benchmark</Badge>}
             {market.high_volume_low_competition && <Badge tone="positive">High-Vol Low-Comp</Badge>}
+            {market.origin_trade_status === "reported" && market.origin_share_pct != null && (
+              <Badge tone="positive">Your share {market.origin_share_pct.toFixed(1)}%</Badge>
+            )}
+            {market.origin_trade_status === "no_reported_trade" && <Badge tone="blue">Under $100k from you</Badge>}
+            {market.restriction && <Badge tone="risk">{market.restriction.level} restrictions</Badge>}
           </div>
+          {market.restriction && (
+            <div className="mt-1.5 text-[11px] text-[var(--bad)]">{market.restriction.summary}</div>
+          )}
         </div>
 
         <div className="relative flex h-12 w-12 shrink-0 items-center justify-center">
@@ -233,6 +243,42 @@ export function OpportunityTab({
   const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
   const [heatmapScale, setHeatmapScale] = useState<string>("teal_amber");
   const [compareIds, setCompareIds] = useState<string[]>([]);
+  // "Your numbers": drafts are edited freely, and only sent to the server when the user presses Apply.
+  type Numbers = { cost: string; per: "kg" | "unit"; weight: string; minMarketM: string; outlier: string };
+  const NUMBERS_DEFAULT: Numbers = { cost: "", per: "kg", weight: "", minMarketM: "0.25", outlier: "4" };
+  const [draft, setDraft] = useState<Numbers>(NUMBERS_DEFAULT);
+  const [applied, setApplied] = useState<Numbers>(NUMBERS_DEFAULT);
+  const NUMBERS_KEY = "tb.opportunity.numbers";
+  useEffect(() => {
+    // Restore after mount (deferred: it reacts to browser storage, it is not state derived during render).
+    const t = window.setTimeout(() => {
+      try {
+        const saved = JSON.parse(window.localStorage.getItem(NUMBERS_KEY) ?? "null") as Numbers | null;
+        if (saved && typeof saved.cost === "string" && typeof saved.minMarketM === "string") {
+          setDraft(saved);
+          setApplied(saved);
+        }
+      } catch {
+        /* ignore corrupt storage */
+      }
+    }, 0);
+    return () => window.clearTimeout(t);
+  }, []);
+  const costNum = Number(applied.cost);
+  const hasCost = applied.cost.trim() !== "" && Number.isFinite(costNum) && costNum > 0;
+  const weightNum = applied.per === "kg" ? 1 : Number(applied.weight);
+  const numbersPayload = {
+    exporter_unit_price_usd: hasCost ? costNum : undefined,
+    unit_weight_kg: hasCost && Number.isFinite(weightNum) && weightNum > 0 ? weightNum : undefined,
+    min_market_import_usd: Math.max(0, Number(applied.minMarketM) || 0) * 1_000_000,
+    price_outlier_factor: Math.min(100, Math.max(1.5, Number(applied.outlier) || 4)),
+  };
+  const draftCostNum = Number(draft.cost);
+  const draftValid =
+    (draft.cost.trim() === "" || (Number.isFinite(draftCostNum) && draftCostNum > 0)) &&
+    (draft.cost.trim() === "" || draft.per === "kg" || (Number(draft.weight) > 0 && Number.isFinite(Number(draft.weight)))) &&
+    Number(draft.minMarketM) >= 0 &&
+    Number(draft.outlier) >= 1.5;
 
   const filterKey = `${hsCode}|${originCountry}|${perspective}|${ftaOnly}|${debouncedSearch}|${volumeFocus}|${JSON.stringify(weights)}`;
   const [pageState, setPageState] = useState({ key: "", page: 1 });
@@ -273,9 +319,11 @@ export function OpportunityTab({
       sortKey,
       sortDir,
       page,
+      applied,
     ],
     queryFn: () =>
       api.searchOpportunities({
+        ...numbersPayload,
         origin_country: originCountry,
         hs_code: hsCode,
         quantity: 1000,
@@ -290,12 +338,14 @@ export function OpportunityTab({
         weights: showSliders ? weights : undefined,
         volume_focus: volumeFocus,
       }),
+    refetchInterval: (q) => (q.state.data?.summary?.origin_data_state === "loading" ? 6000 : false),
   });
 
   const allMarketsQuery = useQuery({
-    queryKey: ["opportunities-all", originCountry, hsCode, perspective, volumeFocus],
+    queryKey: ["opportunities-all", originCountry, hsCode, perspective, volumeFocus, applied],
     queryFn: () =>
       api.searchOpportunities({
+        ...numbersPayload,
         origin_country: originCountry,
         hs_code: hsCode,
         quantity: 1000,
@@ -756,12 +806,39 @@ export function OpportunityTab({
 
         <div className="stat-card p-5">
           <div className="text-[12px] font-medium text-[var(--muted)]">Best modeled margin</div>
-          <div className="hero-metric mt-1.5 font-semibold text-[var(--good)]">
-            {animatedBestMargin.toFixed(1)}%
-          </div>
+          {summary?.best_margin_pct == null ? (
+            <div className="hero-metric mt-1.5 font-semibold text-[var(--muted)]">—</div>
+          ) : (
+            <div className="hero-metric mt-1.5 font-semibold text-[var(--good)]">
+              {animatedBestMargin.toFixed(1)}%
+            </div>
+          )}
           <div className="mt-1.5 text-[12px] text-[var(--muted)]">
-            After freight, duty &amp; CBAM ({perspective.replace(/_/g, " ")})
+            {summary?.best_margin_pct == null
+              ? "Enter your unit cost to see margin"
+              : `After freight, duty & CBAM (${perspective.replace(/_/g, " ")})`}
           </div>
+          {summary?.origin_data_note && (
+            <div className="mt-2 text-[11px] text-[var(--brand)]">{summary.origin_data_note}</div>
+          )}
+          {summary?.origin_restriction && (
+            <div className="mt-2 rounded-lg border border-red-300/60 bg-red-50 p-2 text-[11px] text-red-900">
+              Your origin country is under {summary.origin_restriction.level} restrictions: {summary.origin_restriction.summary}
+            </div>
+          )}
+          {!!summary?.excluded_restricted_countries?.length && (
+            <div className="mt-2 text-[11px] text-[var(--muted)]">
+              Hidden (embargoed, not tradable): {summary.excluded_restricted_countries.join(", ")}.
+            </div>
+          )}
+          {summary?.benchmark_note && (
+            <div className="mt-2 text-[11px] text-[var(--muted)]">{summary.benchmark_note}</div>
+          )}
+          {summary?.cost_warning && (
+            <div className="mt-2 rounded-lg border border-amber-300/60 bg-amber-50 p-2 text-[11px] text-amber-900">
+              {summary.cost_warning}
+            </div>
+          )}
         </div>
 
         <div className="stat-card p-5">
@@ -812,6 +889,8 @@ export function OpportunityTab({
           </div>
         </div>
       )}
+
+      <OutlookPanel hsCode={hsCode} destination={destCountry} currency={currency} />
 
       {/* Sell-to-Any-Country Verdict & Next-Best-Actions */}
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
@@ -1061,6 +1140,101 @@ export function OpportunityTab({
           </div>
         }
       >
+        <form
+          className="mb-5 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/50 p-4"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (draftValid) {
+              setApplied(draft);
+              try {
+                window.localStorage.setItem(NUMBERS_KEY, JSON.stringify(draft));
+              } catch {
+                /* storage full or blocked: the numbers still apply for this visit */
+              }
+            }
+          }}
+        >
+          <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
+            <div className="text-[13px] font-semibold text-[var(--ink)]">Your numbers</div>
+            <div className="text-[11px] text-[var(--muted)]">
+              {hasCost
+                ? `Margins use your cost of $${costNum.toLocaleString()} per ${applied.per === "kg" ? "kg" : `unit (${weightNum} kg)`}.`
+                : "No cost entered: margins are hidden, or use the origin's own export price as a labelled proxy."}
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-6">
+            <label className="col-span-2 space-y-1 text-[12px] sm:col-span-2">
+              <span className="text-[var(--muted)]">Your cost (USD)</span>
+              <div className="flex gap-2">
+                <input
+                  inputMode="decimal"
+                  value={draft.cost}
+                  placeholder="e.g. 12.50"
+                  onChange={(e) => setDraft({ ...draft, cost: e.target.value })}
+                  className={inputClass}
+                />
+                <select
+                  value={draft.per}
+                  onChange={(e) => setDraft({ ...draft, per: e.target.value as "kg" | "unit" })}
+                  className={inputClass}
+                  aria-label="Cost basis"
+                >
+                  <option value="kg">per kg</option>
+                  <option value="unit">per unit</option>
+                </select>
+              </div>
+            </label>
+            <label className="space-y-1 text-[12px]">
+              <span className="text-[var(--muted)]">Unit weight (kg)</span>
+              <input
+                inputMode="decimal"
+                disabled={draft.per === "kg"}
+                value={draft.per === "kg" ? "1" : draft.weight}
+                onChange={(e) => setDraft({ ...draft, weight: e.target.value })}
+                className={inputClass}
+              />
+            </label>
+            <label className="space-y-1 text-[12px]">
+              <span className="text-[var(--muted)]">Min market size (USD m)</span>
+              <input
+                inputMode="decimal"
+                value={draft.minMarketM}
+                onChange={(e) => setDraft({ ...draft, minMarketM: e.target.value })}
+                className={inputClass}
+              />
+            </label>
+            <label className="space-y-1 text-[12px]">
+              <span className="text-[var(--muted)]">Price outlier ×</span>
+              <input
+                inputMode="decimal"
+                value={draft.outlier}
+                onChange={(e) => setDraft({ ...draft, outlier: e.target.value })}
+                className={inputClass}
+              />
+            </label>
+            <div className="flex items-end gap-2">
+              <Button type="submit" size="sm" variant="primary" disabled={!draftValid}>
+                Apply
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={() => {
+                  setDraft(NUMBERS_DEFAULT);
+                  setApplied(NUMBERS_DEFAULT);
+                  try {
+                    window.localStorage.removeItem(NUMBERS_KEY);
+                  } catch {
+                    /* ignore */
+                  }
+                }}
+              >
+                Reset
+              </Button>
+            </div>
+          </div>
+        </form>
         {showSliders && (
           <div className="mb-5 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/50 p-4">
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">

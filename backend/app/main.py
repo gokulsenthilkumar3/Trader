@@ -7,6 +7,7 @@ import uuid
 
 from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from fastapi.responses import PlainTextResponse
 from sqlalchemy import func, text
 from sqlalchemy.orm import Session
@@ -33,7 +34,7 @@ from app.services.storage_service import storage_health
 
 logger = logging.getLogger("tradebridge.api")
 
-rate_limiter = InMemoryRateLimiter(max_per_minute=settings.rate_limit_per_minute)
+rate_limiter = InMemoryRateLimiter(max_per_minute=settings.rate_limit_per_minute, heavy_per_minute=max(10, settings.rate_limit_per_minute // 4))
 
 
 async def _background_prefetch_worker() -> None:
@@ -56,6 +57,7 @@ async def _background_prefetch_worker() -> None:
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     """Ensure schema tables exist on startup using only live database records."""
+    settings.assert_auth_config_safe()
     Base.metadata.create_all(bind=engine)
     prefetch_task = asyncio.create_task(_background_prefetch_worker())
     try:
@@ -83,7 +85,10 @@ app.add_middleware(
 async def security_and_rate_limit_middleware(request: Request, call_next):
     request_id = request.headers.get("X-Request-Id") or uuid.uuid4().hex[:12]
     t0 = time.perf_counter()
-    rate_limiter.check(request)
+    wait = rate_limiter.check(request)
+    if wait is not None:
+        return JSONResponse(status_code=429, headers={"Retry-After": str(wait)},
+                            content={"detail": f"Too many requests. Please wait {wait} seconds and try again."})
     response = await call_next(request)
     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
     metrics_registry.record_request(request.method, request.url.path, response.status_code, elapsed_ms)

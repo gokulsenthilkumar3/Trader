@@ -2,6 +2,9 @@
 
 import React, { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { AlertsPanel } from "@/components/AlertsPanel";
+import { TeamPanel } from "@/components/TeamPanel";
+import { KybPanel } from "@/components/KybPanel";
 import { AppShell } from "@/components/AppShell";
 import { useWorkspace } from "@/components/Providers";
 import {
@@ -36,7 +39,7 @@ import {
 type IntKind = "api_key" | "webhook" | "scheduled_report" | "google_sheets" | "outlook";
 
 export default function IntegrationsPage() {
-  const { hsCode, originCountry, currency } = useWorkspace();
+  const { hsCode, originCountry, currency, isAuthenticated } = useWorkspace();
   const queryClient = useQueryClient();
   const { toast } = useToast();
 
@@ -49,6 +52,7 @@ export default function IntegrationsPage() {
   const integrationsQuery = useQuery({
     queryKey: ["integrations"],
     queryFn: api.listIntegrations,
+    enabled: isAuthenticated,
   });
 
   const readinessQuery = useQuery({
@@ -60,6 +64,7 @@ export default function IntegrationsPage() {
   const jobsQuery = useQuery({
     queryKey: ["ingestion-jobs"],
     queryFn: api.listIngestionJobs,
+    enabled: isAuthenticated,
     refetchInterval: 10_000,
   });
 
@@ -71,11 +76,13 @@ export default function IntegrationsPage() {
   const deliveriesQuery = useQuery({
     queryKey: ["webhook-deliveries"],
     queryFn: api.listWebhookDeliveries,
+    enabled: isAuthenticated,
   });
 
   const auditLogsQuery = useQuery({
     queryKey: ["audit-logs"],
     queryFn: api.listAuditLogs,
+    enabled: isAuthenticated,
   });
 
   const enqueueJobMutation = useMutation({
@@ -179,6 +186,9 @@ export default function IntegrationsPage() {
       activeSection="integrations"
     >
       <div className="space-y-6 page-enter">
+        <AlertsPanel />
+        <KybPanel />
+        <TeamPanel />
         {/* Direct Multi-Format Export Center */}
         <Panel
           title="Multi-format export hub"

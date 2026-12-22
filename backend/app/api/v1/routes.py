@@ -1,9 +1,10 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import math
 import secrets
+import time
 import uuid
-from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Header, HTTPException, Query, Request, UploadFile
 from fastapi.responses import Response
 from sqlalchemy import func
 from sqlalchemy.orm import Session
@@ -13,6 +14,12 @@ from app.core.security import (
     ActorContext,
     assert_org_access,
     create_access_token,
+    make_purpose_token,
+    make_invite_token,
+    read_invite_token,
+    verify_purpose_token,
+    send_email,
+    login_throttle,
     get_actor_context,
     hash_password,
     verify_password,
@@ -20,6 +27,9 @@ from app.core.security import (
 )
 from app.db.database import get_db
 from app.db.models import (
+    AlertRule,
+    Notification,
+    SanctionsEntry,
     AuditLog,
     Company,
     Country,
@@ -46,10 +56,22 @@ from app.db.models import (
     WebhookDelivery,
 )
 from app.schemas.trade import (
+    AlertCreateRequest,
+    PasswordChangeRequest,
+    PasswordResetConfirm,
+    PasswordResetRequest,
+    TokenOnly,
     AdvisorQueryRequest,
     AdvisorQueryResponse,
     AuthLoginRequest,
     AuthRegisterRequest,
+    InviteRequest,
+    OrderReasonRequest,
+    PaymentConfirmRequest,
+    PaymentDeclareRequest,
+    OrderResolveRequest,
+    KybDecisionRequest,
+    AcceptInviteRequest,
     CompanyCreateRequest,
     CompanyProfile,
     CompetitorExporterRow,
@@ -130,14 +152,23 @@ router = APIRouter()
 
 
 @router.get("/auth/me", tags=["Security & Auth"])
-def get_authenticated_actor(actor: ActorContext = Depends(get_actor_context)):
-    """Return resolved organization/role identity and active auth mode."""
+def get_authenticated_actor(actor: ActorContext = Depends(get_actor_context), db: Session = Depends(get_db)):
+    """Return resolved organization/role identity, onboarding status and active auth mode."""
+    user = db.query(OrganizationUser).filter(OrganizationUser.id == actor.user_id).first()
+    company = db.query(Company).filter(Company.id == actor.org_id).first()
     return {
         "user_id": actor.user_id,
         "org_id": actor.org_id,
         "role": actor.role,
         "auth_method": actor.auth_method,
         "auth_mode": settings.auth_mode,
+        "email": user.email if user else None,
+        "full_name": user.full_name if user else None,
+        "email_verified": bool(user and user.email_verified_at),
+        "company_name": company.name if company else None,
+        "company_country": company.country_iso2 if company else None,
+        "verification_status": company.verification_status if company else None,
+        "can_transact": bool(company and company.verification_status == "verified_kyb" and not kyb_expired(company)) or actor.role == "admin",
     }
 
 
@@ -158,13 +189,16 @@ def issue_dev_jwt_token(
 
 
 @router.post("/auth/login", tags=["Security & Auth"])
-def login_account(req: AuthLoginRequest, db: Session = Depends(get_db)):
+def login_account(req: AuthLoginRequest, request: Request, db: Session = Depends(get_db)):
     """Authenticate an organization user via PBKDF2 password check and issue a verified Bearer JWT."""
     email_norm = req.email.strip().lower()
+    login_throttle.check(email_norm, request)
     user = db.query(OrganizationUser).filter(OrganizationUser.email == email_norm).first()
     if not user or not user.is_active or not verify_password(req.password, user.password_hash):
+        login_throttle.record_failure(email_norm, request)
         raise HTTPException(status_code=401, detail="Invalid email or password.")
-    token = create_access_token(user_id=user.id, org_id=user.org_id, role=user.role)
+    login_throttle.reset(email_norm, request)
+    token = create_access_token(user_id=user.id, org_id=user.org_id, role=user.role, token_version=user.token_version or 0)
     actor = ActorContext(user_id=user.id, org_id=user.org_id, role=user.role, auth_method="password_jwt")
     write_audit_log(db, actor, "LOGIN_SUCCESS", "organization_user", user.id, {"email": email_norm})
     db.commit()
@@ -181,6 +215,126 @@ def login_account(req: AuthLoginRequest, db: Session = Depends(get_db)):
     }
 
 
+def kyb_expired(company: Company) -> bool:
+    until = company.kyb_valid_until
+    if not until:
+        return False
+    if until.tzinfo is None:
+        until = until.replace(tzinfo=timezone.utc)
+    return until < datetime.now(timezone.utc)
+
+
+def notify(db: Session, org_id: str | None, kind: str, title: str, body: str = "", link: str = "") -> None:
+    """Queue an in-app notice for an organization. Added to the caller's transaction, so it commits with the change."""
+    if org_id:
+        db.add(Notification(id=f"ntf_{uuid.uuid4().hex[:10]}", org_id=org_id, kind=kind, title=title[:200], body=body[:600], link=link[:200]))
+
+
+@router.get("/notifications", tags=["Security & Auth"])
+def list_notifications(db: Session = Depends(get_db), actor: ActorContext = Depends(get_actor_context)):
+    rows = (db.query(Notification).filter(Notification.org_id == actor.org_id).order_by(Notification.created_at.desc()).limit(50).all())
+    unread = db.query(Notification).filter(Notification.org_id == actor.org_id, Notification.read_at.is_(None)).count()
+    return {"unread": unread, "items": [{"id": n.id, "kind": n.kind, "title": n.title, "body": n.body, "link": n.link,
+                                         "created_at": n.created_at.isoformat(), "read": n.read_at is not None} for n in rows]}
+
+
+@router.post("/notifications/read-all", tags=["Security & Auth"])
+def mark_notifications_read(db: Session = Depends(get_db), actor: ActorContext = Depends(get_actor_context)):
+    n = (db.query(Notification).filter(Notification.org_id == actor.org_id, Notification.read_at.is_(None))
+         .update({"read_at": datetime.now(timezone.utc)}))
+    db.commit()
+    return {"marked": n}
+
+
+def _is_org_owner(db: Session, actor: ActorContext) -> bool:
+    """The organization's first account (its creator) or a platform admin may manage the team."""
+    if actor.role == "admin":
+        return True
+    first = (db.query(OrganizationUser).filter(OrganizationUser.org_id == actor.org_id, OrganizationUser.is_active.is_(True))
+             .order_by(OrganizationUser.created_at.asc(), OrganizationUser.id.asc()).first())
+    return bool(first and first.id == actor.user_id)
+
+
+@router.get("/team", tags=["Security & Auth"])
+def list_team(db: Session = Depends(get_db), actor: ActorContext = Depends(get_actor_context)):
+    members = (db.query(OrganizationUser).filter(OrganizationUser.org_id == actor.org_id)
+               .order_by(OrganizationUser.created_at.asc()).all())
+    return [{"id": m.id, "email": m.email, "full_name": m.full_name, "role": m.role, "is_active": m.is_active,
+             "email_verified": m.email_verified_at is not None} for m in members]
+
+
+@router.post("/team/invitations", tags=["Security & Auth"])
+def invite_teammate(req: InviteRequest, db: Session = Depends(get_db), actor: ActorContext = Depends(get_actor_context)):
+    if not _is_org_owner(db, actor):
+        raise HTTPException(status_code=403, detail="Only the organization owner can invite teammates.")
+    email = req.email.strip().lower()
+    existing = db.query(OrganizationUser).filter(OrganizationUser.email == email).first()
+    if existing and (existing.is_active or existing.org_id != actor.org_id):
+        raise HTTPException(status_code=409, detail="That email already has a TradeBridge account.")
+    org = db.query(Company).filter(Company.id == actor.org_id).first()
+    token = make_invite_token(actor.org_id, email)
+    link = f"{settings.public_web_url}/#accept_invite={token}"
+    sent = send_email(email, f"You are invited to join {org.name if org else 'a company'} on TradeBridge",
+                      f"You have been invited to join {org.name if org else 'a company'} on TradeBridge. "
+                      f"Accept within 7 days: {link}")
+    write_audit_log(db, actor, "INVITE_TEAMMATE", "organization_user", email, {"org_id": actor.org_id})
+    db.commit()
+    return {"invited": email, "email_sent": sent, "expires_in_days": 7,
+            **({"dev_link": link} if settings.auth_mode != "jwt_strict" and not sent else {})}
+
+
+@router.post("/auth/accept-invitation", tags=["Security & Auth"])
+def accept_invitation(req: AcceptInviteRequest, db: Session = Depends(get_db)):
+    if not req.dpdp_consent:
+        raise HTTPException(status_code=400, detail="Explicit DPDP Act data consent is required.")
+    org_id, email = read_invite_token(req.token)
+    org = db.query(Company).filter(Company.id == org_id).first()
+    if not org:
+        raise HTTPException(status_code=400, detail="This invitation is invalid or has expired.")
+    previous = db.query(OrganizationUser).filter(OrganizationUser.email == email).first()
+    if previous and (previous.is_active or previous.org_id != org_id):
+        raise HTTPException(status_code=409, detail="This invitation was already used. Sign in instead.")
+    if previous:  # a removed teammate rejoining: reuse the row, reset credentials, end any old sessions
+        previous.is_active = True
+        previous.full_name = req.full_name.strip()
+        previous.password_hash = hash_password(req.password)
+        previous.token_version = (previous.token_version or 0) + 1
+        previous.email_verified_at = datetime.now(timezone.utc)
+        write_audit_log(db, ActorContext(user_id=previous.id, org_id=org_id, role=previous.role, auth_method="password_jwt"),
+                        "ACCEPT_INVITATION", "organization_user", previous.id, {"org_id": org_id, "rejoined": True})
+        db.commit()
+        return _session_payload(previous)
+    user = OrganizationUser(
+        id=f"usr_{uuid.uuid4().hex[:8]}", email=email, full_name=req.full_name.strip(), org_id=org_id,
+        role=org.role if org.role in ("exporter", "importer", "distributor") else "exporter",
+        password_hash=hash_password(req.password), dpdp_consent_at=datetime.now(timezone.utc), is_active=True,
+        email_verified_at=datetime.now(timezone.utc),  # the invite link was delivered to this address
+    )
+    db.add(user)
+    actor = ActorContext(user_id=user.id, org_id=org_id, role=user.role, auth_method="password_jwt")
+    write_audit_log(db, actor, "ACCEPT_INVITATION", "organization_user", user.id, {"org_id": org_id})
+    db.commit()
+    token = create_access_token(user_id=user.id, org_id=user.org_id, role=user.role, token_version=user.token_version or 0)
+    return {"access_token": token, "token_type": "bearer",
+            "user": {"id": user.id, "email": user.email, "full_name": user.full_name, "org_id": user.org_id, "role": user.role}}
+
+
+@router.delete("/team/{user_id}", tags=["Security & Auth"])
+def remove_teammate(user_id: str, db: Session = Depends(get_db), actor: ActorContext = Depends(get_actor_context)):
+    if not _is_org_owner(db, actor):
+        raise HTTPException(status_code=403, detail="Only the organization owner can remove teammates.")
+    member = db.query(OrganizationUser).filter(OrganizationUser.id == user_id, OrganizationUser.org_id == actor.org_id).first()
+    if not member:
+        raise HTTPException(status_code=404, detail="No such teammate in your organization.")
+    if member.id == actor.user_id:
+        raise HTTPException(status_code=400, detail="You cannot remove your own account.")
+    member.is_active = False
+    member.token_version = (member.token_version or 0) + 1  # kills their live sessions
+    write_audit_log(db, actor, "REMOVE_TEAMMATE", "organization_user", member.id, {})
+    db.commit()
+    return {"removed": member.id}
+
+
 @router.post("/auth/register", tags=["Security & Auth"])
 def register_account(req: AuthRegisterRequest, db: Session = Depends(get_db)):
     """Register a new verified organization account enforcing DPDP consent."""
@@ -189,16 +343,31 @@ def register_account(req: AuthRegisterRequest, db: Session = Depends(get_db)):
     email_norm = req.email.strip().lower()
     if db.query(OrganizationUser).filter(OrganizationUser.email == email_norm).first():
         raise HTTPException(status_code=409, detail="An account with that email already exists.")
-    if req.org_id != "platform_admin":
-        comp = db.query(Company).filter(Company.id == req.org_id).first()
-        if not comp:
-            raise HTTPException(status_code=404, detail=f"Organization '{req.org_id}' not found.")
+    iso2 = req.country_iso2.strip().upper()
+    if not db.query(Country).filter(Country.iso2 == iso2).first():
+        raise HTTPException(status_code=400, detail=f"Unknown country '{iso2}'.")
+    # Registration always provisions a NEW organization; joining an existing tenant would
+    # let anyone read its data, so that requires an invitation flow instead.
+    org_id = f"comp_{uuid.uuid4().hex[:10]}"
+    db.add(
+        Company(
+            id=org_id,
+            tenant_id=org_id,
+            name=req.company_name.strip(),
+            country_iso2=iso2,
+            role=req.role,
+            verification_status="pending_kyb",
+            dpdp_consent_verified=True,
+            data_provenance="SELF_REGISTERED",
+            last_updated=datetime.now(timezone.utc).strftime("%Y-%m-%d"),
+        )
+    )
 
     user = OrganizationUser(
         id=f"usr_{uuid.uuid4().hex[:8]}",
         email=email_norm,
         full_name=req.full_name.strip(),
-        org_id=req.org_id,
+        org_id=org_id,
         role=req.role,
         password_hash=hash_password(req.password),
         dpdp_consent_at=datetime.now(timezone.utc),
@@ -208,7 +377,12 @@ def register_account(req: AuthRegisterRequest, db: Session = Depends(get_db)):
     actor = ActorContext(user_id=user.id, org_id=user.org_id, role=user.role, auth_method="password_jwt")
     write_audit_log(db, actor, "REGISTER_USER", "organization_user", user.id, {"org_id": user.org_id})
     db.commit()
-    token = create_access_token(user_id=user.id, org_id=user.org_id, role=user.role)
+    send_email(
+        user.email,
+        "Confirm your TradeBridge email",
+        f"Welcome to TradeBridge. Confirm your email: {settings.public_web_url}/#verify_email={make_purpose_token('verify_email', user, 86400)}",
+    )
+    token = create_access_token(user_id=user.id, org_id=user.org_id, role=user.role, token_version=user.token_version or 0)
     return {
         "access_token": token,
         "token_type": "bearer",
@@ -220,6 +394,86 @@ def register_account(req: AuthRegisterRequest, db: Session = Depends(get_db)):
             "role": user.role,
         },
     }
+
+
+def _session_payload(user: OrganizationUser, auth_time: int | None = None) -> dict:
+    return {
+        "access_token": create_access_token(user_id=user.id, org_id=user.org_id, role=user.role, token_version=user.token_version or 0,
+                                            auth_time=auth_time),
+        "token_type": "bearer",
+        "user": {"id": user.id, "email": user.email, "full_name": user.full_name, "org_id": user.org_id, "role": user.role,
+                 "email_verified": user.email_verified_at is not None},
+    }
+
+
+@router.post("/auth/logout", tags=["Security & Auth"])
+def logout(db: Session = Depends(get_db), actor: ActorContext = Depends(get_actor_context)):
+    """Revoke every outstanding token for this user."""
+    user = db.query(OrganizationUser).filter(OrganizationUser.id == actor.user_id).first()
+    if user:
+        user.token_version = (user.token_version or 0) + 1
+        write_audit_log(db, actor, "LOGOUT", "organization_user", user.id, {})
+        db.commit()
+    return {"ok": True}
+
+
+@router.post("/auth/refresh", tags=["Security & Auth"])
+def refresh_token(db: Session = Depends(get_db), actor: ActorContext = Depends(get_actor_context)):
+    """Exchange a still-valid token for a fresh one (call before expiry)."""
+    user = db.query(OrganizationUser).filter(OrganizationUser.id == actor.user_id).first()
+    if not user or not user.is_active:
+        raise HTTPException(status_code=401, detail="Session is no longer valid.")
+    started = actor.auth_time
+    if started is None or time.time() - started > settings.session_max_age_sec:
+        raise HTTPException(status_code=401, detail="Your session has reached its maximum length. Please sign in again.")
+    return _session_payload(user, auth_time=started)  # the original login time is carried forward, never reset
+
+
+@router.post("/auth/change-password", tags=["Security & Auth"])
+def change_password(req: PasswordChangeRequest, request: Request, db: Session = Depends(get_db),
+                    actor: ActorContext = Depends(get_actor_context)):
+    user = db.query(OrganizationUser).filter(OrganizationUser.id == actor.user_id).first()
+    if not user:
+        raise HTTPException(status_code=401, detail="Not signed in as an account user.")
+    login_throttle.check(user.email, request)
+    if not verify_password(req.current_password, user.password_hash):
+        login_throttle.record_failure(user.email, request)
+        raise HTTPException(status_code=403, detail="Current password is incorrect.")
+    user.password_hash = hash_password(req.new_password)
+    user.token_version = (user.token_version or 0) + 1  # signs out every other session
+    write_audit_log(db, actor, "CHANGE_PASSWORD", "organization_user", user.id, {})
+    db.commit()
+    return _session_payload(user)
+
+
+@router.post("/auth/password-reset/request", tags=["Security & Auth"])
+def password_reset_request(req: PasswordResetRequest, request: Request, db: Session = Depends(get_db)):
+    """Always answers the same way so it cannot be used to discover registered emails."""
+    email_norm = req.email.strip().lower()
+    login_throttle.check(email_norm, request)
+    login_throttle.record_failure(email_norm, request)  # counts toward the rate limit
+    user = db.query(OrganizationUser).filter(OrganizationUser.email == email_norm, OrganizationUser.is_active.is_(True)).first()
+    if user:
+        send_email(user.email, "Reset your TradeBridge password",
+                   f"Reset link (valid 30 minutes): {settings.public_web_url}/#reset_password={make_purpose_token('reset_password', user, 1800)}")
+    return {"ok": True, "message": "If that email is registered, a reset link has been sent."}
+
+
+@router.post("/auth/password-reset/confirm", tags=["Security & Auth"])
+def password_reset_confirm(req: PasswordResetConfirm, db: Session = Depends(get_db)):
+    user = verify_purpose_token("reset_password", req.token, db)
+    user.password_hash = hash_password(req.new_password)
+    user.token_version = (user.token_version or 0) + 1
+    db.commit()
+    return {"ok": True}
+
+
+@router.post("/auth/verify-email", tags=["Security & Auth"])
+def verify_email(req: TokenOnly, db: Session = Depends(get_db)):
+    user = verify_purpose_token("verify_email", req.token, db)
+    user.email_verified_at = user.email_verified_at or datetime.now(timezone.utc)
+    db.commit()
+    return {"ok": True}
 
 
 @router.get("/countries", response_model=CountriesPaginatedResponse, tags=["Reference"])
@@ -802,6 +1056,81 @@ def get_trade_flows(
     return result
 
 
+_origin_fetch_inflight: set[tuple[str, str]] = set()
+_origin_fetch_lock = __import__("threading").Lock()
+_origin_fetch_gate = __import__("threading").Semaphore(1)  # Comtrade's keyless preview allows ~1 call / 3 s in total
+MAX_QUEUED_ORIGIN_FETCHES = 6
+
+
+def _origin_fetch_worker(origin: str, hs_code: str, period: str, dests: list[str]) -> None:
+    import asyncio
+
+    from app.db.database import SessionLocal
+    from app.services.external_data import ensure_bilateral_flows
+
+    db = SessionLocal()
+    try:
+        with _origin_fetch_gate:  # one fetch job at a time process-wide, others wait their turn
+            asyncio.run(ensure_bilateral_flows(db, origin, hs_code, period, dests))
+    except Exception:
+        import logging
+
+        logging.getLogger("tradebridge.fetch").exception("origin flow prefetch failed (%s %s)", origin, hs_code)
+    finally:
+        db.close()
+        with _origin_fetch_lock:
+            _origin_fetch_inflight.discard((origin, hs_code))
+
+
+def _prefetch_origin_flows(db: Session, req: OpportunitySearchRequest) -> dict:
+    """Start (once) a background fill of origin->destination flows; never blocks the search."""
+    import threading
+
+    from app.db.models import BilateralTradeFlow, TradeObservation
+
+    if not settings.enable_live_external_fetch:
+        return {"state": "disabled"}
+    origin = req.origin_country.upper()
+    period = (
+        db.query(func.max(TradeObservation.period))
+        .filter(TradeObservation.hs_code == req.hs_code, TradeObservation.flow == "IMPORT", TradeObservation.is_active.is_(True))
+        .scalar()
+    )
+    if not period:
+        return {"state": "no_data"}
+    dests = [
+        r[0]
+        for r in db.query(TradeObservation.reporter_iso2).filter(
+            TradeObservation.hs_code == req.hs_code, TradeObservation.flow == "IMPORT",
+            TradeObservation.period == period, TradeObservation.is_active.is_(True),
+        )
+        if r[0] != origin
+    ]
+    have = {
+        r[0]
+        for r in db.query(BilateralTradeFlow.reporter_iso2).filter(
+            BilateralTradeFlow.partner_iso2 == origin, BilateralTradeFlow.hs_code == req.hs_code,
+            BilateralTradeFlow.period == period, BilateralTradeFlow.is_active.is_(True),
+        )
+    }
+    if db.query(BilateralTradeFlow.id).filter(
+        BilateralTradeFlow.source_id == "CEPII_BACI", BilateralTradeFlow.period == period
+    ).first():
+        # Full bilateral coverage is loaded; a market without a row traded under the BACI threshold.
+        return {"state": "complete", "have": len(have), "total": len(dests)}
+    missing = [d for d in dests if d not in have]
+    if not missing:
+        return {"state": "complete", "have": len(have), "total": len(dests)}
+    key = (origin, req.hs_code)
+    with _origin_fetch_lock:
+        if key not in _origin_fetch_inflight:
+            if len(_origin_fetch_inflight) >= MAX_QUEUED_ORIGIN_FETCHES:
+                return {"state": "busy", "have": len(have), "total": len(dests)}
+            _origin_fetch_inflight.add(key)
+            threading.Thread(target=_origin_fetch_worker, args=(origin, req.hs_code, period, missing), daemon=True).start()
+    return {"state": "loading", "have": len(have), "total": len(dests)}
+
+
 @router.post("/opportunities/search", response_model=OpportunitySearchResponse, tags=["Opportunities"])
 def search_opportunities(req: OpportunitySearchRequest, db: Session = Depends(get_db)):
     import json
@@ -811,8 +1140,15 @@ def search_opportunities(req: OpportunitySearchRequest, db: Session = Depends(ge
     cached = cache_service.get_json(cache_key)
     if cached is not None:
         return OpportunitySearchResponse(**cached)
+    coverage = _prefetch_origin_flows(db, req)
     res = find_export_opportunities(db, req)
-    cache_service.set_json(cache_key, res.model_dump(mode="json"), ttl_seconds=120)
+    res.summary["origin_data_state"] = coverage.get("state")
+    if coverage.get("state") == "loading":
+        res.summary["origin_data_note"] = (
+            f"Loading your existing sales into each market from UN Comtrade ({coverage['have']} of {coverage['total']} done). "
+            "Rankings will update automatically."
+        )
+    cache_service.set_json(cache_key, res.model_dump(mode="json"), ttl_seconds=5 if coverage.get("state") == "loading" else 120)
     return res
 
 
@@ -925,7 +1261,8 @@ def list_saved_reports(
 ):
     rows = db.query(SavedReport).order_by(SavedReport.created_at.desc()).all()
     if actor.role != "admin":
-        rows = [r for r in rows if r.tenant_id == actor.org_id or r.is_shared]
+        # shared reports are reachable through their share link only; they are not listed to other tenants
+        rows = [r for r in rows if r.tenant_id == actor.org_id]
     return [
         {
             "id": r.id,
@@ -1041,6 +1378,7 @@ def get_report(
 @router.post("/landed-cost", response_model=LandedCostResponse, tags=["Financials"])
 @router.post("/landed-cost/calculate", response_model=LandedCostResponse, tags=["Financials"])
 def compute_landed_cost(req: LandedCostRequest, db: Session = Depends(get_db)):
+    db.info["allow_live_lane_lookup"] = True  # one lane: fetch its preferential rate from WITS if not cached yet
     return calculate_landed_cost(db, req)
 
 
@@ -1171,6 +1509,50 @@ def compare_tariffs(
                 retrieved_at=d_ret,
             )
         )
+    # Every other importer: real WITS MFN schedule (+ cached lane preference / known preferential partners).
+    from app.db.models import MfnTariff, PreferentialPartner, PreferentialTariff
+
+    curated = {i.importer_iso2 for i in items}
+    origin_u = origin.upper()
+    pref_lane = {
+        r.importer_iso2: r
+        for r in db.query(PreferentialTariff).filter(
+            PreferentialTariff.exporter_iso2 == origin_u, PreferentialTariff.hs_code == hs_code)
+    }
+    pref_partner = {
+        r.importer_iso2: r
+        for r in db.query(PreferentialPartner).filter(PreferentialPartner.partner_iso2 == origin_u)
+    }
+    for m in db.query(MfnTariff).filter(MfnTariff.hs_code == hs_code):
+        if m.importer_iso2 in curated or m.importer_iso2 == origin_u:
+            continue
+        imp = country_map.get(m.importer_iso2)
+        eff, pref_pct, ag_name, ag_status, elig = m.avg_pct, None, None, None, "mfn_applied_hs6_average"
+        lane = pref_lane.get(m.importer_iso2)
+        if apply_preferential_fta and lane and lane.tariff_type == "PREF" and lane.avg_pct is not None and lane.avg_pct < m.avg_pct:
+            eff = pref_pct = lane.avg_pct
+            ag_name, ag_status, elig = "Preferential scheme (WITS/TRAINS lane data)", "in_force", "verify_origin_rule"
+        elif m.importer_iso2 in pref_partner:
+            pp = pref_partner[m.importer_iso2]
+            ag_name = f"{imp.name if imp else m.importer_iso2} grants preferences to {origin_u} ({pp.sample_products_with_preference}/{pp.sample_size} sampled lines); check this product's rate"
+            elig = "verify_origin_rule"
+        items.append(
+            TariffComparisonItem(
+                exporter_iso2=origin_u, importer_iso2=m.importer_iso2,
+                importer_name=imp.name if imp else m.importer_iso2, flag_emoji=imp.flag_emoji if imp else "",
+                region=imp.region if imp else "", hs_code=hs_code,
+                mfn_duty_pct=round(m.avg_pct, 2), preferential_duty_pct=pref_pct, effective_duty_pct=round(eff, 2),
+                duty_saving_pct_points=round(max(0.0, m.avg_pct - eff), 2),
+                agreement_id=None, agreement_name=ag_name, agreement_status=ag_status, effective_from=str(m.year),
+                eligibility_status=elig, rule_of_origin="", required_certificates=[], ntm_requirements=[],
+                quota_note="Tariff-rate quotas and specific duties are not reflected in the HS6 average",
+                cbam_covered=bool(hs and hs.cbam_covered and m.importer_iso2 in {"DE", "FR", "IT", "ES", "NL", "BE"}),
+                data_status="official", source=m.source_id,
+                source_label=f"World Bank WITS/TRAINS applied tariff, HS6 simple average ({m.year}); range {m.min_pct}-{m.max_pct}%",
+                retrieved_at=m.retrieved_at,
+            )
+        )
+    items.sort(key=lambda i: (i.effective_duty_pct, i.importer_name))
     cache_service.set_json(cache_key, [i.model_dump(mode="json") for i in items], ttl_seconds=180)
     return items
 
@@ -1257,7 +1639,9 @@ def list_marketplace_listings(
         .limit(pageSize)
         .all()
     )
-    comp_map = {c.id: c.name for c in db.query(Company).all()}
+    comp_rows = db.query(Company).all()
+    comp_map = {c.id: c.name for c in comp_rows}
+    demo_ids = {c.id for c in comp_rows if (c.data_provenance or "").startswith("DEMO")}
     c_map = {c.iso2: c for c in db.query(Country).all()}
     items = [
         MarketplaceListingItem(
@@ -1279,6 +1663,7 @@ def list_marketplace_listings(
             buyer_countries=r.buyer_countries or [],
             certifications=r.certifications or [],
             status=r.status,
+            is_demo=r.company_id in demo_ids,
         )
         for r in rows
     ]
@@ -1301,6 +1686,7 @@ def create_marketplace_listing(
     if not comp:
         raise HTTPException(status_code=404, detail="Company not found")
     assert_org_access(actor, {comp.tenant_id, comp.id}, "create listing for another organization")
+    require_verified_org(comp, actor, "publish a marketplace listing")
     listing = MarketplaceListing(
         id=f"lst_{uuid.uuid4().hex[:8]}",
         tenant_id=comp.tenant_id,
@@ -1405,27 +1791,223 @@ def register_company(
     )
 
 
+KYB_DOC_CATEGORIES = ("kyb_registration", "kyb_tax_id", "kyb_address_proof", "kyb_director_id", "kyb_other")
+
+
+def _kyb_snapshot(db: Session, comp: Company) -> dict:
+    docs = (db.query(DocumentVault).filter(DocumentVault.resource_type == "company", DocumentVault.resource_id == comp.id,
+                                           DocumentVault.doc_category.in_(KYB_DOC_CATEGORIES)).all())
+    last = (db.query(AuditLog).filter(AuditLog.resource_type == "company", AuditLog.resource_id == comp.id,
+                                      AuditLog.action.in_(("KYB_APPROVED", "KYB_REJECTED", "KYB_REVOKED"))).order_by(AuditLog.created_at.desc()).first())
+    from app.services.sanctions_screening import screen_name
+
+    return {
+        "company_id": comp.id, "company_name": comp.name, "country_iso2": comp.country_iso2,
+        "status": comp.verification_status,
+        "valid_until": comp.kyb_valid_until.isoformat() if comp.kyb_valid_until else None,
+        "expired": kyb_expired(comp),
+        "sanctions_hits": screen_name(db, comp.name),
+        "screening_active": db.query(SanctionsEntry.id).limit(1).first() is not None,
+        "sanctions_note": "Name screening against OFAC SDN and UN Security Council lists. A hit needs a human review; no hit is not a clearance.",
+        "documents": [{"id": d.id, "category": d.doc_category, "filename": d.filename, "size_bytes": d.size_bytes,
+                       "sha256": d.sha256_hex} for d in docs],
+        "required": ["kyb_registration"],
+        "last_decision": ({"outcome": last.action, "note": (last.details or {}).get("note", ""),
+                           "at": last.created_at.isoformat()} if last else None),
+    }
+
+
+@router.get("/companies/{company_id}/kyb", tags=["Buyer & Seller"])
+def get_kyb_status(company_id: str, db: Session = Depends(get_db), actor: ActorContext = Depends(get_actor_context)):
+    comp = db.query(Company).filter(Company.id == company_id).first()
+    if not comp:
+        raise HTTPException(status_code=404, detail="Company not found")
+    assert_org_access(actor, {comp.id}, "view another organization's verification")
+    return _kyb_snapshot(db, comp)
+
+
+@router.post("/companies/{company_id}/kyb/submit", tags=["Buyer & Seller"])
+def submit_kyb(company_id: str, db: Session = Depends(get_db), actor: ActorContext = Depends(get_actor_context)):
+    comp = db.query(Company).filter(Company.id == company_id).first()
+    if not comp:
+        raise HTTPException(status_code=404, detail="Company not found")
+    if actor.org_id != comp.id:
+        raise HTTPException(status_code=403, detail="Only your own organization can request verification.")
+    if comp.verification_status == "verified_kyb" and not kyb_expired(comp):
+        raise HTTPException(status_code=409, detail="Your organization is already verified.")
+    if comp.verification_status == "kyb_submitted":
+        raise HTTPException(status_code=409, detail="Your documents are already with a reviewer.")
+    snap = _kyb_snapshot(db, comp)
+    if not any(d["category"] == "kyb_registration" for d in snap["documents"]):
+        raise HTTPException(status_code=422, detail="Upload your company registration certificate (category kyb_registration) first.")
+    comp.verification_status = "kyb_submitted"
+    if snap["sanctions_hits"]:
+        comp.sanctions_status = "review"  # blocks trading until a reviewer clears it
+    write_audit_log(db, actor, "KYB_SUBMITTED", "company", comp.id, {"documents": len(snap["documents"]), "sanctions_hits": len(snap["sanctions_hits"])})
+    db.commit()
+    return _kyb_snapshot(db, comp)
+
+
+@router.get("/admin/kyb/queue", tags=["Buyer & Seller"])
+def kyb_review_queue(db: Session = Depends(get_db), actor: ActorContext = Depends(get_actor_context)):
+    if actor.role != "admin":
+        raise HTTPException(status_code=403, detail="Reviewer access only.")
+    pending = db.query(Company).filter(Company.verification_status == "kyb_submitted").order_by(Company.name).all()
+    return [_kyb_snapshot(db, c) for c in pending]
+
+
+@router.post("/admin/kyb/{company_id}/decision", tags=["Buyer & Seller"])
+def decide_kyb(company_id: str, req: KybDecisionRequest, db: Session = Depends(get_db),
+               actor: ActorContext = Depends(get_actor_context)):
+    if actor.role != "admin":
+        raise HTTPException(status_code=403, detail="Reviewer access only.")
+    comp = db.query(Company).filter(Company.id == company_id).first()
+    if not comp:
+        raise HTTPException(status_code=404, detail="Company not found")
+    if comp.verification_status != "kyb_submitted":
+        raise HTTPException(status_code=409, detail="This company has no verification request awaiting review.")
+    if not req.approve and len(req.note.strip()) < 5:
+        raise HTTPException(status_code=422, detail="Say why the request was rejected so the company can fix it.")
+    hits = _kyb_snapshot(db, comp)["sanctions_hits"] if req.approve else []
+    if hits and len(req.note.strip()) < 10:
+        raise HTTPException(status_code=409, detail=f"Possible sanctions match ({hits[0]['listed_name']}, {hits[0]['list']}). "
+                                                    "Record in the note why this is a different entity before approving.")
+    if req.approve:
+        from app.services.restrictions import get_restriction
+
+        restriction = get_restriction(comp.country_iso2)
+        if restriction and restriction.level == "embargo":
+            raise HTTPException(status_code=422, detail=f"Companies in {comp.country_iso2} cannot be verified: {restriction.summary}")
+        comp.verification_status = "verified_kyb"
+        comp.sanctions_status = "clear"
+        comp.risk_score = min(comp.risk_score, 15.0)
+        comp.kyb_valid_until = datetime.now(timezone.utc) + timedelta(days=365)
+    else:
+        comp.verification_status = "kyb_rejected"
+    comp.last_updated = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    write_audit_log(db, actor, "KYB_APPROVED" if req.approve else "KYB_REJECTED", "company", comp.id, {"note": req.note.strip()})
+    notify(db, comp.id, "kyb_decision", "Business verification approved" if req.approve else "Business verification needs changes",
+           "You can now transact." if req.approve else req.note.strip(), "/integrations")
+    db.commit()
+    return _kyb_snapshot(db, comp)
+
+
+@router.post("/admin/kyb/{company_id}/revoke", tags=["Buyer & Seller"])
+def revoke_kyb(company_id: str, req: KybDecisionRequest, db: Session = Depends(get_db),
+               actor: ActorContext = Depends(get_actor_context)):
+    """Withdraw verification (fraud, sanctions hit, expired documents). The company can no longer transact until re-reviewed."""
+    if actor.role != "admin":
+        raise HTTPException(status_code=403, detail="Reviewer access only.")
+    comp = db.query(Company).filter(Company.id == company_id).first()
+    if not comp:
+        raise HTTPException(status_code=404, detail="Company not found")
+    if comp.verification_status != "verified_kyb":
+        raise HTTPException(status_code=409, detail="Only a verified company can be revoked.")
+    if len(req.note.strip()) < 5:
+        raise HTTPException(status_code=422, detail="A reason is required to revoke verification.")
+    comp.verification_status = "kyb_revoked"
+    comp.sanctions_status = "review"
+    comp.last_updated = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    write_audit_log(db, actor, "KYB_REVOKED", "company", comp.id, {"note": req.note.strip()})
+    notify(db, comp.id, "kyb_decision", "Business verification withdrawn", req.note.strip(), "/integrations")
+    db.commit()
+    return _kyb_snapshot(db, comp)
+
+
 @router.post("/companies/{company_id}/verify", tags=["Buyer & Seller"])
 def verify_company_kyb(
     company_id: str,
     db: Session = Depends(get_db),
     actor: ActorContext = Depends(get_actor_context),
 ):
-    comp = db.query(Company).filter(Company.id == company_id).first()
-    if not comp:
-        raise HTTPException(status_code=404, detail="Company not found")
-    assert_org_access(actor, {comp.tenant_id, comp.id}, "verify KYB for another organization")
-    comp.verification_status = "verified_kyb"
-    comp.sanctions_status = "clear"
-    comp.risk_score = min(comp.risk_score, 15.0)
-    comp.last_updated = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    write_audit_log(db, actor, "VERIFY_KYB", "company", comp.id, {"status": "verified_kyb"})
-    db.commit()
+    """Kept for old clients: now only approves a company that submitted documents, with the same checks as the review queue."""
+    if actor.role != "admin":
+        raise HTTPException(
+            status_code=403,
+            detail="KYB verification is performed by a TradeBridge reviewer after document review; it cannot be self-approved.",
+        )
+    snap = decide_kyb(company_id, KybDecisionRequest(approve=True), db, actor)
+    return {"company_id": company_id, "verification_status": snap["status"], "sanctions_status": db.query(Company).filter(Company.id == company_id).first().sanctions_status}
+
+
+def screen_destination(iso2: str) -> dict | None:
+    """Embargoed destinations cannot be transacted on the platform; sectoral/targeted regimes return a warning."""
+    from app.services.restrictions import get_restriction, load_registry
+
+    r = get_restriction(iso2)
+    if not r:
+        return None
+    if r.level == "embargo":
+        raise HTTPException(
+            status_code=422,
+            detail=f"Trade with {iso2.upper()} is blocked on TradeBridge ({', '.join(r.regimes)}): {r.summary} "
+            f"This is a screening aid, not legal advice. Registry reviewed {load_registry().last_reviewed}.",
+        )
+    return {"level": r.level, "regimes": r.regimes, "summary": r.summary, "sources": r.sources}
+
+
+def require_owner_for_large_value(db: Session, actor: ActorContext, value_usd: float, what: str) -> None:
+    """Four-eyes style control: a regular teammate cannot commit the company to a large deal; the owner (or an admin) must."""
+    if actor.role == "admin" or value_usd < settings.owner_approval_usd or actor.auth_method != "jwt_bearer":
+        return  # header-based dev/demo actors are not real accounts and have no owner
+    if not _is_org_owner(db, actor):
+        raise HTTPException(
+            status_code=403,
+            detail=f"{what} worth ${value_usd:,.0f} needs approval from your organization's owner (limit ${settings.owner_approval_usd:,.0f}).",
+        )
+
+
+def hs_not_found_message(db: Session, code: str) -> str:
+    """Explain a rejected HS code, suggesting the current (HS2022) code when it is an old (HS2017) one."""
+    from app.db.models import HsConcordance
+
+    current = sorted({r.hs2022 for r in db.query(HsConcordance).filter(HsConcordance.hs2017 == code).all() if r.hs2022 != code})
+    if current:
+        return (f"HS code '{code}' is from the older HS2017 edition. TradeBridge uses HS2022; the matching code(s): "
+                f"{', '.join(current[:6])}.")
+    return f"HS code '{code}' is not in the HS6 reference list"
+
+
+@router.get("/hs/translate", tags=["Reference"])
+def translate_hs_code(code: str = Query(..., pattern=r"^\d{6}$"), db: Session = Depends(get_db)):
+    """Map between HS2017 and HS2022 six-digit codes (UN Statistics Division correspondence)."""
+    from app.db.models import HsConcordance
+
+    rows = db.query(HsConcordance).filter((HsConcordance.hs2017 == code) | (HsConcordance.hs2022 == code)).all()
     return {
-        "company_id": comp.id,
-        "verification_status": comp.verification_status,
-        "sanctions_status": comp.sanctions_status,
+        "code": code,
+        "as_hs2017": sorted({r.hs2017 for r in rows if r.hs2022 == code}),   # what this HS2022 code was called in 2017
+        "as_hs2022": sorted({r.hs2022 for r in rows if r.hs2017 == code}),   # what this HS2017 code is called now
+        "in_current_reference_list": db.query(HSCode).filter(HSCode.code == code).first() is not None,
+        "source": "UN Statistics Division HS2022 to HS2017 correspondence table",
     }
+
+
+def assert_no_demo_mix(a: Company | None, b: Company | None) -> None:
+    """Fictional demo companies may only trade with each other, never with a real organization."""
+    if not a or not b:
+        return
+    if (a.data_provenance == "DEMO_FICTIONAL") != (b.data_provenance == "DEMO_FICTIONAL"):
+        raise HTTPException(
+            status_code=422,
+            detail="One of these companies is a fictional demo profile. Demo profiles can only trade with each other, not with real organizations.",
+        )
+
+
+def require_verified_org(company: Company, actor: ActorContext, action: str) -> None:
+    """Unverified (pending_kyb) organizations may browse and draft but not transact."""
+    if actor.role == "admin":
+        return
+    if company.verification_status != "verified_kyb":
+        raise HTTPException(
+            status_code=403,
+            detail=f"Complete business verification (KYB) before you {action}. Status: {company.verification_status}.",
+        )
+    if kyb_expired(company):
+        raise HTTPException(status_code=403, detail=f"Cannot {action}: your business verification expired. Renew it under Exports & Integrations.")
+    screen_destination(company.country_iso2)  # a party based in an embargoed country cannot transact
+    if company.sanctions_status not in (None, "clear"):
+        raise HTTPException(status_code=403, detail=f"Cannot {action}: sanctions screening status is '{company.sanctions_status}'.")
 
 
 @router.get("/rfqs", tags=["Buyer & Seller"])
@@ -1464,6 +2046,12 @@ def create_rfq(
     if not buyer:
         raise HTTPException(status_code=404, detail="Buyer company not found")
     assert_org_access(actor, {buyer.tenant_id, buyer.id}, "create an RFQ on behalf of another organization")
+    require_verified_org(buyer, actor, "publish an RFQ")
+    if not db.query(Country).filter(Country.iso2 == req.destination_iso2.upper()).first():
+        raise HTTPException(status_code=422, detail=f"Unknown destination country '{req.destination_iso2}'")
+    if not db.query(HSCode).filter(HSCode.code == req.hs_code).first():
+        raise HTTPException(status_code=422, detail=hs_not_found_message(db, req.hs_code))
+    rfq_restriction = screen_destination(req.destination_iso2)
     rfq = RFQ(
         id=f"rfq_{uuid.uuid4().hex[:8]}",
         tenant_id=buyer.tenant_id,
@@ -1482,7 +2070,7 @@ def create_rfq(
     write_audit_log(db, actor, "CREATE_RFQ", "rfq", rfq.id, {"hs_code": rfq.hs_code})
     db.commit()
     db.refresh(rfq)
-    return {"id": rfq.id, "status": rfq.status, "title": rfq.title}
+    return {"id": rfq.id, "status": rfq.status, "title": rfq.title, "restriction_warning": rfq_restriction}
 
 
 @router.get("/rfqs/{rfq_id}/quotes", tags=["Buyer & Seller"])
@@ -1513,6 +2101,7 @@ def list_rfq_quotes(
             "supplier_company_id": q.supplier_company_id,
             "supplier_name": companies.get(q.supplier_company_id, q.supplier_company_id),
             "quoted_unit_price_usd": q.quoted_unit_price_usd,
+            "valid_until": q.valid_until.isoformat() if q.valid_until else None,
             "incoterm": q.incoterm,
             "lead_time_days": q.lead_time_days,
             "notes": q.notes,
@@ -1535,12 +2124,25 @@ def submit_quotation(
     if not supplier:
         raise HTTPException(status_code=404, detail="Supplier company not found")
     assert_org_access(actor, {supplier.tenant_id, supplier.id}, "submit quotation for another supplier")
+    require_verified_org(supplier, actor, "submit a quotation")
+    notify(db, rfq.buyer_company_id, "quote_received", f"New quotation on '{rfq.title}'", f"{supplier.name} quoted ${req.quoted_unit_price_usd:,.2f} per unit.", "/?tab=marketplace")
+    assert_no_demo_mix(supplier, db.query(Company).filter(Company.id == rfq.buyer_company_id).first())
+    if rfq.status != "open":
+        raise HTTPException(status_code=409, detail=f"RFQ '{rfq.id}' is {rfq.status} and no longer accepts quotations.")
+    if supplier.id == rfq.buyer_company_id:
+        raise HTTPException(status_code=422, detail="A company cannot quote on its own RFQ.")
+    if db.query(Quotation).filter(Quotation.rfq_id == rfq.id, Quotation.supplier_company_id == supplier.id,
+                                   Quotation.status == "submitted").first():
+        raise HTTPException(status_code=409, detail="You already have an active quotation on this RFQ; withdraw it first.")
+    if req.confidential_floor_price_usd and req.confidential_floor_price_usd > req.quoted_unit_price_usd:
+        raise HTTPException(status_code=422, detail="Confidential floor price cannot exceed the quoted unit price.")
     q = Quotation(
         id=f"quote_{uuid.uuid4().hex[:8]}",
         tenant_id=supplier.tenant_id,
         rfq_id=req.rfq_id,
         supplier_company_id=req.supplier_company_id,
         quoted_unit_price_usd=req.quoted_unit_price_usd,
+        valid_until=datetime.now(timezone.utc) + timedelta(days=req.valid_days),
         confidential_floor_price_usd=req.confidential_floor_price_usd,
         incoterm=req.incoterm,
         lead_time_days=req.lead_time_days,
@@ -1567,12 +2169,26 @@ async def accept_quotation_and_issue_po(
     if not rfq:
         raise HTTPException(status_code=404, detail="Parent RFQ not found")
     assert_org_access(actor, {rfq.buyer_company_id, rfq.tenant_id}, "accept quotations on another organization's RFQ")
-    if rfq.status == "awarded":
-        raise HTTPException(status_code=409, detail=f"RFQ '{rfq.id}' has already been awarded.")
+    if rfq.status != "open":
+        raise HTTPException(status_code=409, detail=f"RFQ '{rfq.id}' is {rfq.status}; only open RFQs can be awarded.")
+    if quote.status not in ("submitted", "pending"):
+        raise HTTPException(status_code=409, detail=f"Quotation is {quote.status} and cannot be accepted.")
+    if quote.valid_until:
+        until = quote.valid_until if quote.valid_until.tzinfo else quote.valid_until.replace(tzinfo=timezone.utc)
+        if until < datetime.now(timezone.utc):
+            raise HTTPException(status_code=409, detail=f"This quotation expired on {until.date().isoformat()}. Ask the supplier to re-quote.")
+    buyer_co = db.query(Company).filter(Company.id == rfq.buyer_company_id).first()
+    if buyer_co:
+        require_verified_org(buyer_co, actor, "award a quotation")
+    screen_destination(rfq.destination_iso2)  # sanctions may have changed since the RFQ was published
+    assert_no_demo_mix(buyer_co, db.query(Company).filter(Company.id == quote.supplier_company_id).first())
+    require_owner_for_large_value(db, actor, rfq.quantity * quote.quoted_unit_price_usd, "Awarding this quotation")
 
     other_quotes = db.query(Quotation).filter(Quotation.rfq_id == rfq.id).all()
     for sibling in other_quotes:
         sibling.status = "accepted" if sibling.id == quote.id else "not_selected"
+        notify(db, sibling.supplier_company_id, "quote_awarded" if sibling.id == quote.id else "quote_not_selected",
+               f"Your quotation on '{rfq.title}' was {'accepted' if sibling.id == quote.id else 'not selected'}", "", "/?tab=orders" if sibling.id == quote.id else "/?tab=marketplace")
     rfq.status = "awarded"
 
     checklist = {
@@ -1678,6 +2294,8 @@ def list_trade_orders(
     status_counts: dict[str, int] = {}
     for o in orders:
         status_counts[o.status] = status_counts.get(o.status, 0) + 1
+        if o.status == "cancelled":
+            continue  # a cancelled order is not contract value
         m_key = o.order_month or "2026-12"
         entry = month_map.setdefault(m_key, {"month": m_key, "value": 0.0, "count": 0})
         entry["value"] = round(entry["value"] + o.total_contract_value_usd * fx, 2)
@@ -1692,6 +2310,10 @@ def list_trade_orders(
                 "buyer_name": companies.get(o.buyer_company_id, o.buyer_company_id),
                 "supplier_company_id": o.supplier_company_id,
                 "supplier_name": companies.get(o.supplier_company_id, o.supplier_company_id),
+                "payment_status": o.payment_status,
+                "payment_reference": o.payment_reference,
+                "payment_declared_usd": o.payment_declared_usd,
+                "payment_received_usd": o.payment_received_usd,
                 "hs_code": o.hs_code,
                 "destination_iso2": o.destination_iso2,
                 "quantity": o.quantity,
@@ -1730,6 +2352,27 @@ def create_trade_order(
         {req.buyer_company_id, req.supplier_company_id},
         "create a purchase order for unrelated organizations",
     )
+    if req.buyer_company_id == req.supplier_company_id:
+        raise HTTPException(status_code=422, detail="Buyer and supplier must be different companies.")
+    buyer_co = db.query(Company).filter(Company.id == req.buyer_company_id).first()
+    supplier_co = db.query(Company).filter(Company.id == req.supplier_company_id).first()
+    if not buyer_co or not supplier_co:
+        raise HTTPException(status_code=404, detail="Buyer or supplier company not found")
+    if actor.role != "admin" and actor.org_id != buyer_co.id and actor.org_id != buyer_co.tenant_id:
+        raise HTTPException(status_code=403, detail="Only the buyer can issue a purchase order; suppliers respond through quotations.")
+    require_verified_org(buyer_co, actor, "issue a purchase order")
+    assert_no_demo_mix(buyer_co, supplier_co)
+    require_owner_for_large_value(db, actor, req.quantity * req.agreed_unit_price_usd, "This purchase order")
+    if supplier_co.verification_status != "verified_kyb" or kyb_expired(supplier_co):
+        raise HTTPException(status_code=422, detail="The supplier has not completed (or has let lapse) business verification (KYB).")
+    screen_destination(supplier_co.country_iso2)
+    if supplier_co.sanctions_status not in (None, "clear"):
+        raise HTTPException(status_code=422, detail=f"The supplier's sanctions screening status is '{supplier_co.sanctions_status}'.")
+    if not db.query(Country).filter(Country.iso2 == req.destination_iso2.upper()).first():
+        raise HTTPException(status_code=422, detail=f"Unknown destination country '{req.destination_iso2}'")
+    if not db.query(HSCode).filter(HSCode.code == req.hs_code).first():
+        raise HTTPException(status_code=422, detail=hs_not_found_message(db, req.hs_code))
+    order_restriction = screen_destination(req.destination_iso2)
     order = TradeOrder(
         id=f"po_tb_{uuid.uuid4().hex[:6]}",
         tenant_id=req.buyer_company_id,
@@ -1755,7 +2398,8 @@ def create_trade_order(
     db.add(order)
     write_audit_log(db, actor, "CREATE_ORDER", "trade_order", order.id, {"value_usd": order.total_contract_value_usd})
     db.commit()
-    return {"id": order.id, "total_contract_value_usd": order.total_contract_value_usd, "status": order.status}
+    return {"id": order.id, "total_contract_value_usd": order.total_contract_value_usd, "status": order.status,
+            "restriction_warning": order_restriction}
 
 
 @router.patch("/orders/{order_id}/status", tags=["Trade Execution"])
@@ -1774,10 +2418,129 @@ def update_order_status(
         "update purchase order status for another organization",
     )
     prev = order.status
+    flow = ["po_issued", "coo_in_progress", "shipped", "completed"]
+    if actor.role != "admin":
+        if prev not in flow or flow.index(req.status) != flow.index(prev) + 1:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Invalid status transition {prev} -> {req.status}. Allowed next step: "
+                f"{flow[flow.index(prev) + 1] if prev in flow and flow.index(prev) + 1 < len(flow) else 'none (order is final)'}.",
+            )
+        if req.status in ("coo_in_progress", "shipped") and actor.org_id not in {order.supplier_company_id}:
+            raise HTTPException(status_code=403, detail="Only the supplier can mark production/shipping milestones.")
+        if req.status == "completed" and actor.org_id not in {order.buyer_company_id, order.tenant_id}:
+            raise HTTPException(status_code=403, detail="Only the buyer can confirm receipt and complete the order.")
     order.status = req.status
     write_audit_log(
         db, actor, "UPDATE_ORDER_STATUS", "trade_order", order.id, {"from": prev, "to": req.status}
     )
+    for o in (order.buyer_company_id, order.supplier_company_id):
+        if o != actor.org_id:
+            notify(db, o, "order_status", f"Order {order.id} moved to {req.status.replace('_', ' ')}", "", "/?tab=orders")
+    db.commit()
+    return {"id": order.id, "status": order.status}
+
+
+def _order_for_party(db: Session, order_id: str, actor: ActorContext) -> TradeOrder:
+    order = db.query(TradeOrder).filter(TradeOrder.id == order_id).first()
+    if not order:
+        raise HTTPException(status_code=404, detail="Order not found")
+    assert_org_access(actor, {order.buyer_company_id, order.supplier_company_id, order.tenant_id}, "change another organization's order")
+    return order
+
+
+@router.post("/orders/{order_id}/payment/declare", tags=["Trade Execution"])
+def declare_payment(order_id: str, req: PaymentDeclareRequest, db: Session = Depends(get_db), actor: ActorContext = Depends(get_actor_context)):
+    """Buyer records that it sent a payment (bank transfer / L-C). TradeBridge does not move money: the supplier confirms receipt."""
+    order = _order_for_party(db, order_id, actor)
+    if actor.role != "admin" and actor.org_id not in {order.buyer_company_id, order.tenant_id}:
+        raise HTTPException(status_code=403, detail="Only the buyer can declare a payment.")
+    if order.status in ("cancelled", "disputed"):
+        raise HTTPException(status_code=409, detail=f"Payments cannot be recorded on an order that is {order.status}.")
+    if order.payment_status == "paid":
+        raise HTTPException(status_code=409, detail="This order is already fully paid.")
+    if order.payment_declared_usd + req.amount_usd > order.total_contract_value_usd * 1.001:
+        raise HTTPException(status_code=422, detail=f"Declared payments would exceed the contract value of ${order.total_contract_value_usd:,.2f}.")
+    order.payment_declared_usd = round(order.payment_declared_usd + req.amount_usd, 2)
+    order.payment_reference = req.reference.strip()
+    if order.payment_status == "unpaid":
+        order.payment_status = "declared"
+    write_audit_log(db, actor, "DECLARE_PAYMENT", "trade_order", order.id, {"amount_usd": req.amount_usd, "reference": req.reference.strip()})
+    notify(db, order.supplier_company_id, "payment_declared", f"Buyer declared a ${req.amount_usd:,.2f} payment on order {order.id}",
+           f"Reference: {req.reference.strip()}. Confirm once it reaches your account.", "/?tab=orders")
+    db.commit()
+    return {"id": order.id, "payment_status": order.payment_status, "payment_declared_usd": order.payment_declared_usd}
+
+
+@router.post("/orders/{order_id}/payment/confirm", tags=["Trade Execution"])
+def confirm_payment(order_id: str, req: PaymentConfirmRequest, db: Session = Depends(get_db), actor: ActorContext = Depends(get_actor_context)):
+    """Supplier confirms the money actually arrived. Only the supplier can mark an order paid."""
+    order = _order_for_party(db, order_id, actor)
+    if actor.role != "admin" and actor.org_id != order.supplier_company_id:
+        raise HTTPException(status_code=403, detail="Only the supplier can confirm that a payment was received.")
+    if order.payment_declared_usd <= 0:
+        raise HTTPException(status_code=409, detail="The buyer has not declared a payment yet.")
+    if order.status in ("cancelled", "disputed"):
+        raise HTTPException(status_code=409, detail=f"Payments cannot be confirmed on an order that is {order.status}.")
+    if req.received_usd > order.payment_declared_usd * 1.001:
+        raise HTTPException(status_code=422, detail="You cannot confirm more than the buyer declared.")
+    order.payment_received_usd = round(req.received_usd, 2)
+    order.payment_status = "paid" if req.received_usd >= order.total_contract_value_usd * 0.999 else "part_paid"
+    write_audit_log(db, actor, "CONFIRM_PAYMENT", "trade_order", order.id, {"received_usd": req.received_usd, "status": order.payment_status})
+    notify(db, order.buyer_company_id, "payment_confirmed", f"Supplier confirmed ${req.received_usd:,.2f} received on order {order.id}",
+           "Order is fully paid." if order.payment_status == "paid" else "Part payment recorded.", "/?tab=orders")
+    db.commit()
+    return {"id": order.id, "payment_status": order.payment_status, "payment_received_usd": order.payment_received_usd}
+
+
+@router.post("/orders/{order_id}/cancel", tags=["Trade Execution"])
+def cancel_order(order_id: str, req: OrderReasonRequest, db: Session = Depends(get_db), actor: ActorContext = Depends(get_actor_context)):
+    """Either party may cancel before production starts (status po_issued). After that, raise a dispute instead."""
+    order = _order_for_party(db, order_id, actor)
+    if order.status != "po_issued":
+        raise HTTPException(status_code=409, detail=f"An order that is '{order.status}' can no longer be cancelled; raise a dispute instead." if order.status in ("coo_in_progress", "shipped")
+                            else f"An order that is '{order.status}' cannot be cancelled.")
+    order.status = "cancelled"
+    write_audit_log(db, actor, "CANCEL_ORDER", "trade_order", order.id, {"from": "po_issued", "reason": req.reason.strip()})
+    for o in (order.buyer_company_id, order.supplier_company_id):
+        if o != actor.org_id:
+            notify(db, o, "order_cancelled", f"Order {order.id} was cancelled", req.reason.strip(), "/?tab=orders")
+    db.commit()
+    return {"id": order.id, "status": order.status}
+
+
+@router.post("/orders/{order_id}/dispute", tags=["Trade Execution"])
+def dispute_order(order_id: str, req: OrderReasonRequest, db: Session = Depends(get_db), actor: ActorContext = Depends(get_actor_context)):
+    """Freeze an order in production or transit while a reviewer looks at it."""
+    order = _order_for_party(db, order_id, actor)
+    if order.status not in ("coo_in_progress", "shipped"):
+        raise HTTPException(status_code=409, detail=f"Only orders in production or transit can be disputed (this one is '{order.status}').")
+    prev = order.status
+    order.status = "disputed"
+    write_audit_log(db, actor, "DISPUTE_ORDER", "trade_order", order.id, {"from": prev, "reason": req.reason.strip()})
+    for o in (order.buyer_company_id, order.supplier_company_id):
+        if o != actor.org_id:
+            notify(db, o, "order_disputed", f"Order {order.id} was disputed", req.reason.strip(), "/?tab=orders")
+    db.commit()
+    return {"id": order.id, "status": order.status}
+
+
+@router.post("/admin/orders/{order_id}/resolve", tags=["Trade Execution"])
+def resolve_order_dispute(order_id: str, req: OrderResolveRequest, db: Session = Depends(get_db), actor: ActorContext = Depends(get_actor_context)):
+    if actor.role != "admin":
+        raise HTTPException(status_code=403, detail="Reviewer access only.")
+    order = db.query(TradeOrder).filter(TradeOrder.id == order_id).first()
+    if not order:
+        raise HTTPException(status_code=404, detail="Order not found")
+    if order.status != "disputed":
+        raise HTTPException(status_code=409, detail="This order is not in dispute.")
+    opened = (db.query(AuditLog).filter(AuditLog.resource_type == "trade_order", AuditLog.resource_id == order.id, AuditLog.action == "DISPUTE_ORDER")
+              .order_by(AuditLog.created_at.desc()).first())
+    resume_to = (opened.details or {}).get("from", "coo_in_progress") if opened else "coo_in_progress"
+    order.status = resume_to if req.outcome == "resume" else "cancelled"
+    write_audit_log(db, actor, "RESOLVE_DISPUTE", "trade_order", order.id, {"outcome": req.outcome, "to": order.status, "note": req.note.strip()})
+    for o in (order.buyer_company_id, order.supplier_company_id):
+        notify(db, o, "order_resolved", f"Dispute on order {order.id} resolved: {order.status.replace('_', ' ')}", req.note.strip(), "/?tab=orders")
     db.commit()
     return {"id": order.id, "status": order.status}
 
@@ -1857,8 +2620,23 @@ def assess_trade_risk(req: RiskAssessRequest, db: Session = Depends(get_db)):
 
 
 @router.post("/advisor/ask", response_model=AdvisorQueryResponse, tags=["AI Advisor"])
-def advisor_ask(req: AdvisorQueryRequest, db: Session = Depends(get_db)):
-    return answer_trade_question(db, req)
+def advisor_ask(
+    req: AdvisorQueryRequest,
+    db: Session = Depends(get_db),
+    authorization: str | None = Header(default=None),
+    x_user_id: str | None = Header(default=None),
+    x_org_id: str | None = Header(default=None),
+    x_role: str | None = Header(default=None),
+):
+    """Public deterministic answer; signed-in users also get LLM wording when the operator enabled it."""
+    org_id = None
+    try:
+        actor = get_actor_context(authorization, x_user_id, x_org_id, x_role, db)
+        if actor.auth_method == "jwt_bearer":
+            org_id = actor.org_id
+    except HTTPException:
+        org_id = None
+    return answer_trade_question(db, req, llm_org_id=org_id)
 
 
 @router.get("/external/providers-status", tags=["Data Provenance"])
@@ -1888,7 +2666,7 @@ async def trigger_comtrade_preview_ingestion(
 
 
 @router.get("/ingestion/snapshots", tags=["Data Provenance"])
-def list_ingestion_snapshots(db: Session = Depends(get_db)):
+def list_ingestion_snapshots(db: Session = Depends(get_db), actor: ActorContext = Depends(get_actor_context)):
     snaps = db.query(RawIngestionSnapshot).order_by(RawIngestionSnapshot.retrieved_at.desc()).limit(20).all()
     return [
         {
@@ -1964,7 +2742,7 @@ def enqueue_background_ingestion(
 
 
 @router.get("/ingestion/jobs", tags=["Data Provenance"])
-def list_ingestion_jobs(db: Session = Depends(get_db)):
+def list_ingestion_jobs(db: Session = Depends(get_db), actor: ActorContext = Depends(get_actor_context)):
     """List background/on-demand ingestion jobs and live cache telemetry."""
     jobs = db.query(IngestionJob).order_by(IngestionJob.started_at.desc()).limit(25).all()
     return {
@@ -2036,7 +2814,7 @@ async def upload_vault_document(
 ):
     allowed_orgs = _authorized_orgs_for_resource(db, resource_type, resource_id, actor)
     assert_org_access(actor, allowed_orgs, f"upload {resource_type} documents for another organization")
-    raw = await file.read()
+    raw = await file.read(settings.document_max_upload_bytes + 1)  # never buffer more than the limit
     safe_name, ctype, sha_hex = validate_upload_file(file.filename or "document.pdf", file.content_type, raw)
     doc_id = f"doc_{uuid.uuid4().hex[:10]}"
     backend_name, storage_key = save_document_bytes(actor.org_id, doc_id, safe_name, raw)
@@ -2061,7 +2839,7 @@ async def upload_vault_document(
         order = db.query(TradeOrder).filter(TradeOrder.id == resource_id).first()
         if order:
             docs_map = dict(order.documents_checklist or {})
-            docs_map[doc_category] = "verified"
+            docs_map[doc_category] = "uploaded"  # a reviewer/counterparty verifies; uploading alone proves nothing
             order.documents_checklist = docs_map
 
     write_audit_log(
@@ -2145,7 +2923,10 @@ def download_vault_document(
 async def trigger_portfolio_prefetch(
     limit_hs: int = Query(default=4, ge=1, le=10),
     db: Session = Depends(get_db),
+    actor: ActorContext = Depends(get_actor_context),
 ):
+    if actor.role != "admin":
+        raise HTTPException(status_code=403, detail="Only platform administrators can trigger bulk prefetch.")
     return await prefetch_portfolio_hs_codes(db, limit_hs=limit_hs)
 
 
@@ -2425,6 +3206,166 @@ def export_report_file(req: ExportTableRequest):
         media_type="text/calendar",
         headers={"Content-Disposition": 'attachment; filename="tradebridge-digest.ics"'},
     )
+
+
+def _alert_payload(rule: AlertRule) -> dict:
+    from app.services.alerts import describe
+
+    st = rule.last_state or {}
+    return {
+        "id": rule.id, "name": rule.name, "kind": rule.kind, "description": describe(rule), "hs_code": rule.hs_code,
+        "origin_iso2": rule.origin_iso2, "destination_iso2": rule.destination_iso2, "threshold": rule.threshold,
+        "channel": rule.channel, "is_active": rule.is_active, "triggered": bool(st.get("triggered")),
+        "current_value": st.get("value"), "detail": st.get("detail"), "checked_at": st.get("checked_at"),
+        "created_at": rule.created_at.isoformat() if rule.created_at else None,
+    }
+
+
+@router.get("/alerts", tags=["Alerts"])
+def list_alerts(db: Session = Depends(get_db), actor: ActorContext = Depends(get_actor_context)):
+    """Your organization's alert rules with their last evaluated state. Read-only: it never evaluates or sends mail."""
+    rules = db.query(AlertRule).filter(AlertRule.tenant_id == actor.org_id).order_by(AlertRule.created_at.desc()).all()
+    return [_alert_payload(r) for r in rules]
+
+
+@router.post("/alerts/evaluate", tags=["Alerts"])
+def evaluate_alerts(db: Session = Depends(get_db), actor: ActorContext = Depends(get_actor_context)):
+    """Re-check every active rule against current data. An email alert goes once, to the rule's creator, when it first triggers."""
+    from app.services.alerts import describe, refresh
+
+    rules = db.query(AlertRule).filter(AlertRule.tenant_id == actor.org_id, AlertRule.is_active.is_(True)).all()
+    triggered = 0
+    for rule in rules:
+        _res, newly = refresh(db, rule)
+        db.commit()  # persist the state before mailing so a crash or a second worker cannot send it twice
+        if newly:
+            triggered += 1
+            notify(db, rule.tenant_id, "alert", f"Alert triggered: {rule.name}", (rule.last_state or {}).get("detail", ""), "/integrations")
+            db.commit()
+            owner = db.query(OrganizationUser).filter(OrganizationUser.id == rule.user_id).first()
+            if rule.channel == "email" and owner and owner.is_active:
+                send_email(owner.email, f"TradeBridge alert: {rule.name}", f"{describe(rule)}\n\n{(rule.last_state or {}).get('detail', '')}")
+    return {"evaluated": len(rules), "newly_triggered": triggered}
+
+
+@router.post("/alerts", tags=["Alerts"])
+def create_alert(req: AlertCreateRequest, db: Session = Depends(get_db), actor: ActorContext = Depends(get_actor_context)):
+    from app.services.alerts import refresh
+
+    if not db.query(Country).filter(Country.iso2 == req.destination_iso2).first():
+        raise HTTPException(status_code=422, detail=f"Unknown destination country '{req.destination_iso2}'")
+    if req.kind != "restriction_change" and not req.hs_code:
+        raise HTTPException(status_code=422, detail="This alert needs an HS code.")
+    if req.kind in ("tariff_below", "tariff_above") and (not req.origin_iso2 or req.threshold is None):
+        raise HTTPException(status_code=422, detail="Tariff alerts need an origin country and a duty threshold (%).")
+    if req.kind == "market_import_above" and req.threshold is None:
+        raise HTTPException(status_code=422, detail="Market-size alerts need a USD threshold.")
+    if db.query(AlertRule).filter(AlertRule.tenant_id == actor.org_id).count() >= 50:
+        raise HTTPException(status_code=409, detail="You can keep up to 50 alerts; delete one first.")
+    rule = AlertRule(
+        id=f"alr_{uuid.uuid4().hex[:10]}", tenant_id=actor.org_id, user_id=actor.user_id, name=req.name.strip(),
+        kind=req.kind, hs_code=req.hs_code, origin_iso2=req.origin_iso2, destination_iso2=req.destination_iso2,
+        threshold=req.threshold, channel=req.channel, last_state={},
+    )
+    db.add(rule)
+    refresh(db, rule)  # records the baseline and current value
+    write_audit_log(db, actor, "CREATE_ALERT", "alert_rule", rule.id, {"kind": rule.kind})
+    db.commit()
+    return _alert_payload(rule)
+
+
+@router.delete("/alerts/{alert_id}", tags=["Alerts"])
+def delete_alert(alert_id: str, db: Session = Depends(get_db), actor: ActorContext = Depends(get_actor_context)):
+    rule = db.query(AlertRule).filter(AlertRule.id == alert_id).first()
+    if not rule:
+        raise HTTPException(status_code=404, detail="Alert not found")
+    assert_org_access(actor, {rule.tenant_id}, "delete another organization's alert")
+    db.delete(rule)
+    db.commit()
+    return {"ok": True}
+
+
+@router.get("/routes/options", tags=["Trade Intelligence"])
+def transport_route_options(
+    origin: str = Query(..., min_length=2, max_length=2),
+    destination: str = Query(..., min_length=2, max_length=2),
+    db: Session = Depends(get_db),
+):
+    """Indicative sea/air options (distance, transit time) between two countries; road/rail are reported as not modelled."""
+    from app.services.routes_service import route_options
+
+    try:
+        return route_options(db, origin, destination)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.get("/trade/outlook", tags=["Trade Intelligence"])
+def trade_outlook(
+    hs_code: str = Query(..., pattern=r"^\d{6}$"),
+    destination: str = Query(..., min_length=2, max_length=2),
+    db: Session = Depends(get_db),
+):
+    """Past (reported years), present (latest year, top suppliers) and a transparent projection for one market.
+
+    The projection is a straight extrapolation of the observed compound growth, with a range from the weakest to the
+    strongest observed year-on-year change. It is not a forecast: it ignores prices, tariffs, sanctions and shocks.
+    """
+    from app.db.models import BilateralTradeFlow
+
+    dest = destination.upper()
+    rows = (
+        db.query(TradeObservation)
+        .filter(TradeObservation.reporter_iso2 == dest, TradeObservation.hs_code == hs_code,
+                TradeObservation.flow == "IMPORT", TradeObservation.is_active.is_(True))
+        .order_by(TradeObservation.period.asc())
+        .all()
+    )
+    if not rows:
+        raise HTTPException(status_code=404, detail="No import data for this market and product")
+    history = [{"year": int(r.period), "value_usd": round(r.trade_value_usd), "weight_kg": round(r.net_weight_kg)} for r in rows]
+    values = [h["value_usd"] for h in history]
+    yoys = [(b / a - 1.0) for a, b in zip(values, values[1:]) if a > 0]
+    projection, method, confidence = [], None, "none"
+    if len(values) >= 3 and values[0] > 0 and all(v > 0 for v in values):
+        n = len(values) - 1
+        cagr = (values[-1] / values[0]) ** (1.0 / n) - 1.0
+        lo, hi = (min(yoys), max(yoys)) if yoys else (cagr, cagr)
+        last_year = history[-1]["year"]
+        for k in (1, 2):
+            projection.append({
+                "year": last_year + k,
+                "value_usd": round(values[-1] * (1 + cagr) ** k),
+                "low_usd": round(values[-1] * (1 + min(lo, cagr)) ** k),
+                "high_usd": round(values[-1] * (1 + max(hi, cagr)) ** k),
+            })
+        confidence = "low" if (len(values) < 4 or (hi - lo) > 0.35) else "medium"
+        method = (f"Extrapolates the {cagr * 100:+.1f}% compound annual growth seen {history[0]['year']}-{last_year}; "
+                  f"the range uses the weakest ({lo * 100:+.1f}%) and strongest ({hi * 100:+.1f}%) year observed. "
+                  "Not a forecast: it ignores prices, tariffs, sanctions and shocks.")
+    latest = history[-1]["year"]
+    sup = (
+        db.query(BilateralTradeFlow.partner_iso2, BilateralTradeFlow.trade_value_usd)
+        .filter(BilateralTradeFlow.reporter_iso2 == dest, BilateralTradeFlow.hs_code == hs_code,
+                BilateralTradeFlow.period == str(latest), BilateralTradeFlow.is_active.is_(True))
+        .order_by(BilateralTradeFlow.trade_value_usd.desc())
+        .limit(8)
+        .all()
+    )
+    total = history[-1]["value_usd"] or 1
+    names = {c.iso2: c for c in db.query(Country).filter(Country.iso2.in_([x[0] for x in sup])).all()}
+    return {
+        "hs_code": hs_code, "destination": dest, "history": history, "projection": projection, "projection_method": method,
+        "projection_confidence": confidence,
+        "top_suppliers": [
+            {"iso2": iso, "name": names[iso].name if iso in names else iso, "flag": names[iso].flag_emoji if iso in names else "",
+             "value_usd": round(v), "share_pct": round(v / total * 100, 1)}
+            for iso, v in sup
+        ],
+        "source": "CEPII BACI (reconciled UN Comtrade); suppliers under $100k are not listed",
+    }
 
 
 @router.get("/audit-logs", tags=["Security & Audit"])

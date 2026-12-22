@@ -1,11 +1,14 @@
 "use client";
 
+import { NotificationBell } from "@/components/NotificationBell";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
 import { CountryDrawer } from "@/components/CountryDrawer";
 import { AccentName, useWorkspace } from "@/components/Providers";
+import { AccountBanner } from "@/components/AccountBanner";
+import { ApiStatusBanner } from "@/components/ApiStatusBanner";
 import { Button, InputField, Modal, SelectCombobox, SelectOption, Tooltip, inputClass, useToast } from "@/components/ui";
 import { api } from "@/lib/api";
 import { formatConvertedAmount, formatShortDate } from "@/lib/format";
@@ -58,9 +61,19 @@ export function AppShell({
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const [converterOpen, setConverterOpen] = useState(false);
   const [loginModalOpen, setLoginModalOpen] = useState(false);
-  const [loginEmail, setLoginEmail] = useState("exporter@kovai.in");
-  const [loginPassword, setLoginPassword] = useState("TradeBridge!2026");
+  const [loginEmail, setLoginEmail] = useState("");
+  const [loginPassword, setLoginPassword] = useState("");
   const [loginBusy, setLoginBusy] = useState(false);
+  const [signupMode, setSignupMode] = useState(false);
+  const [signupName, setSignupName] = useState("");
+  const [signupCompany, setSignupCompany] = useState("");
+  const [signupCountry, setSignupCountry] = useState("IN");
+  const [signupRole, setSignupRole] = useState<"exporter" | "importer" | "distributor">("exporter");
+  const [signupConsent, setSignupConsent] = useState(false);
+  const [authView, setAuthView] = useState<"main" | "forgot" | "reset" | "invite">("main");
+  const [resetToken, setResetToken] = useState("");
+  const [inviteToken, setInviteToken] = useState("");
+  const [inviteName, setInviteName] = useState("");
   const { toast } = useToast();
   const [convAmount, setConvAmount] = useState("1000");
   const [convFrom, setConvFrom] = useState("USD");
@@ -75,6 +88,50 @@ export function AppShell({
     };
     document.addEventListener("mousedown", onDocClick);
     return () => document.removeEventListener("mousedown", onDocClick);
+  }, []);
+
+  const pwClasses = [/[a-z]/, /[A-Z]/, /\d/, /[^A-Za-z0-9]/].filter((r) => r.test(loginPassword)).length;
+  const passwordOk = loginPassword.length >= 10 && pwClasses >= 3;
+  const emailOk = /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(loginEmail);
+  const signupFormValid =
+    emailOk && passwordOk && signupName.trim().length >= 2 && signupCompany.trim().length >= 2 && signupCountry.length === 2;
+
+  // Links from emails: ?reset_password=<token> and ?verify_email=<token>
+  useEffect(() => {
+    // Tokens arrive in the URL fragment (never sent to servers or referrers); the query form is still accepted for old emails.
+    const params = new URLSearchParams(window.location.hash.replace(/^#/, "") || window.location.search);
+    const reset = params.get("reset_password");
+    const verify = params.get("verify_email");
+    const invite = params.get("accept_invite");
+    if (!reset && !verify && !invite) return;
+    const clean = new URL(window.location.href);
+    clean.hash = "";
+    clean.searchParams.delete("reset_password");
+    clean.searchParams.delete("verify_email");
+    clean.searchParams.delete("accept_invite");
+    window.history.replaceState({}, "", clean.toString());
+    if (reset) {
+      // deferred: opening the dialog is a reaction to the URL, not state derived during render
+      window.setTimeout(() => {
+        setResetToken(reset);
+        setAuthView("reset");
+        setLoginModalOpen(true);
+      }, 0);
+    }
+    if (invite) {
+      window.setTimeout(() => {
+        setInviteToken(invite);
+        setAuthView("invite");
+        setLoginModalOpen(true);
+      }, 0);
+    }
+    if (verify) {
+      api
+        .verifyEmail(verify)
+        .then(() => toast({ title: "Email confirmed", description: "Thanks, your email address is verified.", tone: "success" }))
+        .catch((e: Error) => toast({ title: "Could not verify email", description: e.message, tone: "error" }));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const {
@@ -94,6 +151,8 @@ export function AppShell({
     setAccent,
     authUser,
     loginWithAccount,
+    registerWithAccount,
+    acceptInvitation,
     logoutAccount,
   } = useWorkspace();
 
@@ -459,6 +518,7 @@ export function AppShell({
           </div>
 
           <div ref={profileRef} className="relative flex items-center gap-2">
+            <NotificationBell />
             <button
               type="button"
               onClick={() => setProfileMenuOpen((v) => !v)}
@@ -654,6 +714,8 @@ export function AppShell({
           </div>
         </header>
 
+        <ApiStatusBanner />
+        <AccountBanner />
         <main className="w-full flex-1 px-4 pb-16 pt-6 lg:px-7">
           <div className="mb-6 grid grid-cols-1 items-end gap-3 lg:grid-cols-12">
             <div className="lg:col-span-8">
@@ -684,72 +746,217 @@ export function AppShell({
 
       <Modal
         open={loginModalOpen}
-        onClose={() => setLoginModalOpen(false)}
-        title="Sign in with Organization Account"
-        subtitle="Authenticate via PBKDF2 verification and verified HS256 JWT Bearer session"
+        onClose={() => {
+          setLoginModalOpen(false);
+          setAuthView("main");
+        }}
+        title={signupMode ? "Create an Organization Account" : "Sign in with Organization Account"}
+        subtitle="Passwords are verified server-side (PBKDF2) and sessions use signed JWT Bearer tokens"
       >
-        <div className="space-y-3.5">
-          <div className="flex flex-wrap gap-1.5 text-[11px]">
-            <button
-              type="button"
+        {authView === "forgot" && (
+          <div className="space-y-3.5">
+            <p className="text-xs text-[var(--ink-muted)]">Enter your work email and we will send a reset link that is valid for 30 minutes.</p>
+            <InputField label="Work email">
+              <input type="email" value={loginEmail} onChange={(e) => setLoginEmail(e.target.value)} className={inputClass} />
+            </InputField>
+            <Button
+              variant="primary"
+              className="w-full"
+              loading={loginBusy}
+              disabled={!emailOk}
               onClick={() => {
-                setLoginEmail("exporter@kovai.in");
-                setLoginPassword("TradeBridge!2026");
+                setLoginBusy(true);
+                void api
+                  .requestPasswordReset(loginEmail)
+                  .then((r) => toast({ title: "Check your inbox", description: r.message, tone: "success" }))
+                  .catch((e: Error) => toast({ title: "Could not send reset link", description: e.message, tone: "error" }))
+                  .finally(() => setLoginBusy(false));
               }}
-              className="rounded-full border border-[var(--line)] bg-[var(--surface-2)] px-2.5 py-1 text-[var(--ink)] hover:border-[var(--brand)]"
             >
-              Exporter (Kovai Drives)
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setLoginEmail("buyer@midlands.co.uk");
-                setLoginPassword("TradeBridge!2026");
-              }}
-              className="rounded-full border border-[var(--line)] bg-[var(--surface-2)] px-2.5 py-1 text-[var(--ink)] hover:border-[var(--brand)]"
-            >
-              Buyer (Midlands Eng UK)
+              Send reset link
+            </Button>
+            <button type="button" onClick={() => setAuthView("main")} className="w-full text-center text-[11px] text-[var(--brand)] hover:underline">
+              Back to sign in
             </button>
           </div>
+        )}
+        {authView === "invite" && (
+          <div className="space-y-3.5">
+            <p className="text-[12px] text-[var(--ink-muted)]">
+              You were invited to join your company on TradeBridge. Choose a password to finish.
+            </p>
+            <InputField label="Your full name">
+              <input value={inviteName} onChange={(e) => setInviteName(e.target.value)} className={inputClass} />
+            </InputField>
+            <InputField label="Password (10+ characters, mix 3 of: a-z, A-Z, 0-9, symbols)">
+              <input type="password" autoComplete="new-password" value={loginPassword} onChange={(e) => setLoginPassword(e.target.value)} className={inputClass} />
+            </InputField>
+            <label className="flex items-start gap-2 text-[11px] text-[var(--ink-muted)]">
+              <input type="checkbox" checked={signupConsent} onChange={(e) => setSignupConsent(e.target.checked)} className="mt-0.5" />
+              I consent to processing of my data under the DPDP Act for trade-matching purposes.
+            </label>
+            <Button
+              variant="primary"
+              className="w-full"
+              loading={loginBusy}
+              disabled={!passwordOk || inviteName.trim().length < 2 || !signupConsent}
+              onClick={() => {
+                setLoginBusy(true);
+                void acceptInvitation({ token: inviteToken, password: loginPassword, full_name: inviteName, dpdp_consent: signupConsent })
+                  .then((u) => {
+                    toast({ title: `Welcome, ${u.full_name}`, description: "You joined your company's workspace.", tone: "success" });
+                    setLoginPassword("");
+                    setAuthView("main");
+                    setLoginModalOpen(false);
+                  })
+                  .catch((e: Error) => toast({ title: "Could not accept invitation", description: e.message, tone: "error" }))
+                  .finally(() => setLoginBusy(false));
+              }}
+            >
+              Join company
+            </Button>
+          </div>
+        )}
+        {authView === "reset" && (
+          <div className="space-y-3.5">
+            <InputField label="New password (10+ characters, mix 3 of: a-z, A-Z, 0-9, symbols)">
+              <input type="password" autoComplete="new-password" value={loginPassword} onChange={(e) => setLoginPassword(e.target.value)} className={inputClass} />
+            </InputField>
+            <Button
+              variant="primary"
+              className="w-full"
+              loading={loginBusy}
+              disabled={!passwordOk}
+              onClick={() => {
+                setLoginBusy(true);
+                void api
+                  .confirmPasswordReset(resetToken, loginPassword)
+                  .then(() => {
+                    toast({ title: "Password updated", description: "Sign in with your new password.", tone: "success" });
+                    setLoginPassword("");
+                    setAuthView("main");
+                  })
+                  .catch((e: Error) => toast({ title: "Reset failed", description: e.message, tone: "error" }))
+                  .finally(() => setLoginBusy(false));
+              }}
+            >
+              Set new password
+            </Button>
+          </div>
+        )}
+        <div className={authView === "main" ? "space-y-3.5" : "hidden"}>
+          {signupMode && (
+            <>
+              <InputField label="Your full name">
+                <input value={signupName} onChange={(e) => setSignupName(e.target.value)} className={inputClass} />
+              </InputField>
+              <InputField label="Company name">
+                <input value={signupCompany} onChange={(e) => setSignupCompany(e.target.value)} className={inputClass} />
+              </InputField>
+              <div className="grid grid-cols-2 gap-3">
+                <InputField label="Country">
+                  <select value={signupCountry} onChange={(e) => setSignupCountry(e.target.value)} className={inputClass}>
+                    {(countriesQuery.data?.items ?? []).map((c) => (
+                      <option key={c.iso2} value={c.iso2}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
+                </InputField>
+                <InputField label="Role">
+                  <select
+                    value={signupRole}
+                    onChange={(e) => setSignupRole(e.target.value as typeof signupRole)}
+                    className={inputClass}
+                  >
+                    <option value="exporter">Exporter</option>
+                    <option value="importer">Importer</option>
+                    <option value="distributor">Distributor</option>
+                  </select>
+                </InputField>
+              </div>
+            </>
+          )}
           <InputField label="Work email">
             <input
               type="email"
+              autoComplete="username"
               value={loginEmail}
               onChange={(e) => setLoginEmail(e.target.value)}
               className={inputClass}
             />
           </InputField>
-          <InputField label="Password">
+          <InputField label={signupMode ? "Password (10+ characters, mix 3 of: a-z, A-Z, 0-9, symbols)" : "Password"}>
             <input
               type="password"
+              autoComplete={signupMode ? "new-password" : "current-password"}
               value={loginPassword}
               onChange={(e) => setLoginPassword(e.target.value)}
               className={inputClass}
             />
           </InputField>
+          {signupMode && loginPassword.length > 0 && !passwordOk && (
+            <p className="text-[11px] text-[var(--risk)]">Use at least 10 characters mixing three of: lowercase, uppercase, digits, symbols.</p>
+          )}
+          {!signupMode && (
+            <button type="button" onClick={() => setAuthView("forgot")} className="text-[11px] text-[var(--brand)] hover:underline">
+              Forgot password?
+            </button>
+          )}
+          {signupMode && (
+            <label className="flex items-start gap-2 text-[11px] text-[var(--ink-muted)]">
+              <input
+                type="checkbox"
+                checked={signupConsent}
+                onChange={(e) => setSignupConsent(e.target.checked)}
+                className="mt-0.5"
+              />
+              I consent to processing of my data under the DPDP Act for trade-matching purposes.
+            </label>
+          )}
           <Button
             variant="primary"
             className="w-full"
             loading={loginBusy}
+            disabled={signupMode && (!signupConsent || !signupFormValid)}
             onClick={() => {
               setLoginBusy(true);
-              void loginWithAccount(loginEmail, loginPassword)
+              const action = signupMode
+                ? registerWithAccount({
+                    email: loginEmail,
+                    password: loginPassword,
+                    full_name: signupName,
+                    company_name: signupCompany,
+                    country_iso2: signupCountry,
+                    role: signupRole,
+                    dpdp_consent: signupConsent,
+                  })
+                : loginWithAccount(loginEmail, loginPassword);
+              void action
                 .then((u) => {
                   toast({
                     title: `Signed in as ${u.full_name}`,
                     description: `Verified JWT active for ${u.org_id} (${u.role})`,
                     tone: "success",
                   });
+                  setLoginPassword("");
                   setLoginModalOpen(false);
                 })
                 .catch((err: Error) => {
-                  toast({ title: "Sign-in failed", description: err.message, tone: "error" });
+                  toast({ title: signupMode ? "Sign-up failed" : "Sign-in failed", description: err.message, tone: "error" });
                 })
                 .finally(() => setLoginBusy(false));
             }}
           >
-            Sign in &amp; Issue JWT
+            {signupMode ? "Create account" : "Sign in"}
           </Button>
+          <button
+            type="button"
+            onClick={() => setSignupMode((m) => !m)}
+            className="w-full text-center text-[11px] text-[var(--brand)] hover:underline"
+          >
+            {signupMode ? "Already have an account? Sign in" : "New organization? Create an account"}
+          </button>
         </div>
       </Modal>
     </div>

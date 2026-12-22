@@ -5,6 +5,8 @@ Run from backend/:
 """
 
 from datetime import datetime, timezone
+import os
+import secrets
 import sys
 import uuid
 
@@ -12,6 +14,7 @@ import httpx
 import pycountry
 
 from app.db.database import Base, SessionLocal, engine
+from app.services.demo_data import seed_demo as seed_demo_dataset
 from app.db.models import (
     Company,
     Country,
@@ -88,7 +91,8 @@ CHAPTER_SECTOR_MAP = {
 }
 
 
-def run_ingestion() -> None:
+def run_ingestion(seed_demo: bool = False) -> None:
+    """Ingest real reference data. Fictional demo tenants/listings/orders/users load only when seed_demo=True."""
     Base.metadata.create_all(bind=engine)
     db = SessionLocal()
     now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%d")
@@ -365,7 +369,10 @@ def run_ingestion() -> None:
                                 prev = raw_records_by_key.get(key)
                                 if not prev or val > prev["val"]:
                                     net_w = float(rec.get("netWgt") or 0.0)
-                                    qty = float(rec.get("qty") or 0.0)
+                                    # Comtrade imputes quantities for some reporters at a flat unit value
+                                    # (e.g. three countries all showing $937.22/unit). Imputed quantities are
+                                    # not observations, so fall back to weight instead.
+                                    qty = 0.0 if rec.get("isQtyEstimated") else float(rec.get("qty") or 0.0)
                                     raw_records_by_key[key] = {
                                         "val": val,
                                         "net_w": net_w,
@@ -382,12 +389,10 @@ def run_ingestion() -> None:
             yoy = (
                 round(((rec["val"] - prev_rec["val"]) / prev_rec["val"]) * 100.0, 1)
                 if prev_rec and prev_rec["val"] > 0
-                else 6.5
+                else 0.0  # unknown (no prior year loaded), never a made-up growth rate
             )
             c_obj = db.query(Country).filter(Country.iso2 == iso).first()
             imp_dep = c_obj.import_gdp_pct if c_obj else 45.0
-            if iso in {"AE", "SG", "AU", "GB", "OM"}:
-                imp_dep = max(imp_dep, 74.0)
 
             existing = (
                 db.query(TradeObservation)
@@ -415,7 +420,7 @@ def run_ingestion() -> None:
                         quantity=round(rec["qty"], 2),
                         quantity_unit="u",
                         yoy_growth_pct=yoy,
-                        supplier_concentration_hhi=0.36 if iso in {"US", "AU", "BR", "VN"} else 0.25,
+                        supplier_concentration_hhi=0.25,  # neutral placeholder: real HHI needs partner data (loaded by ingest_baci)
                         import_dependency_pct=imp_dep,
                         seasonal_peak_quarter="Q2-Q4",
                         version=1,
@@ -597,268 +602,23 @@ def run_ingestion() -> None:
             ])
             db.commit()
 
-        if db.query(Company).count() == 0:
-            companies = [
-                Company(
-                    id="comp_in_kovai_motors", tenant_id="comp_in_kovai_motors",
-                    name="Kovai Precision Drives Pvt Ltd", country_iso2="IN", role="exporter",
-                    business_type="Manufacturer", hs_codes=["850152", "850440"],
-                    default_hs_code="850152", default_destination_iso2="GB",
-                    certifications=["ISO 9001", "CE", "IE3 Efficiency", "UL"],
-                    verification_status="verified_kyb",
-                    registry_refs={"iec": "3209018472", "gstin_verified": True, "mca_active": True},
-                    annual_capacity_units=120000, purchasing_contact="exports@kovaidrives.example",
-                    sanctions_status="clear", moq_units=50, lead_time_days=22, risk_score=11.0,
-                    dpdp_consent_verified=True, data_provenance="OPTED_IN_EXPORTER_ONBOARDING", last_updated=now_iso,
-                ),
-                Company(
-                    id="comp_in_bharat_power", tenant_id="comp_in_bharat_power",
-                    name="BharatVolt Power Systems Ltd", country_iso2="IN", role="exporter",
-                    business_type="Manufacturer", hs_codes=["850440", "850152"],
-                    default_hs_code="850440", default_destination_iso2="US",
-                    certifications=["ISO 9001", "CE", "UL", "RoHS"],
-                    verification_status="verified_kyb",
-                    registry_refs={"iec": "0314092811", "gstin_verified": True, "mca_active": True},
-                    annual_capacity_units=85000, purchasing_contact="global@bharatvolt.example",
-                    sanctions_status="clear", moq_units=100, lead_time_days=28, risk_score=14.0,
-                    dpdp_consent_verified=True, data_provenance="OPTED_IN_EXPORTER_ONBOARDING", last_updated=now_iso,
-                ),
-                Company(
-                    id="comp_in_deccan_steel", tenant_id="comp_in_deccan_steel",
-                    name="Deccan Low-Carbon Alloys Ltd", country_iso2="IN", role="exporter",
-                    business_type="Manufacturer", hs_codes=["720851", "730890"],
-                    default_hs_code="720851", default_destination_iso2="DE",
-                    certifications=["ISO 9001", "CBAM MRV Verified", "EN 10025"],
-                    verification_status="verified_kyb",
-                    registry_refs={"iec": "0912044519", "gstin_verified": True},
-                    annual_capacity_units=250000, purchasing_contact="cbam@deccanalloys.example",
-                    sanctions_status="clear", moq_units=200, lead_time_days=25, risk_score=13.0,
-                    dpdp_consent_verified=True, data_provenance="OPTED_IN_EXPORTER_ONBOARDING", last_updated=now_iso,
-                ),
-                Company(
-                    id="comp_in_indus_digital", tenant_id="comp_in_indus_digital",
-                    name="IndusStack Cloud & Engineering Exports", country_iso2="IN", role="exporter",
-                    business_type="SaaS & Engineering Services", hs_codes=["847130"],
-                    default_hs_code="847130", default_destination_iso2="US",
-                    certifications=["SOC 2 Type II", "ISO 27001", "GDPR DPA"],
-                    verification_status="verified_kyb",
-                    registry_refs={"iec": "0519088210", "softex_registered": True},
-                    annual_capacity_units=500, purchasing_contact="enterprise@indusstack.example",
-                    sanctions_status="clear", moq_units=1, lead_time_days=7, risk_score=8.0,
-                    dpdp_consent_verified=True, data_provenance="OPTED_IN_DIGITAL_EXPORTER", last_updated=now_iso,
-                ),
-                Company(
-                    id="comp_de_rhein_ind", tenant_id="comp_de_rhein_ind",
-                    name="RheinWerk Industrieantriebe GmbH", country_iso2="DE", role="importer",
-                    business_type="OEM & Distributor", hs_codes=["850152", "850440"],
-                    default_hs_code="850152", default_destination_iso2="IN",
-                    certifications=["ISO 9001", "CE"], verification_status="verified_kyb",
-                    registry_refs={"eori": "DE48291044"}, annual_capacity_units=60000,
-                    estimated_annual_demand_usd=4_200_000.0, purchasing_contact="procurement@rheinwerk.example",
-                    sanctions_status="clear", moq_units=100, lead_time_days=30, risk_score=9.0,
-                    dpdp_consent_verified=True, data_provenance="OPTED_IN_BUYER_RFQ", last_updated=now_iso,
-                ),
-                Company(
-                    id="comp_gb_midlands_eng", tenant_id="comp_gb_midlands_eng",
-                    name="Midlands Motion & Gear Ltd", country_iso2="GB", role="importer",
-                    business_type="Wholesaler & Distributor", hs_codes=["850152", "640399"],
-                    default_hs_code="850152", default_destination_iso2="IN",
-                    certifications=["UKCA", "ISO 9001"], verification_status="verified_kyb",
-                    registry_refs={"companies_house": "08914231", "eori": "GB992817220000"},
-                    annual_capacity_units=40000, estimated_annual_demand_usd=2_850_000.0,
-                    purchasing_contact="sourcing@midlandsmotion.example", sanctions_status="clear",
-                    moq_units=100, lead_time_days=25, risk_score=10.0,
-                    dpdp_consent_verified=True, data_provenance="OPTED_IN_BUYER_RFQ", last_updated=now_iso,
-                ),
-                Company(
-                    id="comp_us_heartland_mfg", tenant_id="comp_us_heartland_mfg",
-                    name="Heartland Industrial Supply Inc.", country_iso2="US", role="importer",
-                    business_type="Distributor", hs_codes=["850152", "843290"],
-                    default_hs_code="850152", default_destination_iso2="IN",
-                    certifications=["UL", "ISO 9001"], verification_status="verified_kyb",
-                    registry_refs={"source": "US_CBP_PUBLIC_MANIFEST_OPTED_IN"},
-                    annual_capacity_units=95000, estimated_annual_demand_usd=6_500_000.0,
-                    purchasing_contact="imports@heartlandsupply.example", sanctions_status="clear",
-                    moq_units=250, lead_time_days=35, risk_score=12.0,
-                    dpdp_consent_verified=True, data_provenance="US_FOIA_MANIFEST_AND_OPT_IN", last_updated=now_iso,
-                ),
-            ]
-            db.add_all(companies)
-            db.commit()
-        else:
-            defaults_map = {
-                "comp_in_kovai_motors": ("850152", "GB"),
-                "comp_in_bharat_power": ("850440", "US"),
-                "comp_in_deccan_steel": ("720851", "DE"),
-                "comp_in_indus_digital": ("847130", "US"),
-                "comp_de_rhein_ind": ("850152", "IN"),
-                "comp_gb_midlands_eng": ("850152", "IN"),
-                "comp_us_heartland_mfg": ("850152", "IN"),
-            }
-            for cid, (d_hs, d_dest) in defaults_map.items():
-                comp = db.query(Company).filter(Company.id == cid).first()
-                if comp:
-                    comp.default_hs_code = d_hs
-                    comp.default_destination_iso2 = d_dest
-                    if d_hs not in (comp.hs_codes or []):
-                        comp.hs_codes = [d_hs] + list(comp.hs_codes or [])
-            db.commit()
+        if seed_demo:
+            # Fictional tenants come from app/data/demo/demo_dataset.json (schema-validated, flagged DEMO_FICTIONAL).
+            demo_password = os.environ.get("TRADEBRIDGE_DEMO_PASSWORD") or secrets.token_urlsafe(12)
+            added = seed_demo_dataset(db, demo_password)
+            if added.get("users") and not os.environ.get("TRADEBRIDGE_DEMO_PASSWORD"):
+                print(f"Demo users created. Generated password for all demo accounts: {demo_password}")
+            print(f"Demo data added: {added or 'nothing (tables already populated)'}")
 
-        if db.query(Product).count() == 0:
-            db.add_all([
-                Product(id="prod_kovai_ie3", company_id="comp_in_kovai_motors", name="7.5 kW IE3 3-Phase Induction Motor", hs_code="850152", origin_iso2="IN", unit_price_usd=138.0, unit_weight_kg=42.0, quantity_unit="u", moq_units=50, certifications=["ISO 9001", "CE", "IE3 Efficiency"]),
-                Product(id="prod_bharat_vfd", company_id="comp_in_bharat_power", name="15 kW Industrial VFD / Static Converter", hs_code="850440", origin_iso2="IN", unit_price_usd=210.0, unit_weight_kg=14.0, quantity_unit="u", moq_units=100, certifications=["ISO 9001", "CE", "UL", "RoHS"]),
-                Product(id="prod_deccan_hrc", company_id="comp_in_deccan_steel", name="DRI-EAF Low-Carbon Hot Rolled Steel Plate", hs_code="720851", origin_iso2="IN", unit_price_usd=615.0, unit_weight_kg=1000.0, quantity_unit="t", moq_units=200, certifications=["ISO 9001", "CBAM MRV Verified"]),
-            ])
-            db.commit()
 
-        if db.query(MarketplaceListing).count() == 0:
-            listings = [
-                # Physical Goods
-                MarketplaceListing(id="lst_phys_01", tenant_id="comp_in_kovai_motors", company_id="comp_in_kovai_motors", listing_type="offer", category="physical_goods", subcategory="machinery", title="7.5 kW IE3 Multi-Phase Industrial AC Motors", description="Cast-iron frame IE3 motors eligible for 0% UK CETA & UAE CEPA duty with Electronic CoO.", hs_code="850152", price_usd=138.0, currency="USD", unit="unit", origin_iso2="IN", buyer_countries=["GB", "DE", "AE", "US"], certifications=["CE", "UL", "IE3 Efficiency"]),
-                MarketplaceListing(id="lst_phys_02", tenant_id="comp_in_bharat_power", company_id="comp_in_bharat_power", listing_type="offer", category="physical_goods", subcategory="electronics", title="15 kW Industrial VFD & Static Power Converters", description="IP54 industrial variable frequency drives with RoHS & UL 61800 compliance.", hs_code="850440", price_usd=210.0, currency="USD", unit="unit", origin_iso2="IN", buyer_countries=["US", "AU", "GB", "DE"], certifications=["UL", "CE", "RoHS"]),
-                MarketplaceListing(id="lst_phys_03", tenant_id="comp_in_deccan_steel", company_id="comp_in_deccan_steel", listing_type="offer", category="physical_goods", subcategory="metals", title="CBAM-Verified Low-Carbon Hot Rolled Steel (>10mm)", description="Third-party MRV verified 1.42 tCO2e/t EAF steel minimizing EU CBAM certificate exposure.", hs_code="720851", price_usd=615.0, currency="USD", unit="tonne", origin_iso2="IN", buyer_countries=["DE", "NL", "GB", "AE"], certifications=["CBAM MRV Verified", "EN 10025"]),
-                MarketplaceListing(id="lst_phys_04", tenant_id="comp_gb_midlands_eng", company_id="comp_gb_midlands_eng", listing_type="demand", category="physical_goods", subcategory="machinery", title="Wanted: 1,200 IE3 Motors (5.5–11 kW) CIF UK Port", description="Annual UK distributor contract leveraging India–UK CETA 0% tariff.", hs_code="850152", price_usd=162.0, currency="USD", unit="unit", origin_iso2="GB", buyer_countries=["IN"], certifications=["UKCA", "CE"]),
-                # Digital Exports (software, SaaS, content, data)
-                MarketplaceListing(id="lst_dig_01", tenant_id="comp_in_indus_digital", company_id="comp_in_indus_digital", listing_type="offer", category="digital_exports", subcategory="saas", title="SupplyChain Twin & CBAM Carbon MRV SaaS Platform", description="Multi-tenant cloud compliance & emissions accounting suite exported under SOFTEX/LUT.", hs_code=None, price_usd=1450.0, currency="USD", unit="month", origin_iso2="IN", buyer_countries=["DE", "GB", "US", "SG"], certifications=["SOC 2 Type II", "ISO 27001"]),
-                MarketplaceListing(id="lst_dig_02", tenant_id="comp_in_indus_digital", company_id="comp_in_indus_digital", listing_type="offer", category="digital_exports", subcategory="software", title="Embedded Firmware & PLC Control Software Packages", description="Turnkey IEC-61131 motor-drive control firmware licensed for EU/US OEM machinery.", hs_code=None, price_usd=18500.0, currency="USD", unit="licence", origin_iso2="IN", buyer_countries=["DE", "US", "JP"], certifications=["ISO 27001"]),
-                MarketplaceListing(id="lst_dig_03", tenant_id="comp_in_indus_digital", company_id="comp_in_indus_digital", listing_type="offer", category="digital_exports", subcategory="data", title="Verified APAC Industrial Supplier ESG & Tariff Feed", description="Structured API dataset covering facility certifications and carbon benchmarks.", hs_code=None, price_usd=650.0, currency="USD", unit="month", origin_iso2="IN", buyer_countries=["GB", "CH", "US"], certifications=["GDPR DPA"]),
-                MarketplaceListing(id="lst_dig_04", tenant_id="comp_in_indus_digital", company_id="comp_in_indus_digital", listing_type="offer", category="digital_exports", subcategory="content", title="Multilingual Technical CAD & Ecodesign Documentation", description="Localized EU/UK machinery compliance manuals and interactive 3D parts catalogs.", hs_code=None, price_usd=3200.0, currency="USD", unit="package", origin_iso2="IN", buyer_countries=["DE", "FR", "GB"], certifications=["ISO 9001"]),
-                # Services (IT, consulting, design, logistics, education, healthcare)
-                MarketplaceListing(id="lst_srv_01", tenant_id="comp_in_indus_digital", company_id="comp_in_indus_digital", listing_type="offer", category="services", subcategory="it", title="ERP & SAP Customs / DGFT Open-API Integration Team", description="Dedicated cloud integration pod connecting corporate ERPs to ICEGATE & CoO APIs.", hs_code=None, price_usd=4800.0, currency="USD", unit="sprint", origin_iso2="IN", buyer_countries=["AE", "GB", "US", "AU"], certifications=["ISO 27001"]),
-                MarketplaceListing(id="lst_srv_02", tenant_id="comp_in_deccan_steel", company_id="comp_in_deccan_steel", listing_type="offer", category="services", subcategory="consulting", title="EU CBAM MRV Verification & Decarbonization Advisory", description="Accredited audit preparation for steel, aluminium, and cement exporters.", hs_code=None, price_usd=6500.0, currency="USD", unit="engagement", origin_iso2="IN", buyer_countries=["IN", "VN", "AE", "DE"], certifications=["CBAM MRV Verified"]),
-                MarketplaceListing(id="lst_srv_03", tenant_id="comp_in_kovai_motors", company_id="comp_in_kovai_motors", listing_type="offer", category="services", subcategory="design", title="Industrial CAD/FEA Motor Housing & Thermal Engineering", description="Contract mechanical design and thermal simulation for European OEM drives.", hs_code=None, price_usd=55.0, currency="USD", unit="hour", origin_iso2="IN", buyer_countries=["DE", "CH", "US"], certifications=["ISO 9001"]),
-                MarketplaceListing(id="lst_srv_04", tenant_id="comp_gb_midlands_eng", company_id="comp_gb_midlands_eng", listing_type="offer", category="services", subcategory="logistics", title="UK Port Clearance, Bonded Warehousing & DDP Delivery", description="Felixstowe & Southampton FCL/LCL customs brokerage and UK last-mile fulfilment.", hs_code=None, price_usd=420.0, currency="USD", unit="container", origin_iso2="GB", buyer_countries=["IN", "VN", "CN"], certifications=["UKCA", "ISO 9001"]),
-                MarketplaceListing(id="lst_srv_05", tenant_id="comp_in_indus_digital", company_id="comp_in_indus_digital", listing_type="offer", category="services", subcategory="education", title="Cross-Border Export Compliance & Incoterms Corporate Training", description="Live cohort workshops on Rules of Origin, CBAM filing, and trade finance.", hs_code=None, price_usd=1800.0, currency="USD", unit="cohort", origin_iso2="IN", buyer_countries=["IN", "AE", "SG"], certifications=["ISO 9001"]),
-                MarketplaceListing(id="lst_srv_06", tenant_id="comp_in_indus_digital", company_id="comp_in_indus_digital", listing_type="offer", category="services", subcategory="healthcare", title="Teleradiology & Clinical Trial Biometrics Data Operations", description="HIPAA/GDPR-aligned remote clinical coding and diagnostic reporting.", hs_code=None, price_usd=3900.0, currency="USD", unit="month", origin_iso2="IN", buyer_countries=["US", "GB", "AU"], certifications=["ISO 27001", "GDPR DPA"]),
-                # Other
-                MarketplaceListing(id="lst_oth_01", tenant_id="comp_in_kovai_motors", company_id="comp_in_kovai_motors", listing_type="offer", category="other", subcategory="ip_licensing", title="IE4 Permanent Magnet Rotor Patent & Tooling Licence", description="Technology transfer & manufacturing blueprint licensing for regional assembly.", hs_code=None, price_usd=45000.0, currency="USD", unit="licence", origin_iso2="IN", buyer_countries=["BR", "AE", "AU"], certifications=["ISO 9001"]),
-                MarketplaceListing(id="lst_oth_02", tenant_id="comp_de_rhein_ind", company_id="comp_de_rhein_ind", listing_type="demand", category="other", subcategory="contract_mfg", title="Joint-Venture / Contract Assembly Partner Wanted (India)", description="Seeking ISO 9001 precision drive assembly partner for APAC distribution.", hs_code="850152", price_usd=120000.0, currency="USD", unit="contract", origin_iso2="DE", buyer_countries=["IN"], certifications=["ISO 9001", "CE"]),
-            ]
-            db.add_all(listings)
-            db.commit()
+        from scripts.fill_missing_coordinates import fill
 
-        if db.query(RFQ).count() == 0:
-            db.add_all([
-                RFQ(id="rfq_gb_motors_01", tenant_id="comp_gb_midlands_eng", buyer_company_id="comp_gb_midlands_eng", hs_code="850152", title="1,200 units IE3 Multi-Phase AC Motors (5.5–11 kW)", destination_iso2="GB", quantity=1200, target_unit_price_usd=162.0, incoterm="CIF", required_certifications=["CE", "ISO 9001"], delivery_window_days=40, status="open"),
-                RFQ(id="rfq_de_drives_02", tenant_id="comp_de_rhein_ind", buyer_company_id="comp_de_rhein_ind", hs_code="850152", title="2,000 units Industrial AC Motors 400V IE3", destination_iso2="DE", quantity=2000, target_unit_price_usd=155.0, incoterm="CIF", required_certifications=["CE", "IE3 Efficiency"], delivery_window_days=45, status="open"),
-                RFQ(id="rfq_us_agri_03", tenant_id="comp_us_heartland_mfg", buyer_company_id="comp_us_heartland_mfg", hs_code="850152", title="800 units NEMA/UL Industrial Motors", destination_iso2="US", quantity=800, target_unit_price_usd=170.0, incoterm="FOB", required_certifications=["UL", "ISO 9001"], delivery_window_days=35, status="open"),
-            ])
-            db.commit()
-
-        if db.query(Quotation).count() == 0:
-            db.add(
-                Quotation(
-                    id="quote_kovai_01", tenant_id="comp_in_kovai_motors", rfq_id="rfq_gb_motors_01",
-                    supplier_company_id="comp_in_kovai_motors", quoted_unit_price_usd=172.0,
-                    confidential_floor_price_usd=151.0, incoterm="CIF", lead_time_days=22,
-                    notes="Includes UK-India CETA Electronic CoO for 0% UK import duty.",
-                )
-            )
-            db.commit()
-
-        if db.query(TradeOrder).count() == 0:
-            db.add_all([
-                TradeOrder(id="po_tb_2026_001", tenant_id="comp_gb_midlands_eng", rfq_id="rfq_gb_motors_01", buyer_company_id="comp_gb_midlands_eng", supplier_company_id="comp_in_kovai_motors", hs_code="850152", destination_iso2="GB", quantity=500, agreed_unit_price_usd=166.0, incoterm="CIF", total_contract_value_usd=83000.0, payment_terms="30% Advance / 70% Irrevocable L/C at Sight", documents_checklist={"commercial_invoice": "ready", "packing_list": "ready", "electronic_coo_uk_ceta": "submitted_dgft", "marine_insurance_policy": "pending", "bill_of_lading": "pending"}, status="coo_in_progress", order_month="2026-10"),
-                TradeOrder(id="po_tb_2026_002", tenant_id="comp_de_rhein_ind", rfq_id="rfq_de_drives_02", buyer_company_id="comp_de_rhein_ind", supplier_company_id="comp_in_bharat_power", hs_code="850440", destination_iso2="DE", quantity=400, agreed_unit_price_usd=215.0, incoterm="CIF", total_contract_value_usd=86000.0, payment_terms="Irrevocable L/C 60 Days", documents_checklist={"commercial_invoice": "ready", "packing_list": "ready", "ce_declaration": "ready", "bill_of_lading": "ready"}, status="shipped", order_month="2026-11"),
-                TradeOrder(id="po_tb_2026_003", tenant_id="comp_us_heartland_mfg", rfq_id="rfq_us_agri_03", buyer_company_id="comp_us_heartland_mfg", supplier_company_id="comp_in_kovai_motors", hs_code="850152", destination_iso2="US", quantity=300, agreed_unit_price_usd=168.0, incoterm="FOB", total_contract_value_usd=50400.0, payment_terms="30% Advance / 70% CAD", documents_checklist={"commercial_invoice": "ready", "packing_list": "draft", "isf_10_2": "pending"}, status="po_issued", order_month="2026-12"),
-            ])
-            db.commit()
-
-        if db.query(TradeScheme).count() == 0:
-            db.add_all([
-                TradeScheme(id="sch_in_rodtep", country_iso2="IN", hs_chapter="ALL", perspective="exporter", kind="scheme", title="RoDTEP Duty Remission Scheme", summary="Refunds embedded central, state, and local duties/levies on exported industrial & consumer goods via transferable e-scrips.", benefit_value="0.8% – 4.3% of FOB value", eligibility="ICEGATE shipping bill with RoDTEP claim declaration", official_url="https://www.dgft.gov.in", source="DGFT Foreign Trade Policy"),
-                TradeScheme(id="sch_in_dbk", country_iso2="IN", hs_chapter="85", perspective="manufacturer", kind="incentive", title="All-Industry Duty Drawback (AIR)", summary="Rebates customs duty paid on imported copper windings, silicon steel laminations & components used in exported AC motors/converters.", benefit_value="1.5% – 2.9% FOB rebate", eligibility="Brand-rate or AIR schedule claim via Customs EDI", official_url="https://www.cbic.gov.in", source="CBIC India"),
-                TradeScheme(id="sch_in_mai_grant", country_iso2="IN", hs_chapter="ALL", perspective="exporter", kind="grant", title="Market Access Initiative (MAI) Trade Fair & Certification Grant", summary="Reimburses overseas booth sponsorship, UL/CE product testing fees, and buyer delegation travel for MSME exporters.", benefit_value="Up to INR 5 Lakh grant per market", eligibility="Valid RCMC from EEPC / Export Promotion Council", official_url="https://commerce.gov.in", source="Ministry of Commerce"),
-                TradeScheme(id="sch_in_ecgc", country_iso2="IN", hs_chapter="ALL", perspective="exporter", kind="sponsorship", title="ECGC Whole-Turnover & Buyer Risk Cover (NIRVIK)", summary="Covers commercial & political non-payment risk on Open Account / L/C exports up to 90% loss indemnity.", benefit_value="Up to 90% export credit insurance", eligibility="Registered Indian exporter with IEC", official_url="https://www.ecgc.in", source="ECGC India"),
-                TradeScheme(id="sch_eu_cbam_prob", country_iso2="DE", hs_chapter="72", perspective="importer", kind="problem", title="EU CBAM Embedded Emissions Reporting Bottleneck", summary="Importers face punitive default emission surcharges unless upstream Indian mills provide third-party ISO 14064/MRV quarterly emissions data.", benefit_value="Can save EUR 35–85/tonne on steel", eligibility="Verified installation MRV report required", official_url="https://taxation-customs.ec.europa.eu", source="European Commission CBAM"),
-                TradeScheme(id="sch_us_ul_prob", country_iso2="US", hs_chapter="85", perspective="distributor", kind="problem", title="UL 1004 / NEMA Frame & ISF 10+2 Compliance Delay", summary="Industrial AC drives and motors without UL/CSA listing or 24-hour pre-lading ISF 10+2 filings face CBP holds and demurrage.", benefit_value="Avoids $5,000 CBP ISF bond penalty", eligibility="Mandatory UL mark + broker ISF filing", official_url="https://www.cbp.gov", source="US CBP Import Guide"),
-                TradeScheme(id="sch_gb_dcts_inc", country_iso2="GB", hs_chapter="ALL", perspective="importer", kind="scheme", title="UK–India CETA & DCTS Preferential Tariff Relief", summary="Eliminates or cuts UK MFN tariffs upon submitting electronic Rules-of-Origin declaration on qualifying manufactures.", benefit_value="2% – 8% duty elimination", eligibility="Originating value-add threshold + e-CoO", official_url="https://www.gov.uk", source="UK DBT Tariff Schedule"),
-                TradeScheme(id="sch_ff_icegate_prob", country_iso2="ALL", perspective="freight_forwarder", hs_chapter="ALL", kind="problem", title="LCL Port Congestion & Red Sea Rerouting Transit Variance", summary="Container transit to Rotterdam/Felixstowe via Cape of Good Hope adds 10–14 days and peak-season surcharge volatility.", benefit_value="Buffer +12d SLA on CIF/DDP", eligibility="All Asia–Europe ocean lanes", official_url="", source="Global Container Index"),
-                TradeScheme(id="sch_ret_warranty", country_iso2="ALL", hs_chapter="85", perspective="retailer", kind="problem", title="Spare-Parts Turnaround & Cross-Border RMA Costs", summary="Retailers and OEM dealers require bonded regional buffer stock or distributor SLA agreements to keep shelf availability >98%.", benefit_value="Cuts reverse logistics loss by 18%", eligibility="Distributor consignment stock SLA", official_url="", source="Retail Distribution Benchmark"),
-                TradeScheme(id="sch_end_tco", country_iso2="ALL", hs_chapter="85", perspective="end_customer", kind="incentive", title="IE3 / IE4 Energy Efficiency Industrial Capex Subsidy", summary="End buyers upgrading from IE1/IE2 to IE3/IE4 electric motors qualify for utility rebates in DE, GB, and US manufacturing zones.", benefit_value="10% – 20% utility capex rebate", eligibility="Certified IE3+ test plate on motor", official_url="", source="Industrial Energy Efficiency Programs"),
-                TradeScheme(id="sch_pli_mfg", country_iso2="IN", hs_chapter="85", perspective="manufacturer", kind="grant", title="Production Linked Incentive (PLI) White Goods & Drives", summary="Incentivizes domestic component manufacturing & precision drive tooling expansion with annual incremental sales rebates.", benefit_value="4% – 6% on incremental sales", eligibility="DPIIT-approved greenfield/brownfield capex", official_url="https://www.dpiit.gov.in", source="DPIIT India"),
-            ])
-            db.commit()
-
-        if not db.query(UserPreference).filter(UserPreference.tenant_id == "default").first():
-            db.add(UserPreference(tenant_id="default", theme="light", accent="teal", density="comfortable", default_hs_code="850152", default_currency="USD"))
-            db.commit()
-
-        if db.query(SavedReport).count() == 0:
-            db.add(
-                SavedReport(
-                    id="rep_exec_export_desk",
-                    tenant_id="comp_in_kovai_motors",
-                    name="Global Motors & Drives Opportunity Matrix",
-                    description="Executive layout pairing world choropleth, product × country heatmap, FTA coverage & order funnel.",
-                    config_json={
-                        "subTab": "overview",
-                        "colorScale": "teal_amber",
-                        "hsCode": "850152",
-                        "origin": "IN",
-                        "widgets": [
-                            {"id": "demand_trend", "title": "Demand trend line", "w": 6, "order": 1},
-                            {"id": "import_pool", "title": "Import pool by region", "w": 6, "order": 2},
-                            {"id": "product_heatmap", "title": "Product × Country demand heatmap", "w": 8, "order": 3},
-                            {"id": "treemap_chapters", "title": "Top HS chapters treemap", "w": 4, "order": 4},
-                            {"id": "sankey_routes", "title": "Global trade routes Sankey", "w": 6, "order": 5},
-                            {"id": "radar_scoring", "title": "Market scoring radar", "w": 6, "order": 6},
-                        ],
-                    },
-                    share_token="exec-motors-v1",
-                    is_shared=True,
-                )
-            )
-            db.commit()
-
-        if db.query(OrganizationUser).count() == 0:
-            now_dt = datetime.now(timezone.utc)
-            db.add_all([
-                OrganizationUser(
-                    id="usr_kovai_01",
-                    email="exporter@kovai.in",
-                    full_name="Arjun Kumar (Kovai Drives)",
-                    org_id="comp_in_kovai_motors",
-                    role="exporter",
-                    password_hash=hash_password("TradeBridge!2026"),
-                    dpdp_consent_at=now_dt,
-                ),
-                OrganizationUser(
-                    id="usr_midlands_01",
-                    email="buyer@midlands.co.uk",
-                    full_name="Claire Bennett (Midlands Eng)",
-                    org_id="comp_gb_midlands_eng",
-                    role="importer",
-                    password_hash=hash_password("TradeBridge!2026"),
-                    dpdp_consent_at=now_dt,
-                ),
-                OrganizationUser(
-                    id="usr_rhein_01",
-                    email="buyer@rheinwerk.de",
-                    full_name="Lukas Weber (RheinWerk GmbH)",
-                    org_id="comp_de_rhein_ind",
-                    role="importer",
-                    password_hash=hash_password("TradeBridge!2026"),
-                    dpdp_consent_at=now_dt,
-                ),
-                OrganizationUser(
-                    id="usr_admin_01",
-                    email="admin@tradebridge.local",
-                    full_name="Platform Compliance Admin",
-                    org_id="platform_admin",
-                    role="admin",
-                    password_hash=hash_password("AdminBridge!2026"),
-                    dpdp_consent_at=now_dt,
-                ),
-            ])
-            db.commit()
-
+        print(f"Filled capital coordinates for {fill(db)} territories the World Bank list lacks")
         print("Ingestion complete!")
     finally:
         db.close()
 
 
 if __name__ == "__main__":
-    run_ingestion()
+    run_ingestion(seed_demo="--demo" in sys.argv)
     sys.exit(0)

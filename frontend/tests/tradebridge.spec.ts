@@ -1,4 +1,16 @@
 import { expect, test } from "@playwright/test";
+import type { Page } from "@playwright/test";
+
+/** Signs in through the UI with the seeded demo account (needs TRADEBRIDGE_DEMO_PASSWORD). */
+async function signIn(page: Page) {
+  await page.getByRole("button", { name: "Open organization profile and desk preferences" }).click();
+  await page.getByRole("button", { name: /Sign in/i }).first().click();
+  await page.getByLabel("Work email").fill("exporter@kovai.in");
+  await page.getByLabel("Password").fill(process.env.TRADEBRIDGE_DEMO_PASSWORD ?? "");
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await expect(page.getByText(/Signed in as/i).first()).toBeVisible({ timeout: 20_000 });
+}
+
 
 test.describe("TradeBridge Multi-Tab Verification", () => {
   test("Landed Cost & Global Shell fixes verified cleanly with zero console errors", async ({ page }) => {
@@ -105,6 +117,7 @@ test.describe("TradeBridge Multi-Tab Verification", () => {
     page.on("pageerror", (err) => pageErrors.push(err.message));
 
     await page.goto("/?tab=orders", { waitUntil: "domcontentloaded" });
+    await signIn(page);
     await expect(page.getByText("Signed vault files:").first()).toBeVisible();
     await expect(page.getByText("Attach PDF / CoO").first()).toBeVisible();
 
@@ -134,7 +147,10 @@ test.describe("TradeBridge Multi-Tab Verification", () => {
     await page.getByRole("button", { name: "Open organization profile and desk preferences" }).click();
     await page.getByRole("button", { name: /Sign in with JWT/i }).click();
     await expect(page.getByText("Sign in with Organization Account")).toBeVisible();
-    await page.getByRole("button", { name: /Sign in & Issue JWT/i }).click();
+    // Requires a demo-seeded backend: `python -m scripts.ingest_real_data --demo` with TRADEBRIDGE_DEMO_PASSWORD set
+    await page.getByLabel("Work email").fill("exporter@kovai.in");
+    await page.getByLabel("Password").fill(process.env.TRADEBRIDGE_DEMO_PASSWORD ?? "");
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
     await expect(page.getByText(/Signed in as Arjun Kumar/)).toBeVisible();
 
     // Check Marketplace RFQs & Accept Quote button

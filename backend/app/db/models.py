@@ -92,6 +92,8 @@ class TradeObservation(Base):
     __tablename__ = "trade_observations"
     __table_args__ = (
         Index("ix_trade_flows_lookup", "reporter_iso2", "partner_iso2", "hs_code", "period"),
+        Index("ix_trade_obs_hs_flow_period", "hs_code", "flow", "period", "is_active"),
+        Index("ix_trade_obs_reporter_hs_flow", "reporter_iso2", "hs_code", "flow", "period"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
@@ -116,6 +118,30 @@ class TradeObservation(Base):
     source: Mapped[str] = mapped_column(String(64), default="UN_COMTRADE_API")
     source_id: Mapped[str] = mapped_column(String(64), default="UN_COMTRADE_API", server_default="UN_COMTRADE_API")
     source_updated_at: Mapped[str] = mapped_column(String(32), default="")
+
+
+class BilateralTradeFlow(Base):
+    """Reported merchandise flow from a partner (the exporter) into a reporter (the importing market)."""
+
+    __tablename__ = "bilateral_trade_flows"
+    __table_args__ = (
+        Index("ix_bilateral_lookup", "partner_iso2", "hs_code", "period"),
+        Index("uq_bilateral_version", "reporter_iso2", "partner_iso2", "hs_code", "period", "version", unique=True),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    reporter_iso2: Mapped[str] = mapped_column(ForeignKey("countries.iso2"), index=True)  # importing market
+    partner_iso2: Mapped[str] = mapped_column(ForeignKey("countries.iso2"), index=True)  # supplying country
+    hs_code: Mapped[str] = mapped_column(ForeignKey("hs_codes.code"), index=True)
+    period: Mapped[str] = mapped_column(String(16))
+    trade_value_usd: Mapped[float] = mapped_column(Float, nullable=False)  # 0.0 with has_trade=False means "no reported trade"
+    has_trade: Mapped[bool] = mapped_column(Boolean, default=True)
+    net_weight_kg: Mapped[float] = mapped_column(Float, default=0.0)
+    quantity: Mapped[float] = mapped_column(Float, default=0.0)
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
+    source_id: Mapped[str] = mapped_column(String(64), default="UN_COMTRADE_PUBLIC_PREVIEW")
+    retrieved_at: Mapped[str] = mapped_column(String(32), default="")
 
 
 class TradeAgreement(Base):
@@ -162,6 +188,122 @@ class TariffRate(Base):
     retrieved_at: Mapped[str] = mapped_column(String(32), default="")
 
 
+class Notification(Base):
+    """In-app notice for an organization (quote received, KYB decision, order dispute...)."""
+
+    __tablename__ = "notifications"
+
+    id: Mapped[str] = mapped_column(String(48), primary_key=True)
+    org_id: Mapped[str] = mapped_column(String(48), index=True)
+    kind: Mapped[str] = mapped_column(String(32))
+    title: Mapped[str] = mapped_column(String(200))
+    body: Mapped[str] = mapped_column(String(600), default="")
+    link: Mapped[str] = mapped_column(String(200), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+    read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class SanctionsEntry(Base):
+    """Entity names from public sanctions lists (OFAC SDN incl. aliases, UN Security Council consolidated list)."""
+
+    __tablename__ = "sanctions_entries"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    source: Mapped[str] = mapped_column(String(24), index=True)  # OFAC_SDN | UN_SC
+    source_uid: Mapped[str] = mapped_column(String(48))
+    name: Mapped[str] = mapped_column(String(400))
+    name_norm: Mapped[str] = mapped_column(String(400), index=True)
+    is_alias: Mapped[bool] = mapped_column(Boolean, default=False)
+    country: Mapped[str] = mapped_column(String(120), default="")
+    programs: Mapped[str] = mapped_column(String(200), default="")
+
+
+class HsConcordance(Base):
+    """Official UN Statistics Division correspondence between HS2022 and HS2017 six-digit codes."""
+
+    __tablename__ = "hs_concordance"
+
+    hs2022: Mapped[str] = mapped_column(String(6), primary_key=True)
+    hs2017: Mapped[str] = mapped_column(String(6), primary_key=True, index=True)
+
+
+class AlertRule(Base):
+    """A user-defined watch: notifies when a tariff, market size or restriction status crosses a threshold."""
+
+    __tablename__ = "alert_rules"
+
+    id: Mapped[str] = mapped_column(String(48), primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(String(48), index=True, nullable=False)
+    user_id: Mapped[str] = mapped_column(String(48), nullable=False)
+    name: Mapped[str] = mapped_column(String(160), nullable=False)
+    kind: Mapped[str] = mapped_column(String(32), nullable=False)  # tariff_below | tariff_above | market_import_above | restriction_change
+    hs_code: Mapped[str | None] = mapped_column(String(6), nullable=True)
+    origin_iso2: Mapped[str | None] = mapped_column(String(2), nullable=True)
+    destination_iso2: Mapped[str] = mapped_column(String(2), nullable=False)
+    threshold: Mapped[float | None] = mapped_column(Float, nullable=True)
+    channel: Mapped[str] = mapped_column(String(16), default="in_app")  # in_app | email
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    last_state: Mapped[dict] = mapped_column(JSON, default=dict)  # {"triggered": bool, "value": ..., "checked_at": ...}
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class MfnTariff(Base):
+    """Most-favoured-nation applied tariff per importer and HS6 (origin-independent), from WITS/TRAINS."""
+
+    __tablename__ = "mfn_tariffs"
+    __table_args__ = (Index("ix_mfn_lookup", "importer_iso2", "hs_code"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    importer_iso2: Mapped[str] = mapped_column(String(2), nullable=False)
+    hs_code: Mapped[str] = mapped_column(String(6), nullable=False)
+    year: Mapped[int] = mapped_column(Integer, nullable=False)
+    avg_pct: Mapped[float] = mapped_column(Float, nullable=False)  # simple average over national tariff lines
+    min_pct: Mapped[float | None] = mapped_column(Float, nullable=True)
+    max_pct: Mapped[float | None] = mapped_column(Float, nullable=True)
+    tariff_lines: Mapped[int] = mapped_column(Integer, default=0)
+    measure: Mapped[str] = mapped_column(String(16), default="reported")  # reported | aveestimated
+    reporter_code: Mapped[str] = mapped_column(String(8), default="")  # WITS reporter used (EU = 918)
+    source_id: Mapped[str] = mapped_column(String(64), default="WITS_TRAINS")
+    retrieved_at: Mapped[str] = mapped_column(String(32), default="")
+
+
+class PreferentialTariff(Base):
+    """Lane-specific (importer, exporter, HS6) tariff looked up lazily from WITS and cached, including
+    "no preference" outcomes so they are not refetched."""
+
+    __tablename__ = "preferential_tariffs"
+    __table_args__ = (Index("ix_pref_lookup", "importer_iso2", "exporter_iso2", "hs_code"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    importer_iso2: Mapped[str] = mapped_column(String(2), nullable=False)
+    exporter_iso2: Mapped[str] = mapped_column(String(2), nullable=False)
+    hs_code: Mapped[str] = mapped_column(String(6), nullable=False)
+    year: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    tariff_type: Mapped[str] = mapped_column(String(8), default="MFN")  # PREF (preferential) | MFN (no preference)
+    avg_pct: Mapped[float | None] = mapped_column(Float, nullable=True)
+    min_pct: Mapped[float | None] = mapped_column(Float, nullable=True)
+    max_pct: Mapped[float | None] = mapped_column(Float, nullable=True)
+    source_id: Mapped[str] = mapped_column(String(64), default="WITS_TRAINS")
+    retrieved_at: Mapped[str] = mapped_column(String(32), default="")
+
+
+class PreferentialPartner(Base):
+    """An importer grants at least one preferential (below-MFN) tariff line to this partner, observed in
+    WITS/TRAINS. Covers FTAs, customs unions, GSP and other unilateral schemes (scheme names are not in the feed)."""
+
+    __tablename__ = "preferential_partners"
+    __table_args__ = (Index("ix_pref_partner", "importer_iso2", "partner_iso2"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    importer_iso2: Mapped[str] = mapped_column(String(2), nullable=False)
+    partner_iso2: Mapped[str] = mapped_column(String(2), nullable=False)
+    sample_products_with_preference: Mapped[int] = mapped_column(Integer, default=0)
+    sample_size: Mapped[int] = mapped_column(Integer, default=0)
+    year: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    source_id: Mapped[str] = mapped_column(String(64), default="WITS_TRAINS")
+    retrieved_at: Mapped[str] = mapped_column(String(32), default="")
+
+
 class CountryNote(Base):
     """Country-level trade alerts, regulatory notices, and risk indicators."""
 
@@ -201,6 +343,7 @@ class Company(Base):
     risk_score: Mapped[float] = mapped_column(Float, default=15.0)
     dpdp_consent_verified: Mapped[bool] = mapped_column(Boolean, default=True)
     data_provenance: Mapped[str] = mapped_column(String(64), default="OPTED_IN_DIRECTORY")
+    kyb_valid_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)  # null = no expiry recorded
     last_updated: Mapped[str] = mapped_column(String(32), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
@@ -283,6 +426,7 @@ class Quotation(Base):
     notes: Mapped[str] = mapped_column(Text, default="")
     status: Mapped[str] = mapped_column(String(24), default="submitted")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    valid_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class TradeOrder(Base):
@@ -302,6 +446,10 @@ class TradeOrder(Base):
     payment_terms: Mapped[str] = mapped_column(String(64), default="30% Advance / 70% L/C at Sight")
     documents_checklist: Mapped[dict] = mapped_column(JSON, default=dict)
     status: Mapped[str] = mapped_column(String(32), default="po_issued")
+    payment_status: Mapped[str] = mapped_column(String(16), default="unpaid", server_default="unpaid")  # unpaid|declared|part_paid|paid
+    payment_reference: Mapped[str] = mapped_column(String(120), default="", server_default="")
+    payment_declared_usd: Mapped[float] = mapped_column(Float, default=0.0, server_default="0")
+    payment_received_usd: Mapped[float] = mapped_column(Float, default=0.0, server_default="0")
     order_month: Mapped[str] = mapped_column(String(16), default="2026-12")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
@@ -464,6 +612,8 @@ class OrganizationUser(Base):
     dpdp_consent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    token_version: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    email_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class WebhookDelivery(Base):

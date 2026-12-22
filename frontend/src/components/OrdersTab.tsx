@@ -16,7 +16,7 @@ import {
   inputClass,
   useToast,
 } from "@/components/ui";
-import { api } from "@/lib/api";
+import { api, fieldErrorsOf } from "@/lib/api";
 import { triggerServerExport } from "@/lib/export";
 import { formatMoney, formatProvenance } from "@/lib/format";
 import type { IncotermType } from "@/lib/types";
@@ -30,7 +30,7 @@ const ORDER_STAGES = [
 ];
 
 export function OrdersTab() {
-  const { hsCode, originCountry, currency, actorOrg, openCountryDrawer } = useWorkspace();
+  const { hsCode, originCountry, currency, actorOrg, openCountryDrawer, isAuthenticated } = useWorkspace();
   const queryClient = useQueryClient();
   const { toast } = useToast();
   const [page, setPage] = useState(1);
@@ -60,6 +60,7 @@ export function OrdersTab() {
   const ordersQuery = useQuery({
     queryKey: ["orders", page, currency, actorOrg],
     queryFn: () => api.listOrders({ page, pageSize: 8, currency }),
+    enabled: isAuthenticated,
   });
 
   const freightQuery = useQuery({
@@ -83,14 +84,20 @@ export function OrdersTab() {
       }),
   });
 
+  const [orderErrors, setOrderErrors] = useState<Record<string, string>>({});
   const createOrderMutation = useMutation({
     mutationFn: api.createOrder,
+    onMutate: () => setOrderErrors({}),
     onSuccess: (res) => {
       toast({ title: `Purchase Order ${res.id} issued`, tone: "success" });
       void queryClient.invalidateQueries({ queryKey: ["orders"] });
       void queryClient.invalidateQueries({ queryKey: ["health"] });
     },
-    onError: (e: Error) => toast({ title: "PO error", description: e.message, tone: "error" }),
+    onError: (e: Error) => {
+      const fields = fieldErrorsOf(e);
+      setOrderErrors(fields);
+      if (Object.keys(fields).length === 0) toast({ title: "PO error", description: e.message, tone: "error" });
+    },
   });
 
   const updateStatusMutation = useMutation({
@@ -107,6 +114,26 @@ export function OrdersTab() {
       void queryClient.invalidateQueries({ queryKey: ["health"] });
     },
     onError: (e: Error) => toast({ title: "Status update blocked", description: e.message, tone: "error" }),
+  });
+
+  const exceptionMutation = useMutation({
+    mutationFn: ({ orderId, kind, reason }: { orderId: string; kind: "cancel" | "dispute"; reason: string }) =>
+      kind === "cancel" ? api.cancelOrder(orderId, reason) : api.disputeOrder(orderId, reason),
+    onSuccess: (res) => {
+      toast({ title: `Order ${res.id} is now ${res.status}`, tone: "success" });
+      void queryClient.invalidateQueries({ queryKey: ["orders"] });
+    },
+    onError: (e: Error) => toast({ title: "Could not change the order", description: e.message, tone: "error" }),
+  });
+
+  const paymentMutation = useMutation({
+    mutationFn: (v: { orderId: string; kind: "declare" | "confirm"; amount: number; reference?: string }) =>
+      v.kind === "declare" ? api.declarePayment(v.orderId, v.amount, v.reference ?? "") : api.confirmPayment(v.orderId, v.amount),
+    onSuccess: (res) => {
+      toast({ title: `Payment recorded: order ${res.id} is ${res.payment_status.replace(/_/g, " ")}`, tone: "success" });
+      void queryClient.invalidateQueries({ queryKey: ["orders"] });
+    },
+    onError: (e: Error) => toast({ title: "Payment not recorded", description: e.message, tone: "error" }),
   });
 
   const updateDocMutation = useMutation({
@@ -129,6 +156,7 @@ export function OrdersTab() {
   const vaultDocsQuery = useQuery({
     queryKey: ["vault-documents", actorOrg],
     queryFn: () => api.listDocuments({ resource_type: "order" }),
+    enabled: isAuthenticated,
   });
 
   const uploadDocMutation = useMutation({
@@ -221,8 +249,13 @@ export function OrdersTab() {
 
   return (
     <div className="space-y-6">
+      {!isAuthenticated && (
+        <div className="rounded-[14px] border border-[var(--line)] bg-[var(--surface-2)] p-4 text-[13px] text-[var(--muted)]">
+          Sign in from the profile menu to see your organization&apos;s orders and documents.
+        </div>
+      )}
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
-        {ordersQuery.isLoading ? (
+        {ordersQuery.isLoading && isAuthenticated ? (
           <>
             <Panel title="Order fulfillment funnel"><SkeletonRows rows={4} /></Panel>
             <Panel title="Contract value by month"><SkeletonRows rows={4} /></Panel>
@@ -369,6 +402,66 @@ export function OrdersTab() {
                     })}
                   </div>
 
+                  {(order.status === "cancelled" || order.status === "disputed") && (
+                    <div className="mt-3 rounded-lg border border-[#D6564A]/35 bg-[#D6564A]/10 px-3 py-2 text-[12px] text-[#B83B30]">
+                      This order is {order.status}. {order.status === "disputed" ? "It is frozen until a TradeBridge reviewer resolves it." : "No further steps are possible."}
+                    </div>
+                  )}
+                  {order.status !== "cancelled" && (
+                    <div className="mt-3 flex flex-wrap items-center gap-2 text-[12px]">
+                      <Badge tone={order.payment_status === "paid" ? "positive" : order.payment_status === "unpaid" ? "neutral" : "blue"}>
+                        Payment: {(order.payment_status ?? "unpaid").replace(/_/g, " ")}
+                      </Badge>
+                      {(order.payment_declared_usd ?? 0) > 0 && (
+                        <span className="text-[var(--muted)]">
+                          declared ${order.payment_declared_usd?.toLocaleString()} · received ${(order.payment_received_usd ?? 0).toLocaleString()} of ${order.total_contract_value_usd.toLocaleString()}
+                        </span>
+                      )}
+                      {order.buyer_company_id === activeOrgId && order.payment_status !== "paid" && order.status !== "disputed" && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => {
+                            const amt = Number(window.prompt("Amount you sent (USD)?", String(order.total_contract_value_usd - (order.payment_declared_usd ?? 0))));
+                            const ref = amt > 0 ? window.prompt("Bank transfer / L-C reference (so the supplier can match it)?") : null;
+                            if (amt > 0 && ref && ref.trim().length >= 3) paymentMutation.mutate({ orderId: order.id, kind: "declare", amount: amt, reference: ref.trim() });
+                          }}
+                        >
+                          Declare payment sent
+                        </Button>
+                      )}
+                      {order.supplier_company_id === activeOrgId && (order.payment_declared_usd ?? 0) > 0 && order.payment_status !== "paid" && order.status !== "disputed" && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => {
+                            const amt = Number(window.prompt("Total amount received in your account so far (USD)?", String(order.payment_declared_usd)));
+                            if (amt > 0) paymentMutation.mutate({ orderId: order.id, kind: "confirm", amount: amt });
+                          }}
+                        >
+                          Confirm payment received
+                        </Button>
+                      )}
+                    </div>
+                  )}
+                  {["po_issued", "coo_in_progress", "shipped"].includes(order.status) && (
+                    <div className="mt-3">
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => {
+                          const kind = order.status === "po_issued" ? "cancel" : "dispute";
+                          const reason = window.prompt(
+                            kind === "cancel" ? "Why are you cancelling this order? (5+ characters)" : "Describe the problem for the reviewer (5+ characters)",
+                          );
+                          if (reason && reason.trim().length >= 5) exceptionMutation.mutate({ orderId: order.id, kind, reason: reason.trim() });
+                        }}
+                      >
+                        {order.status === "po_issued" ? "Cancel order" : "Raise a dispute"}
+                      </Button>
+                    </div>
+                  )}
+
                   <div className="mt-3 flex flex-wrap gap-2">
                     {Object.entries(order.documents_checklist ?? {}).map(([docName, docStatus]) => {
                       const nextDocStatus: "pending" | "draft" | "ready" | "verified" =
@@ -499,7 +592,7 @@ export function OrdersTab() {
         <Panel title="Issue purchase order" subtitle={`HS ${hsCode} contract`}>
           <div className="space-y-3">
             <div className="grid grid-cols-2 gap-2">
-              <InputField label="Destination">
+              <InputField label="Destination" error={orderErrors.destination_iso2}>
                 <SelectCombobox options={countryOptions} value={destIso} onChange={setDestIso} />
               </InputField>
               <InputField label="Incoterm">
@@ -512,7 +605,7 @@ export function OrdersTab() {
               </InputField>
             </div>
             <div className="grid grid-cols-2 gap-2">
-              <InputField label="Quantity">
+              <InputField label="Quantity" error={orderErrors.quantity}>
                 <input
                   type="number"
                   value={qty}
@@ -520,7 +613,7 @@ export function OrdersTab() {
                   className={`${inputClass} num`}
                 />
               </InputField>
-              <InputField label="Agreed unit USD">
+              <InputField label="Agreed unit USD" error={orderErrors.agreed_unit_price_usd}>
                 <input
                   type="number"
                   value={unitPrice}

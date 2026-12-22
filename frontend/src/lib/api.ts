@@ -2,6 +2,11 @@ import type {
   AdvisorQueryResponse,
   AuditLogItem,
   AuthLoginResponse,
+  AccountStatus,
+  AlertRuleItem,
+  TradeOutlook,
+  KybSnapshot,
+  RouteOptions,
   CompanyProfile,
   CountriesPaginatedResponse,
   CountryProfileResponse,
@@ -68,8 +73,101 @@ export function setActorContext(orgId: string, role: string, userId = "demo_user
   };
 }
 
+const TOKEN_KEY = "tb.session";
+
 export function setBearerToken(token: string | null) {
   activeBearerToken = token;
+  // sessionStorage: survives reloads but not closing the tab, and is never sent anywhere except the API.
+  if (typeof window !== "undefined") {
+    try {
+      if (token) window.sessionStorage.setItem(TOKEN_KEY, token);
+      else window.sessionStorage.removeItem(TOKEN_KEY);
+    } catch {
+      /* storage may be unavailable (private mode) */
+    }
+  }
+}
+
+export function getStoredBearerToken(): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    return window.sessionStorage.getItem(TOKEN_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export const SESSION_EXPIRED_EVENT = "tb:session-expired";
+
+export const API_FAILURE_EVENT = "tb:api-failure";
+export type ApiFailureDetail = { feature: string; reason: string; ok: boolean };
+
+function featureOf(path: string): string {
+  const seg = path.replace(/^\/api\/v1/, "").split("?")[0].split("/").filter(Boolean)[0] ?? "api";
+  return seg.replace(/[-_]/g, " ");
+}
+function reportApiFailure(path: string, reason: string) {
+  if (typeof window !== "undefined")
+    window.dispatchEvent(new CustomEvent<ApiFailureDetail>(API_FAILURE_EVENT, { detail: { feature: featureOf(path), reason, ok: false } }));
+}
+function reportApiSuccess(path: string) {
+  if (typeof window !== "undefined")
+    window.dispatchEvent(new CustomEvent<ApiFailureDetail>(API_FAILURE_EVENT, { detail: { feature: featureOf(path), reason: "", ok: true } }));
+}
+
+export class ApiError extends Error {
+  status: number;
+  /** Per-field messages from a 422, keyed by the API field name (e.g. target_unit_price_usd). */
+  fields: Record<string, string>;
+  constructor(status: number, message: string, fields: Record<string, string> = {}) {
+    super(message);
+    this.status = status;
+    this.fields = fields;
+    this.name = "ApiError";
+  }
+}
+
+function fieldErrorsFrom(body: string): Record<string, string> {
+  try {
+    const d = (JSON.parse(body) as { detail?: unknown }).detail;
+    if (!Array.isArray(d)) return {};
+    const out: Record<string, string> = {};
+    for (const e of d as { loc?: unknown[]; msg?: string }[]) {
+      const field = Array.isArray(e.loc) ? String(e.loc[e.loc.length - 1] ?? "") : "";
+      if (field && field !== "body" && !(field in out)) out[field] = (e.msg ?? "invalid value").replace(/^Value error, /, "");
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+/** Field messages from any thrown error (empty when it was not a validation error). */
+export function fieldErrorsOf(err: unknown): Record<string, string> {
+  return err instanceof ApiError ? err.fields : {};
+}
+
+/** Turn FastAPI error bodies (string detail or 422 validation arrays) into one readable sentence. */
+function friendlyDetail(status: number, body: string): string {
+  try {
+    const parsed = JSON.parse(body) as { detail?: unknown };
+    const d = parsed.detail;
+    if (typeof d === "string") return d;
+    if (Array.isArray(d)) {
+      return d
+        .map((e: { loc?: unknown[]; msg?: string }) => {
+          const field = Array.isArray(e.loc) ? String(e.loc[e.loc.length - 1] ?? "") : "";
+          const msg = (e.msg ?? "invalid value").replace(/^Value error, /, "");
+          return field && field !== "body" ? `${field.replace(/_/g, " ")}: ${msg}` : msg;
+        })
+        .join("; ");
+    }
+  } catch {
+    /* not JSON */
+  }
+  if (status === 429) return "Too many requests. Please wait a moment and try again.";
+  if (status >= 500) return "The server had a problem. Please try again shortly.";
+  return body.slice(0, 200) || `Request failed (${status})`;
 }
 
 async function request<T>(path: string, init?: RequestInit, absolute = false): Promise<T> {
@@ -81,13 +179,23 @@ async function request<T>(path: string, init?: RequestInit, absolute = false): P
     ...(activeBearerToken ? { Authorization: `Bearer ${activeBearerToken}` } : {}),
     ...((init?.headers as Record<string, string>) ?? {}),
   };
-  const res = await fetch(url, {
-    ...init,
-    headers,
-  });
+  let res: Response;
+  const startedAt = Date.now();
+  try {
+    res = await fetch(url, { ...init, headers });
+  } catch (err) {
+    reportApiFailure(path, "unreachable");
+    throw err;
+  }
+  if (res.status === 401 && activeBearerToken && !path.startsWith("/auth/login")) {
+    if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent(SESSION_EXPIRED_EVENT));
+  }
+  if (res.status >= 500) reportApiFailure(path, String(res.status));
+  else if (Date.now() - startedAt > 15_000) reportApiFailure(path, "slow");
+  else reportApiSuccess(path);
   if (!res.ok) {
     const body = await res.text();
-    throw new Error(`API ${res.status}: ${body}`);
+    throw new ApiError(res.status, friendlyDetail(res.status, body), res.status === 422 ? fieldErrorsFrom(body) : {});
   }
   return res.json() as Promise<T>;
 }
@@ -110,11 +218,18 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+  acceptInvitation: (payload: { token: string; password: string; full_name: string; dpdp_consent: boolean }) =>
+    request<AuthLoginResponse>("/auth/accept-invitation", { method: "POST", body: JSON.stringify(payload) }),
+  listTeam: () => request<{ id: string; email: string; full_name: string; role: string; is_active: boolean; email_verified: boolean }[]>("/team"),
+  inviteTeammate: (email: string) =>
+    request<{ invited: string; email_sent: boolean; dev_link?: string }>("/team/invitations", { method: "POST", body: JSON.stringify({ email }) }),
+  removeTeammate: (id: string) => request<{ removed: string }>(`/team/${encodeURIComponent(id)}`, { method: "DELETE" }),
   registerAccount: (payload: {
     email: string;
     password: string;
     full_name: string;
-    org_id: string;
+    company_name: string;
+    country_iso2: string;
     role: string;
     dpdp_consent: boolean;
   }) =>
@@ -122,6 +237,31 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+  getTradeOutlook: (hs_code: string, destination: string) =>
+    request<TradeOutlook>(`/trade/outlook?hs_code=${encodeURIComponent(hs_code)}&destination=${encodeURIComponent(destination)}`),
+  listAlerts: () => request<AlertRuleItem[]>("/alerts"),
+  evaluateAlerts: () => request<{ evaluated: number; newly_triggered: number }>("/alerts/evaluate", { method: "POST" }),
+  createAlert: (payload: {
+    name: string;
+    kind: AlertRuleItem["kind"];
+    destination_iso2: string;
+    origin_iso2?: string;
+    hs_code?: string;
+    threshold?: number;
+    channel: "in_app" | "email";
+  }) => request<AlertRuleItem>("/alerts", { method: "POST", body: JSON.stringify(payload) }),
+  deleteAlert: (id: string) => request<{ ok: boolean }>(`/alerts/${id}`, { method: "DELETE" }),
+  refreshSession: () => request<AuthLoginResponse>("/auth/refresh", { method: "POST" }),
+  logoutSession: () => request<{ ok: boolean }>("/auth/logout", { method: "POST" }),
+  getAccount: () => request<AccountStatus>("/auth/me"),
+  changePassword: (payload: { current_password: string; new_password: string }) =>
+    request<AuthLoginResponse>("/auth/change-password", { method: "POST", body: JSON.stringify(payload) }),
+  requestPasswordReset: (email: string) =>
+    request<{ ok: boolean; message: string }>("/auth/password-reset/request", { method: "POST", body: JSON.stringify({ email }) }),
+  confirmPasswordReset: (token: string, new_password: string) =>
+    request<{ ok: boolean }>("/auth/password-reset/confirm", { method: "POST", body: JSON.stringify({ token, new_password }) }),
+  verifyEmail: (token: string) =>
+    request<{ ok: boolean }>("/auth/verify-email", { method: "POST", body: JSON.stringify({ token }) }),
   getProducts: (params?: { search?: string; chapter?: string; page?: number; pageSize?: number }) => {
     const qs = new URLSearchParams();
     if (params?.search) qs.set("search", params.search);
@@ -166,6 +306,9 @@ export const api = {
     hs_code: string;
     quantity: number;
     exporter_unit_price_usd?: number;
+    unit_weight_kg?: number;
+    min_market_import_usd?: number;
+    price_outlier_factor?: number;
     search?: string;
     fta_only?: boolean;
     apply_preferential_fta?: boolean;
@@ -466,6 +609,25 @@ export const api = {
     const suffix = qs.toString() ? `?${qs.toString()}` : "";
     return request<DocumentVaultItem[]>(`/documents${suffix}`);
   },
+  getRouteOptions: (origin: string, destination: string) =>
+    request<RouteOptions>(`/routes/options?origin=${encodeURIComponent(origin)}&destination=${encodeURIComponent(destination)}`),
+  documentLink: (id: string) => request<{ signed_download_path: string }>(`/documents/${encodeURIComponent(id)}/signed-url`, { method: "POST" }),
+  cancelOrder: (id: string, reason: string) =>
+    request<{ id: string; status: string }>(`/orders/${encodeURIComponent(id)}/cancel`, { method: "POST", body: JSON.stringify({ reason }) }),
+  disputeOrder: (id: string, reason: string) =>
+    request<{ id: string; status: string }>(`/orders/${encodeURIComponent(id)}/dispute`, { method: "POST", body: JSON.stringify({ reason }) }),
+  listNotifications: () =>
+    request<{ unread: number; items: { id: string; kind: string; title: string; body: string; link: string; created_at: string; read: boolean }[] }>("/notifications"),
+  markNotificationsRead: () => request<{ marked: number }>("/notifications/read-all", { method: "POST" }),
+  declarePayment: (id: string, amount_usd: number, reference: string) =>
+    request<{ id: string; payment_status: string }>(`/orders/${encodeURIComponent(id)}/payment/declare`, { method: "POST", body: JSON.stringify({ amount_usd, reference }) }),
+  confirmPayment: (id: string, received_usd: number) =>
+    request<{ id: string; payment_status: string }>(`/orders/${encodeURIComponent(id)}/payment/confirm`, { method: "POST", body: JSON.stringify({ received_usd }) }),
+  getKyb: (companyId: string) => request<KybSnapshot>(`/companies/${encodeURIComponent(companyId)}/kyb`),
+  submitKyb: (companyId: string) => request<KybSnapshot>(`/companies/${encodeURIComponent(companyId)}/kyb/submit`, { method: "POST" }),
+  kybQueue: () => request<KybSnapshot[]>("/admin/kyb/queue"),
+  decideKyb: (companyId: string, approve: boolean, note: string) =>
+    request<KybSnapshot>(`/admin/kyb/${encodeURIComponent(companyId)}/decision`, { method: "POST", body: JSON.stringify({ approve, note }) }),
   uploadDocument: (formData: FormData) =>
     request<DocumentVaultItem>("/documents/upload", {
       method: "POST",
