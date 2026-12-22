@@ -8,6 +8,7 @@ import {
   Badge,
   Button,
   EmptyState,
+  FormDialog,
   InputField,
   Panel,
   SelectCombobox,
@@ -120,16 +121,21 @@ export function OrdersTab() {
     mutationFn: ({ orderId, kind, reason }: { orderId: string; kind: "cancel" | "dispute"; reason: string }) =>
       kind === "cancel" ? api.cancelOrder(orderId, reason) : api.disputeOrder(orderId, reason),
     onSuccess: (res) => {
+      setDialog(null);
       toast({ title: `Order ${res.id} is now ${res.status}`, tone: "success" });
       void queryClient.invalidateQueries({ queryKey: ["orders"] });
     },
     onError: (e: Error) => toast({ title: "Could not change the order", description: e.message, tone: "error" }),
   });
 
+  type OrderDialog = { kind: "declare" | "confirm" | "cancel" | "dispute"; order: { id: string; total: number; declared: number } };
+  const [dialog, setDialog] = useState<OrderDialog | null>(null);
+
   const paymentMutation = useMutation({
     mutationFn: (v: { orderId: string; kind: "declare" | "confirm"; amount: number; reference?: string }) =>
       v.kind === "declare" ? api.declarePayment(v.orderId, v.amount, v.reference ?? "") : api.confirmPayment(v.orderId, v.amount),
     onSuccess: (res) => {
+      setDialog(null);
       toast({ title: `Payment recorded: order ${res.id} is ${res.payment_status.replace(/_/g, " ")}`, tone: "success" });
       void queryClient.invalidateQueries({ queryKey: ["orders"] });
     },
@@ -421,11 +427,7 @@ export function OrdersTab() {
                         <Button
                           size="sm"
                           variant="ghost"
-                          onClick={() => {
-                            const amt = Number(window.prompt("Amount you sent (USD)?", String(order.total_contract_value_usd - (order.payment_declared_usd ?? 0))));
-                            const ref = amt > 0 ? window.prompt("Bank transfer / L-C reference (so the supplier can match it)?") : null;
-                            if (amt > 0 && ref && ref.trim().length >= 3) paymentMutation.mutate({ orderId: order.id, kind: "declare", amount: amt, reference: ref.trim() });
-                          }}
+                          onClick={() => setDialog({ kind: "declare", order: { id: order.id, total: order.total_contract_value_usd, declared: order.payment_declared_usd ?? 0 } })}
                         >
                           Declare payment sent
                         </Button>
@@ -434,10 +436,7 @@ export function OrdersTab() {
                         <Button
                           size="sm"
                           variant="ghost"
-                          onClick={() => {
-                            const amt = Number(window.prompt("Total amount received in your account so far (USD)?", String(order.payment_declared_usd)));
-                            if (amt > 0) paymentMutation.mutate({ orderId: order.id, kind: "confirm", amount: amt });
-                          }}
+                          onClick={() => setDialog({ kind: "confirm", order: { id: order.id, total: order.total_contract_value_usd, declared: order.payment_declared_usd ?? 0 } })}
                         >
                           Confirm payment received
                         </Button>
@@ -449,13 +448,9 @@ export function OrdersTab() {
                       <Button
                         size="sm"
                         variant="ghost"
-                        onClick={() => {
-                          const kind = order.status === "po_issued" ? "cancel" : "dispute";
-                          const reason = window.prompt(
-                            kind === "cancel" ? "Why are you cancelling this order? (5+ characters)" : "Describe the problem for the reviewer (5+ characters)",
-                          );
-                          if (reason && reason.trim().length >= 5) exceptionMutation.mutate({ orderId: order.id, kind, reason: reason.trim() });
-                        }}
+                        onClick={() =>
+                          setDialog({ kind: order.status === "po_issued" ? "cancel" : "dispute", order: { id: order.id, total: order.total_contract_value_usd, declared: 0 } })
+                        }
                       >
                         {order.status === "po_issued" ? "Cancel order" : "Raise a dispute"}
                       </Button>
@@ -727,6 +722,36 @@ export function OrdersTab() {
           </div>
         </Panel>
       </div>
+      <FormDialog
+        open={dialog !== null}
+        onClose={() => setDialog(null)}
+        busy={paymentMutation.isPending || exceptionMutation.isPending}
+        title={
+          dialog?.kind === "declare" ? "Declare a payment you sent"
+            : dialog?.kind === "confirm" ? "Confirm payment received"
+            : dialog?.kind === "cancel" ? "Cancel this order"
+            : "Raise a dispute"
+        }
+        subtitle={dialog ? `Order ${dialog.order.id}` : undefined}
+        submitLabel={dialog?.kind === "declare" ? "Record payment" : dialog?.kind === "confirm" ? "Confirm" : dialog?.kind === "cancel" ? "Cancel order" : "Send dispute"}
+        fields={
+          !dialog ? []
+            : dialog.kind === "declare"
+            ? [
+                { name: "amount", label: "Amount you sent (USD)", kind: "number", min: 0, max: Math.max(0, dialog.order.total - dialog.order.declared), defaultValue: String(Math.max(0, dialog.order.total - dialog.order.declared)), help: `Contract value $${dialog.order.total.toLocaleString()}; already declared $${dialog.order.declared.toLocaleString()}.` },
+                { name: "reference", label: "Bank transfer / L-C reference", kind: "text", minLength: 3, help: "The supplier uses this to match the payment." },
+              ]
+            : dialog.kind === "confirm"
+            ? [{ name: "amount", label: "Total received in your account so far (USD)", kind: "number", min: 0, max: dialog.order.declared, defaultValue: String(dialog.order.declared), help: `The buyer declared $${dialog.order.declared.toLocaleString()}.` }]
+            : [{ name: "reason", label: dialog.kind === "cancel" ? "Why are you cancelling?" : "Describe the problem for the reviewer", kind: "textarea", minLength: 5 }]
+        }
+        onSubmit={(v) => {
+          if (!dialog) return;
+          if (dialog.kind === "declare") paymentMutation.mutate({ orderId: dialog.order.id, kind: "declare", amount: Number(v.amount), reference: v.reference });
+          else if (dialog.kind === "confirm") paymentMutation.mutate({ orderId: dialog.order.id, kind: "confirm", amount: Number(v.amount) });
+          else exceptionMutation.mutate({ orderId: dialog.order.id, kind: dialog.kind, reason: v.reason });
+        }}
+      />
     </div>
   );
 }

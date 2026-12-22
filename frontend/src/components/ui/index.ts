@@ -11,3 +11,5 @@ export { SelectCombobox } from "./SelectCombobox";
 export type { SelectOption } from "./SelectCombobox";
 export { DataTable } from "./DataTable";
 export type { DataColumn } from "./DataTable";
+export { FormDialog, validateField } from "./FormDialog";
+export type { FormDialogField } from "./FormDialog";

@@ -68,4 +68,17 @@ test.describe("Accessibility basics and new panels", () => {
     await page.keyboard.press("Escape");
     expect(await unnamedControls(page)).toEqual([]);
   });
+
+  test("Orders: the dispute dialog validates inline, closes on Escape and has no unnamed controls", async ({ page }) => {
+    await page.goto("/?tab=orders", { waitUntil: "domcontentloaded" });
+    await signIn(page);
+    await page.getByRole("button", { name: "Raise a dispute" }).first().click();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole("button", { name: "Send dispute" }).click();
+    await expect(dialog.getByRole("alert")).toContainText("Enter at least 5 characters");
+    expect(await unnamedControls(page)).toEqual([]);
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
+  });
 });
