@@ -165,7 +165,7 @@ def get_authenticated_actor(actor: ActorContext = Depends(get_actor_context), db
         "company_name": company.name if company else None,
         "company_country": company.country_iso2 if company else None,
         "verification_status": company.verification_status if company else None,
-        "can_transact": bool(company and company.verification_status == "verified_kyb") or actor.role == "admin",
+        "can_transact": bool(company and company.verification_status == "verified_kyb" and not kyb_expired(company)) or actor.role == "admin",
     }
 
 
@@ -210,6 +210,15 @@ def login_account(req: AuthLoginRequest, request: Request, db: Session = Depends
             "role": user.role,
         },
     }
+
+
+def kyb_expired(company: Company) -> bool:
+    until = company.kyb_valid_until
+    if not until:
+        return False
+    if until.tzinfo is None:
+        until = until.replace(tzinfo=timezone.utc)
+    return until < datetime.now(timezone.utc)
 
 
 def notify(db: Session, org_id: str | None, kind: str, title: str, body: str = "", link: str = "") -> None:
@@ -1792,6 +1801,8 @@ def _kyb_snapshot(db: Session, comp: Company) -> dict:
     return {
         "company_id": comp.id, "company_name": comp.name, "country_iso2": comp.country_iso2,
         "status": comp.verification_status,
+        "valid_until": comp.kyb_valid_until.isoformat() if comp.kyb_valid_until else None,
+        "expired": kyb_expired(comp),
         "sanctions_hits": screen_name(db, comp.name),
         "sanctions_note": "Name screening against OFAC SDN and UN Security Council lists. A hit needs a human review; no hit is not a clearance.",
         "documents": [{"id": d.id, "category": d.doc_category, "filename": d.filename, "size_bytes": d.size_bytes,
@@ -1818,7 +1829,7 @@ def submit_kyb(company_id: str, db: Session = Depends(get_db), actor: ActorConte
         raise HTTPException(status_code=404, detail="Company not found")
     if actor.org_id != comp.id:
         raise HTTPException(status_code=403, detail="Only your own organization can request verification.")
-    if comp.verification_status == "verified_kyb":
+    if comp.verification_status == "verified_kyb" and not kyb_expired(comp):
         raise HTTPException(status_code=409, detail="Your organization is already verified.")
     if comp.verification_status == "kyb_submitted":
         raise HTTPException(status_code=409, detail="Your documents are already with a reviewer.")
@@ -1866,6 +1877,7 @@ def decide_kyb(company_id: str, req: KybDecisionRequest, db: Session = Depends(g
         comp.verification_status = "verified_kyb"
         comp.sanctions_status = "clear"
         comp.risk_score = min(comp.risk_score, 15.0)
+        comp.kyb_valid_until = datetime.now(timezone.utc) + timedelta(days=365)
     else:
         comp.verification_status = "kyb_rejected"
     comp.last_updated = datetime.now(timezone.utc).strftime("%Y-%m-%d")
@@ -1987,6 +1999,8 @@ def require_verified_org(company: Company, actor: ActorContext, action: str) -> 
             status_code=403,
             detail=f"Complete business verification (KYB) before you {action}. Status: {company.verification_status}.",
         )
+    if kyb_expired(company):
+        raise HTTPException(status_code=403, detail=f"Cannot {action}: your business verification expired. Renew it under Exports & Integrations.")
     screen_destination(company.country_iso2)  # a party based in an embargoed country cannot transact
     if company.sanctions_status not in (None, "clear"):
         raise HTTPException(status_code=403, detail=f"Cannot {action}: sanctions screening status is '{company.sanctions_status}'.")
@@ -2339,8 +2353,8 @@ def create_trade_order(
     require_verified_org(buyer_co, actor, "issue a purchase order")
     assert_no_demo_mix(buyer_co, supplier_co)
     require_owner_for_large_value(db, actor, req.quantity * req.agreed_unit_price_usd, "This purchase order")
-    if supplier_co.verification_status != "verified_kyb":
-        raise HTTPException(status_code=422, detail="The supplier has not completed business verification (KYB).")
+    if supplier_co.verification_status != "verified_kyb" or kyb_expired(supplier_co):
+        raise HTTPException(status_code=422, detail="The supplier has not completed (or has let lapse) business verification (KYB).")
     screen_destination(supplier_co.country_iso2)
     if supplier_co.sanctions_status not in (None, "clear"):
         raise HTTPException(status_code=422, detail=f"The supplier's sanctions screening status is '{supplier_co.sanctions_status}'.")

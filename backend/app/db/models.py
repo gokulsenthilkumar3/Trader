@@ -343,6 +343,7 @@ class Company(Base):
     risk_score: Mapped[float] = mapped_column(Float, default=15.0)
     dpdp_consent_verified: Mapped[bool] = mapped_column(Boolean, default=True)
     data_provenance: Mapped[str] = mapped_column(String(64), default="OPTED_IN_DIRECTORY")
+    kyb_valid_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)  # null = no expiry recorded
     last_updated: Mapped[str] = mapped_column(String(32), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
