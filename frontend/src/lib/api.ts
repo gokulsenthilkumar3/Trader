@@ -611,6 +611,7 @@ export const api = {
   },
   getRouteOptions: (origin: string, destination: string) =>
     request<RouteOptions>(`/routes/options?origin=${encodeURIComponent(origin)}&destination=${encodeURIComponent(destination)}`),
+  documentLink: (id: string) => request<{ signed_download_path: string }>(`/documents/${encodeURIComponent(id)}/signed-url`, { method: "POST" }),
   getKyb: (companyId: string) => request<KybSnapshot>(`/companies/${encodeURIComponent(companyId)}/kyb`),
   submitKyb: (companyId: string) => request<KybSnapshot>(`/companies/${encodeURIComponent(companyId)}/kyb/submit`, { method: "POST" }),
   kybQueue: () => request<KybSnapshot[]>("/admin/kyb/queue"),

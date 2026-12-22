@@ -55,6 +55,12 @@ export function KybPanel() {
     onError: fail("Decision failed"),
   });
 
+  const openDoc = (id: string) =>
+    void api
+      .documentLink(id)
+      .then((r) => window.open(`/api/v1${r.signed_download_path}`, "_blank", "noopener"))
+      .catch(fail("Could not open document"));
+
   const s = kyb.data;
   const copy = STATUS_COPY[s?.status ?? "pending_kyb"] ?? STATUS_COPY.pending_kyb;
   const canEdit = s && (s.status === "pending_kyb" || s.status === "kyb_rejected");
@@ -77,7 +83,12 @@ export function KybPanel() {
                 </p>
               )}
               <ul className="text-[12px] text-[var(--muted)]">
-                {s.documents.length === 0 ? <li>No documents uploaded yet.</li> : s.documents.map((d) => <li key={d.id}>{d.filename} ({d.category.replace("kyb_", "")})</li>)}
+                {s.documents.length === 0 ? <li>No documents uploaded yet.</li> : s.documents.map((d) => (
+                  <li key={d.id}>
+                    {d.filename} ({d.category.replace("kyb_", "")}){" "}
+                    <button type="button" className="text-[var(--brand)] hover:underline" onClick={() => openDoc(d.id)}>View</button>
+                  </li>
+                ))}
               </ul>
               {canEdit && (
                 <div className="flex flex-wrap items-center gap-2">
@@ -109,7 +120,12 @@ export function KybPanel() {
                 <div key={q.company_id} className="space-y-2 rounded-lg border border-[var(--line)] p-3">
                   <div className="font-medium">{q.company_name} <span className="text-[var(--muted)]">({q.country_iso2})</span></div>
                   <ul className="text-[12px] text-[var(--muted)]">
-                    {q.documents.map((d) => <li key={d.id}>{d.filename} · {d.category.replace("kyb_", "")} · sha256 {d.sha256.slice(0, 10)}…</li>)}
+                    {q.documents.map((d) => (
+                      <li key={d.id}>
+                        {d.filename} · {d.category.replace("kyb_", "")} · sha256 {d.sha256.slice(0, 10)}…{" "}
+                        <button type="button" className="text-[var(--brand)] hover:underline" onClick={() => openDoc(d.id)}>View</button>
+                      </li>
+                    ))}
                   </ul>
                   <input placeholder="Note (required to reject)" value={notes[q.company_id] ?? ""} onChange={(e) => setNotes({ ...notes, [q.company_id]: e.target.value })} className={inputClass} />
                   <div className="flex gap-2">

@@ -236,7 +236,7 @@ def invite_teammate(req: InviteRequest, db: Session = Depends(get_db), actor: Ac
         raise HTTPException(status_code=409, detail="That email already has a TradeBridge account.")
     org = db.query(Company).filter(Company.id == actor.org_id).first()
     token = make_invite_token(actor.org_id, email)
-    link = f"{settings.public_web_url}/?accept_invite={token}"
+    link = f"{settings.public_web_url}/#accept_invite={token}"
     sent = send_email(email, f"You are invited to join {org.name if org else 'a company'} on TradeBridge",
                       f"You have been invited to join {org.name if org else 'a company'} on TradeBridge. "
                       f"Accept within 7 days: {link}")
@@ -343,7 +343,7 @@ def register_account(req: AuthRegisterRequest, db: Session = Depends(get_db)):
     send_email(
         user.email,
         "Confirm your TradeBridge email",
-        f"Welcome to TradeBridge. Confirm your email: {settings.public_web_url}/?verify_email={make_purpose_token('verify_email', user, 86400)}",
+        f"Welcome to TradeBridge. Confirm your email: {settings.public_web_url}/#verify_email={make_purpose_token('verify_email', user, 86400)}",
     )
     token = create_access_token(user_id=user.id, org_id=user.org_id, role=user.role, token_version=user.token_version or 0)
     return {
@@ -418,7 +418,7 @@ def password_reset_request(req: PasswordResetRequest, request: Request, db: Sess
     user = db.query(OrganizationUser).filter(OrganizationUser.email == email_norm, OrganizationUser.is_active.is_(True)).first()
     if user:
         send_email(user.email, "Reset your TradeBridge password",
-                   f"Reset link (valid 30 minutes): {settings.public_web_url}/?reset_password={make_purpose_token('reset_password', user, 1800)}")
+                   f"Reset link (valid 30 minutes): {settings.public_web_url}/#reset_password={make_purpose_token('reset_password', user, 1800)}")
     return {"ok": True, "message": "If that email is registered, a reset link has been sent."}
 
 
