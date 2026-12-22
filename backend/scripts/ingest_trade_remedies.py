@@ -81,12 +81,58 @@ def build(rows, today: date, hs6_codes: set[str]) -> list[dict]:
             for (o, h, k), a in agg.items()]
 
 
+def build_uk(lines, today: date, hs6_codes: set[str]) -> list[dict]:
+    """UK remedies from a scan of the official UK Trade Tariff API (one JSON object per measure: code, type, area, duty, start, end)."""
+    agg: dict[tuple, dict] = {}
+    for m in lines:
+        kind = KINDS.get(str(m.get("type")))
+        origin = m.get("area") or ""
+        code = m.get("code") or ""
+        if not kind or kind == "ADDITIONAL" or len(origin) != 2 or code[:6] not in hs6_codes:
+            continue
+        start = date.fromisoformat(m["start"][:10]) if m.get("start") else None
+        end = date.fromisoformat(m["end"][:10]) if m.get("end") else None
+        if (start and start > today) or (end and end < today):
+            continue
+        duty = m.get("duty") or ""
+        a = agg.setdefault((origin, code[:6], kind), {"codes": set(), "pcts": [], "specific": False})
+        a["codes"].add(code)
+        a["pcts"] += [float(x) for x in PCT.findall(duty)]
+        a["specific"] = a["specific"] or "%" not in duty
+    return [{"importer_area": "GB", "origin_iso2": o, "hs_code": h, "kind": k, "min_pct": min(a["pcts"]) if a["pcts"] else None,
+             "max_pct": max(a["pcts"]) if a["pcts"] else None, "has_specific_duty": a["specific"], "cn_codes": len(a["codes"]),
+             "legal_base": "UK Trade Tariff", "source_id": "UK_TRADE_TARIFF_REMEDIES"} for (o, h, k), a in agg.items()]
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--zip", type=Path)
+    ap.add_argument("--uk-scan", type=Path, help="JSON-lines scan of the UK Trade Tariff (loads UK remedies instead of the EU ones)")
     ap.add_argument("--download", action="store_true")
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args()
+    if a.uk_scan:
+        import json
+
+        from app.db.models import HSCode
+
+        Base.metadata.create_all(bind=engine)
+        with SessionLocal() as db:
+            hs6 = {c for (c,) in db.query(HSCode.code) if len(c) == 6}
+            rows = build_uk((json.loads(x) for x in a.uk_scan.read_text(encoding="utf-8").splitlines() if x.strip()), date.today(), hs6)
+            print(f"{len(rows):,} UK origin x HS6 remedies in force")
+            if a.dry_run:
+                return
+            db.query(TradeRemedy).filter(TradeRemedy.importer_area == "GB").delete()
+            db.bulk_insert_mappings(TradeRemedy, rows)
+            today = date.today().isoformat()
+            if not db.query(DataSource).filter(DataSource.id == "UK_TRADE_TARIFF_REMEDIES").first():
+                db.add(DataSource(id="UK_TRADE_TARIFF_REMEDIES", name="UK Trade Tariff anti-dumping and countervailing duties", source_type="tariff",
+                                  license="Open Government Licence v3.0", retrieved_at=today, status="official"))
+            db.query(DataSource).filter(DataSource.id == "UK_TRADE_TARIFF_REMEDIES").update({"retrieved_at": today})
+            db.commit()
+            print("written")
+        return
     tmp = Path(tempfile.mkdtemp(prefix="taric_rem_"))
     zpath = a.zip
     if a.download:
@@ -109,7 +155,7 @@ def main() -> None:
         print(f"{len(rows):,} origin x HS6 remedies in force: {dict(by_kind)}")
         if a.dry_run:
             return
-        db.query(TradeRemedy).delete()
+        db.query(TradeRemedy).filter(TradeRemedy.importer_area == "EU").delete()
         db.bulk_insert_mappings(TradeRemedy, rows)
         today = date.today().isoformat()
         if not db.query(DataSource).filter(DataSource.id == "EU_TARIC_TRADE_REMEDIES").first():

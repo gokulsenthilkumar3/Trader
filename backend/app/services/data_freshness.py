@@ -19,6 +19,7 @@ DATASETS: list[tuple[str, str, int, str]] = [
     ("Country tariff mean, import share, customs efficiency (World Bank)", "WORLD_BANK_WDI_COUNTRY_REF", 400, "uv run python -m scripts.ingest_country_reference"),
     ("Non-tariff measures by sector (UNCTAD TRAINS)", "UNCTAD_TRAINS_NTM", 700, "uv run python -m scripts.ingest_ntm"),
     ("EU anti-dumping and countervailing duties (TARIC)", "EU_TARIC_TRADE_REMEDIES", 45, "uv run python -m scripts.ingest_trade_remedies --download"),
+    ("UK anti-dumping and countervailing duties (UK Trade Tariff)", "UK_TRADE_TARIFF_REMEDIES", 60, "uv run python -m scripts.scan_uk_remedies out.jsonl; then uv run python -m scripts.ingest_trade_remedies --uk-scan out.jsonl"),
 ]
 
 

@@ -53,10 +53,11 @@ def remedy_warnings(db: Session, dest: str, origin: str, hs_code: str) -> list[s
     from app.db.models import TradeRemedy
     from app.services.wits import EU27
 
-    if dest not in EU27:
+    area = "EU" if dest in EU27 else dest if dest == "GB" else None
+    if area is None:
         return []
     out = []
-    for r in db.query(TradeRemedy).filter(TradeRemedy.importer_area == "EU", TradeRemedy.origin_iso2 == origin, TradeRemedy.hs_code == hs_code[:6]):
+    for r in db.query(TradeRemedy).filter(TradeRemedy.importer_area == area, TradeRemedy.origin_iso2 == origin, TradeRemedy.hs_code == hs_code[:6]):
         if r.min_pct is None:
             size = "a specific amount per unit or tonne"
         elif r.max_pct and r.max_pct != r.min_pct:
@@ -66,7 +67,7 @@ def remedy_warnings(db: Session, dest: str, origin: str, hs_code: str) -> list[s
         if r.has_specific_duty and r.min_pct is not None:
             size += ", or an amount per unit or tonne for some companies"
         out.append(
-            f"EU {_REMEDY_LABEL.get(r.kind, r.kind.lower())} in force on {origin} origin goods of this HS code: {size} ({r.legal_base or 'see TARIC'}). It is charged on top of the "
-            f"tariff and is NOT included in the duty or landed cost shown. It covers {r.cn_codes} CN code(s) under this HS6, so check your exact 10-digit code in TARIC."
+            f"{'UK' if area == 'GB' else 'EU'} {_REMEDY_LABEL.get(r.kind, r.kind.lower())} in force on {origin} origin goods of this HS code: {size} ({r.legal_base or 'see the tariff'}). It is charged on top of the "
+            f"tariff and is NOT included in the duty or landed cost shown. It covers {r.cn_codes} commodity code(s) under this HS6, so check your exact 10-digit code in the {'UK Trade Tariff' if area == 'GB' else 'TARIC'}."
         )
     return out
