@@ -90,7 +90,7 @@ The advisor always answers from structured records (rankings, tariffs, agreement
 
 ## Transport options
 
-`GET /v1/routes/options?origin=IN&destination=DE` returns indicative sea and air distance and transit time from World Bank capital coordinates, flags landlocked countries, and shows road/rail as "not modelled" (it needs a land-border and rail dataset). It is shown on the Landed cost tab and is not a quote or schedule.
+`GET /v1/routes/options?origin=IN&destination=DE` returns indicative sea and air distance and transit time from World Bank capital coordinates, flags landlocked countries, and offers a road option only across a shared land border; rail is shown as unmodelled. It is shown on the Landed cost tab and is not a quote or schedule.
 
 ## Operating controls
 
@@ -127,3 +127,11 @@ TradeBridge does not move money. For each order the buyer records a payment it s
 
 `GET /data-freshness` and the Integrations page show how old each loaded dataset is against its refresh interval (WITS tariffs 400 days, EU TARIC 45, sanctions lists 14, FX 3, US freight 500, BACI 500). `uv run python -m scripts.refresh_all --check` prints the same and exits 1 if anything is stale or missing; `--run` reloads the stale ones that have a loader command. It only reports and reloads; it never edits data on its own.
 * **Road routes:** offered only between countries that share a land border (open `mledoze/countries` data, ODbL; mutual borders only, rebuilt with `scripts.build_country_borders`). Distance is capital-to-capital great circle x 1.3, truck speed 600 km/day plus 1-3 border days; there is no free truck-rate source, so no price is shown. Rail is not modelled and overland routes through third countries are not planned.
+
+## Known gaps, researched and left open (December 2026)
+
+* **Importers with no WITS schedule** (Iraq, Eritrea, Turkmenistan, South Sudan, North Korea, Marshall Islands, Tuvalu and a few small territories) keep the labelled World Bank country average, shown in the UI as "Country average only". No free national tariff file was found. The WTO tariff download facility has six-digit files, but it needs an account that only you can create.
+* **Freight outside the US:** no other statistics office publishes freight charges by product and origin in a free bulk file (searched Eurostat, Australia, Canada, Japan; Stats NZ gives CIF and customs value without transport mode). Those lanes keep the benchmark with its quote-range warning.
+* **Rail:** no open, licensed dataset of cross-border rail connections exists. Only national route totals (World Bank / UIC) and OpenStreetMap-derived research networks, which would have to be built and maintained. Rail stays unmodelled; road is offered only across a shared land border and is not priced.
+* **US additional duties** (Section 232, 301 and country orders) are not added; the result names the chapter 99 provisions the official footnotes cite.
+* **GSP, GSP+ and EBA rules of origin** are not checked.
