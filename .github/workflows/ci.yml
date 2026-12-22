@@ -70,3 +70,56 @@ jobs:
           pnpm lint
           pnpm typecheck
           pnpm build
+
+  e2e:
+    runs-on: ubuntu-latest
+    needs: [backend-postgres, frontend]
+    env:
+      TRADEBRIDGE_DATABASE_URL: sqlite:///./e2e.db
+      TRADEBRIDGE_DEMO_PASSWORD: E2e-Login!2026
+      TRADEBRIDGE_BACKEND_URL: http://127.0.0.1:8100
+      PLAYWRIGHT_BASE_URL: http://localhost:3100
+      CI: "1"
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.13"
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+
+      - name: Start the API on a freshly seeded database
+        working-directory: backend
+        run: |
+          uv sync --frozen
+          uv run python -m scripts.e2e_prepare
+          export TRADEBRIDGE_JWT_SECRET="$(openssl rand -hex 32)"
+          nohup uv run uvicorn app.main:app --port 8100 > ../api.log 2>&1 &
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:8100/health && break; sleep 2; done
+
+      - name: Build and start the web app (production build)
+        working-directory: frontend
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+          nohup pnpm exec next start -p 3100 > ../web.log 2>&1 &
+          for i in $(seq 1 30); do curl -sf http://localhost:3100 > /dev/null && break; sleep 2; done
+
+      - name: Run the Playwright suite
+        working-directory: frontend
+        run: |
+          pnpm exec playwright install --with-deps chromium
+          pnpm exec playwright test
+
+      - name: Server logs on failure
+        if: failure()
+        run: |
+          tail -n 60 api.log || true
+          tail -n 60 web.log || true
