@@ -2,6 +2,7 @@ from datetime import datetime, timezone
 import hashlib
 import math
 import secrets
+import time
 import uuid
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Header, HTTPException, Query, Request, UploadFile
 from fastapi.responses import Response
@@ -346,9 +347,10 @@ def register_account(req: AuthRegisterRequest, db: Session = Depends(get_db)):
     }
 
 
-def _session_payload(user: OrganizationUser) -> dict:
+def _session_payload(user: OrganizationUser, auth_time: int | None = None) -> dict:
     return {
-        "access_token": create_access_token(user_id=user.id, org_id=user.org_id, role=user.role, token_version=user.token_version or 0),
+        "access_token": create_access_token(user_id=user.id, org_id=user.org_id, role=user.role, token_version=user.token_version or 0,
+                                            auth_time=auth_time),
         "token_type": "bearer",
         "user": {"id": user.id, "email": user.email, "full_name": user.full_name, "org_id": user.org_id, "role": user.role,
                  "email_verified": user.email_verified_at is not None},
@@ -372,7 +374,10 @@ def refresh_token(db: Session = Depends(get_db), actor: ActorContext = Depends(g
     user = db.query(OrganizationUser).filter(OrganizationUser.id == actor.user_id).first()
     if not user or not user.is_active:
         raise HTTPException(status_code=401, detail="Session is no longer valid.")
-    return _session_payload(user)
+    started = actor.auth_time
+    if started is None or time.time() - started > settings.session_max_age_sec:
+        raise HTTPException(status_code=401, detail="Your session has reached its maximum length. Please sign in again.")
+    return _session_payload(user, auth_time=started)  # the original login time is carried forward, never reset
 
 
 @router.post("/auth/change-password", tags=["Security & Auth"])

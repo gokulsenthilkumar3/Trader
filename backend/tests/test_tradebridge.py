@@ -1186,3 +1186,19 @@ def test_legacy_verify_needs_review_and_kyb_can_be_revoked_and_parties_are_scree
         body = {"buyer_company_id": org, "hs_code": "850152", "title": "x1x", "quantity": 5, "target_unit_price_usd": 5, "destination_iso2": "GB"}
         blocked = client.post("/rfqs", headers=h, json=body)
         assert blocked.status_code == 422 and "blocked" in blocked.text.lower()
+
+
+def test_refresh_cannot_extend_a_session_past_the_absolute_limit(monkeypatch):
+    from app.core.config import settings
+
+    with TestClient(app) as client:
+        reg = client.post("/auth/register", json={
+            "email": "age@flow.example", "password": "Str0ng!Passw0rd", "full_name": "Age Flow",
+            "company_name": "Age Co", "country_iso2": "IN", "dpdp_consent": True}).json()
+        h = {"Authorization": f"Bearer {reg['access_token']}"}
+        first = client.post("/auth/refresh", headers=h)
+        assert first.status_code == 200
+        h2 = {"Authorization": f"Bearer {first.json()['access_token']}"}
+        monkeypatch.setattr(settings, "session_max_age_sec", 0)
+        late = client.post("/auth/refresh", headers=h2)
+        assert late.status_code == 401 and "maximum length" in late.text

@@ -55,6 +55,7 @@ def create_access_token(
     role: str,
     expires_in_sec: int = 3600,
     token_version: int | None = None,
+    auth_time: int | None = None,
 ) -> str:
     """Issue a signed HS256 JWT token carrying verified tenant and role claims."""
     now = int(time.time())
@@ -68,6 +69,7 @@ def create_access_token(
                 "iss": settings.jwt_issuer,
                 "aud": settings.jwt_audience,
                 "iat": now,
+                "auth_time": auth_time if auth_time is not None else now,  # when the password was last entered
                 "exp": now + expires_in_sec,
                 **({"tv": token_version} if token_version is not None else {}),
             },
@@ -119,6 +121,7 @@ class ActorContext(BaseModel):
     org_id: str = "comp_in_kovai_motors"
     role: str = "exporter"  # exporter | importer | analyst | admin
     auth_method: str = "demo_headers"
+    auth_time: int | None = None
 
 
 def get_actor_context(
@@ -143,6 +146,7 @@ def get_actor_context(
             org_id=str(claims.get("org_id") or ""),
             role=str(claims.get("role") or "exporter").lower(),
             auth_method="jwt_bearer",
+            auth_time=int(claims["auth_time"]) if claims.get("auth_time") else None,
         )
 
     if settings.auth_mode == "jwt_strict":
