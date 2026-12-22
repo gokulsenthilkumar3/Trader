@@ -18,6 +18,7 @@ DATASETS: list[tuple[str, str, int, str]] = [
     ("Country VAT/GST rates", "VAT_VATESTIMATOR", 120, "uv run python -m scripts.ingest_country_reference"),
     ("Country tariff mean, import share, customs efficiency (World Bank)", "WORLD_BANK_WDI_COUNTRY_REF", 400, "uv run python -m scripts.ingest_country_reference"),
     ("Non-tariff measures by sector (UNCTAD TRAINS)", "UNCTAD_TRAINS_NTM", 700, "uv run python -m scripts.ingest_ntm"),
+    ("EU anti-dumping and countervailing duties (TARIC)", "EU_TARIC_TRADE_REMEDIES", 45, "uv run python -m scripts.ingest_trade_remedies --download"),
 ]
 
 

@@ -309,6 +309,26 @@ class NtmProfile(Base):
     source_id: Mapped[str] = mapped_column(String(64), default="UNCTAD_TRAINS_NTM")
 
 
+class TradeRemedy(Base):
+    """Anti-dumping, countervailing and additional duties an importing customs area adds on top of the tariff, per origin and HS6.
+    Rates differ by exporting company: min_pct is the lowest company rate and max_pct the residual rate for everyone else."""
+
+    __tablename__ = "trade_remedies"
+    __table_args__ = (Index("ix_remedy_lookup", "importer_area", "origin_iso2", "hs_code"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    importer_area: Mapped[str] = mapped_column(String(8), nullable=False)  # "EU" (applies to all 27 members)
+    origin_iso2: Mapped[str] = mapped_column(String(2), nullable=False)
+    hs_code: Mapped[str] = mapped_column(String(6), nullable=False)
+    kind: Mapped[str] = mapped_column(String(12), nullable=False)  # ANTIDUMPING | COUNTERVAIL | ADDITIONAL
+    min_pct: Mapped[float | None] = mapped_column(Float, nullable=True)
+    max_pct: Mapped[float | None] = mapped_column(Float, nullable=True)
+    has_specific_duty: Mapped[bool] = mapped_column(Boolean, default=False)  # also/only an amount per tonne or unit
+    cn_codes: Mapped[int] = mapped_column(Integer, default=0)  # how many 10-digit codes under this HS6 are covered
+    legal_base: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    source_id: Mapped[str] = mapped_column(String(64), default="EU_TARIC_TRADE_REMEDIES")
+
+
 class PreferentialPartner(Base):
     """An importer grants at least one preferential (below-MFN) tariff line to this partner, observed in
     WITS/TRAINS. Covers FTAs, customs unions, GSP and other unilateral schemes (scheme names are not in the feed)."""

@@ -2213,3 +2213,46 @@ def test_ntm_loader_expands_the_eu_and_landed_cost_names_the_requirements(test_d
     db.query(NtmProfile).delete()
     db.commit()
     db.close()
+
+
+def test_trade_remedy_loader_keeps_only_measures_in_force_and_landed_cost_flags_them(test_db_engine):
+    from datetime import date
+
+    from sqlalchemy.orm import sessionmaker
+
+    from app.db.models import TradeRemedy
+    from scripts.ingest_trade_remedies import build
+
+    def row(code, origin, mtype, duty, start="40000", end="", legal="Regulation 1/25"):
+        return {"A": code, "D": start, "E": end, "I": legal, "J": duty, "K": origin, "L": mtype}
+
+    rows = [
+        row("8501520000", "CN", "552", "Cond:  A cert: D-008 (01):10.000 % ; A (01):35.600 % "),
+        row("8501521000", "CN", "552", "Cond:  A (01):20.000 % "),
+        row("8501520000", "CN", "552", "5.000 %", end="40100"),                     # expired
+        row("8501520000", "CN", "552", "5.000 %", start="99999"),                   # not yet in force
+        row("8501520000", "IN", "554", "Cond:  A (01):68.600 EUR TNE I "),
+        row("8501520000", "1011", "695", "50.000 % "),                              # all-origin additional duty: not a remedy
+        row("8501520000", "RU", "695", "35.000 % "),
+        row("8501520000", "CN", "106", "0.000 % "),                                 # an ordinary measure
+        row("9999990000", "CN", "552", "9.000 %"),                                  # HS6 not in our catalogue
+    ]
+    got = {(r["origin_iso2"], r["kind"]): r for r in build(rows, date(2026, 12, 22), {"850152"})}
+    assert set(got) == {("CN", "ANTIDUMPING"), ("IN", "COUNTERVAIL"), ("RU", "ADDITIONAL")}
+    cn = got[("CN", "ANTIDUMPING")]
+    assert (cn["min_pct"], cn["max_pct"], cn["cn_codes"]) == (10.0, 35.6, 2) and got[("IN", "COUNTERVAIL")]["has_specific_duty"] and got[("IN", "COUNTERVAIL")]["min_pct"] is None
+
+    db = sessionmaker(bind=test_db_engine)()
+    db.query(TradeRemedy).delete()
+    db.add(TradeRemedy(**cn))
+    db.commit()
+    body = {"destination_country": "DE", "hs_code": "850152", "quantity": 10, "unit_factory_cost_usd": 100, "unit_weight_kg": 5}
+    with TestClient(app) as client:
+        w = client.post("/v1/landed-cost/calculate", json={**body, "origin_country": "CN"}).json()["warnings"]
+        hit = [x for x in w if x.startswith("EU anti-dumping duty")]
+        assert len(hit) == 1 and "10% to 35.6%" in hit[0] and "NOT included" in hit[0] and "2 CN code" in hit[0]
+        assert not any("anti-dumping" in x for x in client.post("/v1/landed-cost/calculate", json={**body, "origin_country": "IN"}).json()["warnings"])
+        assert not any("anti-dumping" in x for x in client.post("/v1/landed-cost/calculate", json={**body, "origin_country": "CN", "destination_country": "US"}).json()["warnings"])
+    db.query(TradeRemedy).delete()
+    db.commit()
+    db.close()
