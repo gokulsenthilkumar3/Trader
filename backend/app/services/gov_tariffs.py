@@ -9,6 +9,7 @@ for GB and US. Only ad-valorem duties are used; lines with specific or compound 
 from __future__ import annotations
 
 import re
+import time
 from dataclasses import dataclass
 from datetime import date
 
@@ -16,7 +17,8 @@ import httpx
 
 UK_BASE = "https://www.trade-tariff.service.gov.uk/api/v2"
 US_BASE = "https://hts.usitc.gov/reststop"
-TIMEOUT = 20.0
+TIMEOUT = 8.0  # per request
+BUDGET_SEC = 12.0  # for the whole lookup: a slow government API must not hang a landed-cost request
 MAX_UK_LEAVES = 10
 
 # US special-programme codes that name specific countries (a conservative subset: GSP/AGOA/CBERA lists are not modelled).
@@ -110,6 +112,7 @@ def parse_uk_commodity(doc: dict) -> tuple[float | None, float | None]:
 
 
 def fetch_uk(hs6: str, exporter: str) -> GovObs | None:
+    deadline = time.monotonic() + BUDGET_SEC
     heading = _get(f"{UK_BASE}/headings/{hs6[:4]}")
     leaves = sorted({x["attributes"]["goods_nomenclature_item_id"] for x in heading.get("included", [])
                      if x["type"] == "commodity" and x["attributes"].get("leaf")
@@ -117,6 +120,8 @@ def fetch_uk(hs6: str, exporter: str) -> GovObs | None:
     mfns: list[float] = []
     prefs: list[float] = []
     for code in leaves:
+        if time.monotonic() > deadline:
+            break  # use the lines read so far
         try:
             mfn, pref = parse_uk_commodity(_get(f"{UK_BASE}/commodities/{code}", {"filter[geographical_area_id]": exporter.upper()}))
         except httpx.HTTPStatusError:
