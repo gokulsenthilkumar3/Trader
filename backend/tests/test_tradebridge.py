@@ -1325,3 +1325,32 @@ def test_hs_translation_between_editions_and_helpful_rejection(test_db_engine):
         res = client.post("/v1/rfqs", headers=imp, json={"buyer_company_id": "comp_gb_midlands_eng", "hs_code": "850151", "title": "Old code",
                                                        "quantity": 5, "target_unit_price_usd": 5, "destination_iso2": "GB"})
         assert res.status_code == 422 and "HS2017" in res.text and "850152" in res.text
+
+
+def test_sanctions_name_screening_flags_for_review_and_needs_a_reasoned_override(test_db_engine):
+    from sqlalchemy.orm import sessionmaker
+
+    from app.db.models import SanctionsEntry
+    from app.services.sanctions_screening import normalize, reset_cache, screen_name
+
+    assert normalize("Acme Trading Co., Ltd.") == "acme trading"
+    db = sessionmaker(bind=test_db_engine)()
+    db.add(SanctionsEntry(source="OFAC_SDN", source_uid="1", name="BLACKROCK SHIPPING LLC", name_norm=normalize("BLACKROCK SHIPPING LLC"), programs="TEST"))
+    db.commit()
+    reset_cache()
+    assert screen_name(db, "Blackrock Shipping Limited")[0]["exact"] is True
+    assert screen_name(db, "Kovai Precision Drives") == []
+    db.close()
+    admin = {"X-Org-Id": "comp_in_kovai_motors", "X-Role": "admin", "X-User-Id": "reviewer"}
+    with TestClient(app) as client:
+        reg = client.post("/auth/register", json={"email": "ship@sanc.example", "password": "Str0ng!Passw0rd", "full_name": "Ship Owner",
+                                                  "company_name": "Blackrock Shipping Ltd", "country_iso2": "GB", "dpdp_consent": True}).json()
+        org, h = reg["user"]["org_id"], {"Authorization": f"Bearer {reg['access_token']}"}
+        pdf = b"%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF"
+        client.post("/documents/upload", headers=h, data={"resource_type": "company", "resource_id": org, "doc_category": "kyb_registration"},
+                    files={"file": ("reg.pdf", pdf, "application/pdf")})
+        snap = client.post(f"/companies/{org}/kyb/submit", headers=h).json()
+        assert snap["sanctions_hits"] and snap["sanctions_hits"][0]["list"] == "OFAC_SDN"
+        assert client.post(f"/admin/kyb/{org}/decision", headers=admin, json={"approve": True, "note": ""}).status_code == 409
+        ok = client.post(f"/admin/kyb/{org}/decision", headers=admin, json={"approve": True, "note": "Different company: UK registered 2009, checked Companies House"})
+        assert ok.status_code == 200 and ok.json()["status"] == "verified_kyb"

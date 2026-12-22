@@ -127,7 +127,18 @@ export function KybPanel() {
                       </li>
                     ))}
                   </ul>
-                  <input placeholder="Note (required to reject)" value={notes[q.company_id] ?? ""} onChange={(e) => setNotes({ ...notes, [q.company_id]: e.target.value })} className={inputClass} />
+                  {(q.sanctions_hits ?? []).length > 0 && (
+                    <div className="rounded-lg border border-[#D6564A]/35 bg-[#D6564A]/10 px-3 py-2 text-[12px] text-[#B83B30]">
+                      <div className="font-semibold">Possible sanctions match: review before approving</div>
+                      {q.sanctions_hits!.map((h) => (
+                        <div key={h.listed_name + h.list}>
+                          {h.listed_name} · {h.list} · {Math.round(h.score * 100)}% {h.exact ? "(exact)" : ""} {h.programs && `· ${h.programs}`}
+                        </div>
+                      ))}
+                      <div className="mt-1 text-[11px]">If this is a different entity, say why in the note (10+ characters) to approve.</div>
+                    </div>
+                  )}
+                  <input placeholder="Note (required to reject, or to approve over a possible match)" value={notes[q.company_id] ?? ""} onChange={(e) => setNotes({ ...notes, [q.company_id]: e.target.value })} className={inputClass} />
                   <div className="flex gap-2">
                     <Button size="sm" variant="primary" onClick={() => decide.mutate({ id: q.company_id, approve: true })}>Approve</Button>
                     <Button size="sm" variant="secondary" onClick={() => decide.mutate({ id: q.company_id, approve: false })}>Reject</Button>

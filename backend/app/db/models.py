@@ -188,6 +188,21 @@ class TariffRate(Base):
     retrieved_at: Mapped[str] = mapped_column(String(32), default="")
 
 
+class SanctionsEntry(Base):
+    """Entity names from public sanctions lists (OFAC SDN incl. aliases, UN Security Council consolidated list)."""
+
+    __tablename__ = "sanctions_entries"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    source: Mapped[str] = mapped_column(String(24), index=True)  # OFAC_SDN | UN_SC
+    source_uid: Mapped[str] = mapped_column(String(48))
+    name: Mapped[str] = mapped_column(String(400))
+    name_norm: Mapped[str] = mapped_column(String(400), index=True)
+    is_alias: Mapped[bool] = mapped_column(Boolean, default=False)
+    country: Mapped[str] = mapped_column(String(120), default="")
+    programs: Mapped[str] = mapped_column(String(200), default="")
+
+
 class HsConcordance(Base):
     """Official UN Statistics Division correspondence between HS2022 and HS2017 six-digit codes."""
 

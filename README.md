@@ -102,3 +102,7 @@ The advisor always answers from structured records (rankings, tariffs, agreement
 ## HS editions
 
 TradeBridge uses HS2022. `uv run python -m scripts.ingest_hs_concordance` loads the UN Statistics Division HS2022/HS2017 correspondence (5,613 pairs, keyless). `GET /v1/hs/translate?code=` maps either way, and a rejected old code now names its HS2022 replacement.
+
+## Sanctions screening
+
+`uv run python -m scripts.ingest_sanctions_lists` loads the public OFAC SDN list (entities and aliases) and the UN Security Council consolidated list (about 22,000 names, keyless). A company whose name closely matches is moved to sanctions `review` when it submits for KYB, which blocks trading until a reviewer clears it with a written reason. This is name screening only: it misses renamed or obfuscated entities, ignores the EU and UK lists, and a clean result is not a clearance. Reload the lists often and confirm against the official sources.
