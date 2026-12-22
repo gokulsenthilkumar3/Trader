@@ -2256,3 +2256,12 @@ def test_trade_remedy_loader_keeps_only_measures_in_force_and_landed_cost_flags_
     db.query(TradeRemedy).delete()
     db.commit()
     db.close()
+
+
+def test_landed_cost_flags_a_small_consignment_for_low_value_relief(test_db_engine):
+    body = {"origin_country": "IN", "destination_country": "GB", "hs_code": "610910", "unit_factory_cost_usd": 10, "unit_weight_kg": 0.2}
+    with TestClient(app) as client:
+        small = client.post("/v1/landed-cost/calculate", json={**body, "quantity": 5}).json()["warnings"]
+        assert sum(x.startswith("Small consignment") for x in small) == 1
+        big = client.post("/v1/landed-cost/calculate", json={**body, "quantity": 500}).json()["warnings"]
+        assert not any(x.startswith("Small consignment") for x in big)

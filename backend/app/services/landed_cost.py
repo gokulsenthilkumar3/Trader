@@ -41,6 +41,9 @@ CUSTOMS_AREA_OF: dict[str, str] = {
 }
 
 
+LOW_VALUE_USD = 1000  # below this, de minimis (low-value) relief may apply in some destinations
+
+
 def customs_area(dest: str) -> str:
     return CUSTOMS_AREA_OF.get(dest.upper(), dest.upper())
 
@@ -301,6 +304,12 @@ def calculate_landed_cost(db: Session, req: LandedCostRequest) -> LandedCostResp
             )
     from app.services.ntm import ntm_warning, remedy_warnings
 
+    if req.quantity * req.unit_factory_cost_usd < LOW_VALUE_USD and dest != origin:
+        warnings.append(
+            f"Small consignment (under US${LOW_VALUE_USD:,}): some countries waive duty or VAT on low-value parcels (for example the UK below GBP 135 for duty and Australia below "
+            "AUD 1,000), while the US suspended its USD 800 exemption in August 2025 and the EU has replaced its EUR 150 relief with a per-item charge. This quote applies "
+            "full duty and VAT. Thresholds change often, so confirm the current rule with the destination's customs authority."
+        )
     warnings.extend(remedy_warnings(db, dest, origin, req.hs_code))
     ntm_note = ntm_warning(db, dest, req.hs_code)
     if ntm_note:

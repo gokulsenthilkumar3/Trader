@@ -43,6 +43,13 @@ VAT_NOTES = {
     "BN": (0.0, "No VAT or sales tax in Brunei", "https://taxsummaries.pwc.com/quick-charts/value-added-tax-vat-rates"),
     "KW": (0.0, "Kuwait has signed the GCC VAT framework but has not enacted or implemented VAT", "https://taxsummaries.pwc.com/quick-charts/value-added-tax-vat-rates"),
     "QA": (0.0, "Qatar passed VAT legislation in 2018 but has not implemented it; recheck when it starts", "https://taxsummaries.pwc.com/quick-charts/value-added-tax-vat-rates"),
+    # PwC Worldwide Tax Summaries quick chart (reviewed 2024-2026); fills countries the main source lacks
+    "BO": (13.0, "PwC Worldwide Tax Summaries: Bolivia standard VAT rate (reviewed Dec 2026)", "https://taxsummaries.pwc.com/quick-charts/value-added-tax-vat-rates"),
+    "TD": (18.0, "PwC Worldwide Tax Summaries: Chad standard VAT rate (reviewed Aug 2024)", "https://taxsummaries.pwc.com/quick-charts/value-added-tax-vat-rates"),
+    "VE": (16.0, "PwC Worldwide Tax Summaries: Venezuela standard VAT rate (reviewed Sep 2026)", "https://taxsummaries.pwc.com/quick-charts/value-added-tax-vat-rates"),
+    "CG": (18.9, "PwC Worldwide Tax Summaries: Republic of the Congo 18% VAT plus a 5% surtax on the VAT (18.9% effective)", "https://taxsummaries.pwc.com/quick-charts/value-added-tax-vat-rates"),
+    "GG": (0.0, "PwC Worldwide Tax Summaries: Guernsey has no VAT or GST", "https://taxsummaries.pwc.com/quick-charts/value-added-tax-vat-rates"),
+    "LR": (13.0, "PwC Worldwide Tax Summaries: Liberia 13% GST, replaced by a 15% VAT on 1 January 2027 (recheck after that date)", "https://taxsummaries.pwc.com/quick-charts/value-added-tax-vat-rates"),
     "MY": (10.0, "Royal Malaysian Customs: Malaysia has no VAT; sales tax is 10% on most imported goods (5% on some)", "https://www.customs.gov.my"),
 }
 
