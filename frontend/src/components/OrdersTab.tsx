@@ -116,6 +116,16 @@ export function OrdersTab() {
     onError: (e: Error) => toast({ title: "Status update blocked", description: e.message, tone: "error" }),
   });
 
+  const exceptionMutation = useMutation({
+    mutationFn: ({ orderId, kind, reason }: { orderId: string; kind: "cancel" | "dispute"; reason: string }) =>
+      kind === "cancel" ? api.cancelOrder(orderId, reason) : api.disputeOrder(orderId, reason),
+    onSuccess: (res) => {
+      toast({ title: `Order ${res.id} is now ${res.status}`, tone: "success" });
+      void queryClient.invalidateQueries({ queryKey: ["orders"] });
+    },
+    onError: (e: Error) => toast({ title: "Could not change the order", description: e.message, tone: "error" }),
+  });
+
   const updateDocMutation = useMutation({
     mutationFn: ({
       orderId,
@@ -381,6 +391,29 @@ export function OrdersTab() {
                       );
                     })}
                   </div>
+
+                  {(order.status === "cancelled" || order.status === "disputed") && (
+                    <div className="mt-3 rounded-lg border border-[#D6564A]/35 bg-[#D6564A]/10 px-3 py-2 text-[12px] text-[#B83B30]">
+                      This order is {order.status}. {order.status === "disputed" ? "It is frozen until a TradeBridge reviewer resolves it." : "No further steps are possible."}
+                    </div>
+                  )}
+                  {["po_issued", "coo_in_progress", "shipped"].includes(order.status) && (
+                    <div className="mt-3">
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => {
+                          const kind = order.status === "po_issued" ? "cancel" : "dispute";
+                          const reason = window.prompt(
+                            kind === "cancel" ? "Why are you cancelling this order? (5+ characters)" : "Describe the problem for the reviewer (5+ characters)",
+                          );
+                          if (reason && reason.trim().length >= 5) exceptionMutation.mutate({ orderId: order.id, kind, reason: reason.trim() });
+                        }}
+                      >
+                        {order.status === "po_issued" ? "Cancel order" : "Raise a dispute"}
+                      </Button>
+                    </div>
+                  )}
 
                   <div className="mt-3 flex flex-wrap gap-2">
                     {Object.entries(order.documents_checklist ?? {}).map(([docName, docStatus]) => {

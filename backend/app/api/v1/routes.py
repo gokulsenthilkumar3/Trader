@@ -64,6 +64,8 @@ from app.schemas.trade import (
     AuthLoginRequest,
     AuthRegisterRequest,
     InviteRequest,
+    OrderReasonRequest,
+    OrderResolveRequest,
     KybDecisionRequest,
     AcceptInviteRequest,
     CompanyCreateRequest,
@@ -2373,6 +2375,58 @@ def update_order_status(
     write_audit_log(
         db, actor, "UPDATE_ORDER_STATUS", "trade_order", order.id, {"from": prev, "to": req.status}
     )
+    db.commit()
+    return {"id": order.id, "status": order.status}
+
+
+def _order_for_party(db: Session, order_id: str, actor: ActorContext) -> TradeOrder:
+    order = db.query(TradeOrder).filter(TradeOrder.id == order_id).first()
+    if not order:
+        raise HTTPException(status_code=404, detail="Order not found")
+    assert_org_access(actor, {order.buyer_company_id, order.supplier_company_id, order.tenant_id}, "change another organization's order")
+    return order
+
+
+@router.post("/orders/{order_id}/cancel", tags=["Trade Execution"])
+def cancel_order(order_id: str, req: OrderReasonRequest, db: Session = Depends(get_db), actor: ActorContext = Depends(get_actor_context)):
+    """Either party may cancel before production starts (status po_issued). After that, raise a dispute instead."""
+    order = _order_for_party(db, order_id, actor)
+    if order.status != "po_issued":
+        raise HTTPException(status_code=409, detail=f"An order that is '{order.status}' can no longer be cancelled; raise a dispute instead." if order.status in ("coo_in_progress", "shipped")
+                            else f"An order that is '{order.status}' cannot be cancelled.")
+    order.status = "cancelled"
+    write_audit_log(db, actor, "CANCEL_ORDER", "trade_order", order.id, {"from": "po_issued", "reason": req.reason.strip()})
+    db.commit()
+    return {"id": order.id, "status": order.status}
+
+
+@router.post("/orders/{order_id}/dispute", tags=["Trade Execution"])
+def dispute_order(order_id: str, req: OrderReasonRequest, db: Session = Depends(get_db), actor: ActorContext = Depends(get_actor_context)):
+    """Freeze an order in production or transit while a reviewer looks at it."""
+    order = _order_for_party(db, order_id, actor)
+    if order.status not in ("coo_in_progress", "shipped"):
+        raise HTTPException(status_code=409, detail=f"Only orders in production or transit can be disputed (this one is '{order.status}').")
+    prev = order.status
+    order.status = "disputed"
+    write_audit_log(db, actor, "DISPUTE_ORDER", "trade_order", order.id, {"from": prev, "reason": req.reason.strip()})
+    db.commit()
+    return {"id": order.id, "status": order.status}
+
+
+@router.post("/admin/orders/{order_id}/resolve", tags=["Trade Execution"])
+def resolve_order_dispute(order_id: str, req: OrderResolveRequest, db: Session = Depends(get_db), actor: ActorContext = Depends(get_actor_context)):
+    if actor.role != "admin":
+        raise HTTPException(status_code=403, detail="Reviewer access only.")
+    order = db.query(TradeOrder).filter(TradeOrder.id == order_id).first()
+    if not order:
+        raise HTTPException(status_code=404, detail="Order not found")
+    if order.status != "disputed":
+        raise HTTPException(status_code=409, detail="This order is not in dispute.")
+    opened = (db.query(AuditLog).filter(AuditLog.resource_type == "trade_order", AuditLog.resource_id == order.id, AuditLog.action == "DISPUTE_ORDER")
+              .order_by(AuditLog.created_at.desc()).first())
+    resume_to = (opened.details or {}).get("from", "coo_in_progress") if opened else "coo_in_progress"
+    order.status = resume_to if req.outcome == "resume" else "cancelled"
+    write_audit_log(db, actor, "RESOLVE_DISPUTE", "trade_order", order.id, {"outcome": req.outcome, "to": order.status, "note": req.note.strip()})
     db.commit()
     return {"id": order.id, "status": order.status}
 

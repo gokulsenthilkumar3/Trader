@@ -722,3 +722,12 @@ class AcceptInviteRequest(BaseModel):
 class KybDecisionRequest(BaseModel):
     approve: bool
     note: str = Field(default="", max_length=1000)
+
+
+class OrderReasonRequest(BaseModel):
+    reason: str = Field(..., min_length=5, max_length=1000)
+
+
+class OrderResolveRequest(BaseModel):
+    outcome: Literal["resume", "cancel"]
+    note: str = Field(..., min_length=5, max_length=1000)
