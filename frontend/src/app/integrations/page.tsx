@@ -19,7 +19,8 @@ import {
   inputClass,
   useToast,
 } from "@/components/ui";
-import { api } from "@/lib/api";
+import { api, fieldErrorsOf } from "@/lib/api";
+import { cronError, emailError, httpsUrlError } from "@/lib/formChecks";
 import { triggerServerExport } from "@/lib/export";
 import {
   Calendar,
@@ -47,6 +48,7 @@ export default function IntegrationsPage() {
   const [name, setName] = useState("");
   const [target, setTarget] = useState("");
   const [scheduleCron, setScheduleCron] = useState("0 9 * * 1");
+  const [serverErrors, setServerErrors] = useState<Record<string, string>>({});
   const [revealedSecret, setRevealedSecret] = useState<string | null>(null);
 
   const integrationsQuery = useQuery({
@@ -117,16 +119,25 @@ export default function IntegrationsPage() {
       }),
   });
 
+  const needsTarget = kind === "webhook" || kind === "scheduled_report" || kind === "outlook";
+  const needsCron = kind === "scheduled_report" || kind === "outlook";
+  const targetError = !needsTarget || target.trim() === "" ? "" : kind === "webhook" ? httpsUrlError(target) : emailError(target);
+  const cronErr = needsCron ? cronError(scheduleCron) : "";
+
   const createMutation = useMutation({
     mutationFn: api.createIntegration,
     onSuccess: (res) => {
       setName("");
       setTarget("");
+      setServerErrors({});
       if (res.secret_once) setRevealedSecret(res.secret_once);
       toast({ title: `Created ${res.name}`, description: res.kind.replace(/_/g, " "), tone: "success" });
       void queryClient.invalidateQueries({ queryKey: ["integrations"] });
     },
-    onError: (e: Error) => toast({ title: "Creation error", description: e.message, tone: "error" }),
+    onError: (e: Error) => {
+      setServerErrors(fieldErrorsOf(e));
+      toast({ title: "Creation error", description: e.message, tone: "error" });
+    },
   });
 
   const deleteMutation = useMutation({
@@ -246,7 +257,7 @@ export default function IntegrationsPage() {
                   />
                 </InputField>
 
-                <InputField label="Connector label">
+                <InputField label="Connector label" error={serverErrors.name}>
                   <input
                     value={name}
                     onChange={(e) => setName(e.target.value)}
@@ -256,7 +267,7 @@ export default function IntegrationsPage() {
                 </InputField>
 
                 {(kind === "webhook" || kind === "scheduled_report" || kind === "outlook") && (
-                  <InputField label={kind === "webhook" ? "Webhook URL (HTTPS)" : "Recipient email address"}>
+                  <InputField label={kind === "webhook" ? "Webhook URL (HTTPS)" : "Recipient email address"} error={targetError || serverErrors.target}>
                     <input
                       value={target}
                       onChange={(e) => setTarget(e.target.value)}
@@ -267,7 +278,7 @@ export default function IntegrationsPage() {
                 )}
 
                 {(kind === "scheduled_report" || kind === "outlook") && (
-                  <InputField label="Schedule cron (UTC)">
+                  <InputField label="Schedule cron (UTC)" error={cronErr || serverErrors.schedule_cron}>
                     <input
                       value={scheduleCron}
                       onChange={(e) => setScheduleCron(e.target.value)}
@@ -281,7 +292,7 @@ export default function IntegrationsPage() {
                   variant="primary"
                   className="w-full"
                   loading={createMutation.isPending}
-                  disabled={!name.trim()}
+                  disabled={!name.trim() || !!targetError || !!cronErr}
                   onClick={() =>
                     createMutation.mutate({
                       kind,

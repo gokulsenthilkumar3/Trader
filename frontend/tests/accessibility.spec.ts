@@ -92,4 +92,23 @@ test.describe("Accessibility basics and new panels", () => {
     await expect(page.getByText("Enter a number, 0 or more.")).toBeVisible();
     await expect(page.getByRole("button", { name: "Add alert" })).toBeDisabled();
   });
+
+  test("Team and connector forms explain bad input next to the field", async ({ page }) => {
+    await page.goto("/integrations", { waitUntil: "domcontentloaded" });
+    await signIn(page);
+    await page.getByLabel("Teammate email").fill("not-an-email");
+    await expect(page.getByText("Enter a valid email address.")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Invite" })).toBeDisabled();
+    await page.getByLabel("Teammate email").fill("colleague@company.example");
+    await expect(page.getByRole("button", { name: "Invite" })).toBeEnabled();
+
+    await page.getByLabel("Connector label").fill("Orders feed");
+    await page.getByLabel("Integration type").click();
+    await page.getByRole("option", { name: /Webhook/ }).click();
+    await page.getByLabel(/Webhook URL/).fill("http://insecure.example/hook");
+    await expect(page.getByText("The URL must start with https://.")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Create connector" })).toBeDisabled();
+    await page.getByLabel(/Webhook URL/).fill("https://hooks.company.example/trade");
+    await expect(page.getByRole("button", { name: "Create connector" })).toBeEnabled();
+  });
 });

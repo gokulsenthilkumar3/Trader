@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { validateField } from "../src/lib/formValidation.ts";
+import { cronError, emailError, httpsUrlError, noteError } from "../src/lib/formChecks.ts";
 import { formatMoney, formatPct, isAverageOnlyTariff } from "../src/lib/format.ts";
 
 const amount = { name: "amount", label: "Amount", kind: "number" as const, min: 0, max: 1000 };
@@ -35,4 +36,17 @@ test("percent change shows a direction arrow unless asked not to", () => {
 test("only the World Bank country-mean fallback is flagged as average-only", () => {
   assert.equal(isAverageOnlyTariff("WORLD_BANK_WDI_APPLIED_MEAN"), true);
   for (const s of ["WITS_TRAINS", "EU_TARIC", "WTO_INDIA_FTA_SCHEDULES", "", null, undefined]) assert.equal(isAverageOnlyTariff(s), false);
+});
+
+test("form checks explain what is wrong and accept good input", () => {
+  assert.equal(emailError(""), "");
+  assert.equal(emailError("a@b.co"), "");
+  assert.equal(emailError("a@b"), "Enter a valid email address.");
+  assert.equal(httpsUrlError("https://hooks.example/x"), "");
+  assert.equal(httpsUrlError("http://hooks.example/x"), "The URL must start with https://.");
+  assert.equal(httpsUrlError("hooks.example"), "Enter a full URL such as https://hooks.company.example/trade.");
+  assert.equal(cronError("0 9 * * 1"), "");
+  assert.equal(cronError("0 9 * *"), "Use five fields, for example 0 9 * * 1.");
+  assert.equal(noteError("too short"), "Write at least 10 characters.");
+  assert.equal(noteError("a clear reason"), "");
 });
