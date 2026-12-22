@@ -51,7 +51,7 @@ def main() -> None:
             "net_weight_kg, quantity, quantity_unit, yoy_growth_pct, supplier_concentration_hhi, import_dependency_pct, seasonal_peak_quarter, "
             "trade_basis, version, is_active, data_status, source, source_id, source_updated_at) "
             f"SELECT CASE WHEN n % 2 = 0 THEN 'IN' ELSE 'GB' END, CASE WHEN n % 3 = 0 THEN 'GB' WHEN n % 3 = 1 THEN 'IN' ELSE 'XX' END, "
-            f"'IMPORT', '99' || substr('0000' || (n % {codes}), -4), 'HS2022', CAST(2015 + (n % 9) AS TEXT), 1000 + (n % 5000), 1, 1, 'u', 0, 0.25, 50, 'Q3', "
+            f"'IMPORT', '99' || substr(CAST(10000 + (n % {codes}) AS TEXT), 2), 'HS2022', CAST(2015 + (n % 9) AS TEXT), 1000 + (n % 5000), 1, 1, 'u', 0, 0.25, 50, 'Q3', "
             f"'REPORTED', 1, {true}, 'official', 'SCALE_CHECK', 'SCALE_CHECK', '' FROM s"))
         db.commit()
         print(f"loaded {args.rows:,} synthetic rows in {time.time() - t0:.1f}s")
