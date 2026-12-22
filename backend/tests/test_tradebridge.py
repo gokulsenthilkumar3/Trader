@@ -1719,3 +1719,38 @@ def test_territories_inside_a_customs_area_use_the_parent_tariff_and_say_so():
 
     assert lc.customs_area("pr") == "US" and lc.customs_area("GF") == "FR" and lc.customs_area("IM") == "GB" and lc.customs_area("DE") == "DE"
     assert all(v not in lc.CUSTOMS_AREA_OF for v in lc.CUSTOMS_AREA_OF.values())  # no chains
+
+
+def _census_line(hs10, cty, **v):
+    from scripts.ingest_us_freight import F
+
+    line = list((hs10 + cty).ljust(688))
+    for key, (a, b) in F.items():
+        line[a:b] = str(v.get(key, 0)).rjust(15)
+    return "".join(line)
+
+
+def test_census_import_charges_become_observed_freight_per_kg_and_override_the_benchmark_for_us_lanes(test_db_engine):
+    from sqlalchemy.orm import sessionmaker
+
+    from app.db.models import Country, ObservedFreight
+    from scripts.ingest_us_freight import aggregate, rows_from
+
+    lines = [_census_line("8501520020", "5330", ves_val=900_000, ves_wgt=30_000, ves_cha=45_000, air_val=1000, air_wgt=50, air_cha=300),
+             _census_line("8501520040", "5330", ves_val=100_000, ves_wgt=10_000, ves_cha=5_000),
+             _census_line("8501520020", "9999", ves_val=500, ves_wgt=5, ves_cha=5)]  # unknown country code: dropped
+    rows = list(rows_from(aggregate(lines, {"5330": "IN"}), 2025))
+    sea = next(r for r in rows if r["mode"] == "SEA")
+    assert sea["origin_iso2"] == "IN" and sea["hs_code"] == "850152" and sea["usd_per_kg"] == 1.25  # 50,000 charges / 40,000 kg
+    assert sea["charges_pct_of_value"] == 5.0 and not any(r["mode"] == "AIR" for r in rows)  # 50 kg of air is too thin to trust
+
+    db = sessionmaker(bind=test_db_engine)()
+    db.add(ObservedFreight(origin_iso2="IN", hs_code="850152", mode="SEA", usd_per_kg=1.25, charges_pct_of_value=5.0, weight_kg=40000, value_usd=1_000_000, year=2025))
+    db.add(Country(iso2="US", iso3="USA", m49_code="842", name="United States", flag_emoji="", region="North America", currency="USD", fx_to_usd=1.0, standard_vat_pct=0, applied_tariff_mean_pct=3.0, import_gdp_pct=15, ease_of_entry_score=90, last_updated="2026-12-18")) if not db.get(Country, "US") else None
+    db.commit()
+    db.close()
+    base = {"origin_country": "IN", "destination_country": "US", "hs_code": "850152", "quantity": 100, "unit_factory_cost_usd": 100, "unit_weight_kg": 10}
+    with TestClient(app) as client:
+        res = client.post("/v1/landed-cost/calculate", json=base).json()
+        assert any("observed 2025 average for US imports" in w and "$1.25/kg" in w for w in res["warnings"])
+        assert not any("benchmark estimate" in w for w in res["warnings"])

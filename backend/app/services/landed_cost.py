@@ -2,7 +2,7 @@ from datetime import date
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
-from app.db.models import Country, FreightLane, HSCode, MfnTariff, PreferentialTariff, TariffRate, TradeAgreement, TradeObservation
+from app.db.models import Country, FreightLane, ObservedFreight, HSCode, MfnTariff, PreferentialTariff, TariffRate, TradeAgreement, TradeObservation
 from app.schemas.trade import (
     LandedCostLineItem,
     LandedCostRequest,
@@ -328,13 +328,30 @@ def calculate_landed_cost(db: Session, req: LandedCostRequest) -> LandedCostResp
         freight_src_id = "TRADEBRIDGE_FREIGHT_BENCHMARK"
         freight_date = ""
 
+    intl_src_id, intl_date, observed = freight_src_id, freight_date, None
+    if dest == "US" and req.international_freight_total_usd is None:
+        # Real shipping charges paid on US imports (US Census): beats the benchmark for lanes into the US.
+        observed = (db.query(ObservedFreight)
+                    .filter(ObservedFreight.origin_iso2 == origin, ObservedFreight.hs_code == req.hs_code[:6],
+                            ObservedFreight.mode == ("AIR" if req.freight_mode == "AIR" else "SEA"))
+                    .first())
+        if observed:
+            freight_rate, intl_src_id, intl_date = observed.usd_per_kg, observed.source_id, str(observed.year)
+
     base_intl_freight = (
         req.international_freight_total_usd
         if req.international_freight_total_usd is not None
         else round(max(min_freight, total_weight_kg * freight_rate), 2)
     )
     intl_freight_total = round(base_intl_freight * (1.0 + req.freight_sensitivity_pct / 100.0), 2)
-    if req.international_freight_total_usd is None:
+    if observed:
+        warnings.append(
+            f"International freight is the observed {observed.year} average for US imports of HS {observed.hs_code} from {origin} by "
+            f"{'air' if observed.mode == 'AIR' else 'sea'}: ${observed.usd_per_kg:.2f}/kg ({observed.weight_kg / 1000:,.0f} t shipped, charges "
+            f"{observed.charges_pct_of_value:.1f}% of value; includes insurance and related import charges). Your quote will differ; "
+            f"enter it in 'International freight total' to replace this."
+        )
+    elif req.international_freight_total_usd is None:
         band = 0.25 if req.freight_mode == "AIR" else 0.35  # spot freight swings widely; there is no free live rate index
         warnings.append(
             f"International freight is a benchmark estimate (${intl_freight_total:,.0f}); real quotes for this lane commonly fall "
@@ -486,6 +503,7 @@ def calculate_landed_cost(db: Session, req: LandedCostRequest) -> LandedCostResp
     fx_as_of = get_fx_timestamp(db, cur)
 
     freight_label = format_source_label(db, freight_src_id, "benchmark", freight_date)
+    intl_label = format_source_label(db, intl_src_id, "observed" if observed else "benchmark", intl_date)
     vat_label = format_source_label(db, "COUNTRY_VAT_REGISTRY", "official", dest_country.last_updated if dest_country else "")
 
     raw_items = [
@@ -493,7 +511,7 @@ def calculate_landed_cost(db: Session, req: LandedCostRequest) -> LandedCostResp
         ("Export Packaging", packaging_total, True, "Export-grade crating/palletizing", "3% ExW or override", "TRADEBRIDGE_PACKAGING", "Standard export packaging estimate"),
         ("Origin Inland Freight", inland_total, req.incoterm in {"FCA", "FOB", "CFR", "CIF", "DAP", "DDP"}, "Factory to origin port/terminal", "$0.08/kg or override", freight_src_id, freight_label),
         ("Export Clearance & Docs", docs_total, req.incoterm in {"FCA", "FOB", "CFR", "CIF", "DAP", "DDP"}, "Customs filing, CoO, bill of lading", "Flat export docs fee", freight_src_id, freight_label),
-        ("International Ocean/Air Freight", intl_freight_total, req.incoterm in {"CFR", "CIF", "DAP", "DDP"}, f"{req.freight_mode} ({origin}->{dest})", f"${freight_rate:.2f}/kg ({req.freight_sensitivity_pct:+.0f}% sens.)", freight_src_id, freight_label),
+        ("International Ocean/Air Freight", intl_freight_total, req.incoterm in {"CFR", "CIF", "DAP", "DDP"}, f"{req.freight_mode} ({origin}->{dest})", f"${freight_rate:.2f}/kg ({req.freight_sensitivity_pct:+.0f}% sens.)", intl_src_id, intl_label),
         ("Marine Cargo Insurance", insurance_total, req.incoterm in {"CIF", "DAP", "DDP"}, ins_method, ins_method, "ICC_INSTITUTE_CARGO_CLAUSE", "ICC Marine Cargo Insurance Convention"),
         (f"Import Customs Duty ({effective_duty_pct}%)", customs_duty_total, req.incoterm == "DDP", ag_name or "MFN tariff on CIF value", f"{effective_duty_pct}% × CIF", tariff_source_id, tariff_source_label),
         ("EU CBAM Carbon Cost", cbam_total, req.incoterm == "DDP", "2026+ CBAM certificate estimate" if cbam_total > 0 else "Not applicable for HS/market", "Weight(t) × tCO2/t × EUR/t", tariff_source_id, tariff_source_label),
