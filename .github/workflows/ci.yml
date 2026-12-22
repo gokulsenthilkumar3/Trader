@@ -123,3 +123,35 @@ jobs:
         run: |
           tail -n 60 api.log || true
           tail -n 60 web.log || true
+
+  scale-postgres:
+    runs-on: ubuntu-latest
+    needs: [backend-postgres]
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: tradebridge
+          POSTGRES_PASSWORD: tradebridge_ci_password
+          POSTGRES_DB: tradebridge
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U tradebridge -d tradebridge"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      TRADEBRIDGE_DATABASE_URL: postgresql+psycopg://tradebridge:tradebridge_ci_password@localhost:5432/tradebridge
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.13"
+      - run: uv sync --frozen
+      - run: uv run alembic upgrade head
+      - name: Load 1,000,000 synthetic trade rows and time the hot lookups
+        run: uv run python -m scripts.scale_check --rows 1000000 --budget-ms 1500
