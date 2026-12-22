@@ -77,11 +77,11 @@ export function OutlookPanel({ hsCode, destination, currency }: { hsCode: string
                 {d.top_suppliers.map((s) => (
                   <li key={s.iso2} className="flex items-center gap-2 text-[12.5px]">
                     <span className="w-6 text-center">{s.flag}</span>
-                    <span className="w-32 truncate text-[var(--ink)]">{s.name}</span>
-                    <span className="relative h-2 flex-1 overflow-hidden rounded-full bg-[var(--surface-2)]">
+                    <span className="w-20 shrink-0 truncate text-[var(--ink)] sm:w-32">{s.name}</span>
+                    <span className="relative h-2 min-w-6 flex-1 overflow-hidden rounded-full bg-[var(--surface-2)]">
                       <span className="absolute inset-y-0 left-0 rounded-full bg-[var(--brand)]" style={{ width: `${Math.min(100, s.share_pct)}%` }} />
                     </span>
-                    <span className="num w-28 text-right text-[var(--muted)]">
+                    <span className="num w-24 shrink-0 text-right text-[var(--muted)] sm:w-28">
                       {formatMoney(s.value_usd, currency)} · {s.share_pct}%
                     </span>
                   </li>
