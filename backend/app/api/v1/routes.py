@@ -28,6 +28,7 @@ from app.core.security import (
 from app.db.database import get_db
 from app.db.models import (
     AlertRule,
+    Notification,
     AuditLog,
     Company,
     Country,
@@ -209,6 +210,28 @@ def login_account(req: AuthLoginRequest, request: Request, db: Session = Depends
             "role": user.role,
         },
     }
+
+
+def notify(db: Session, org_id: str | None, kind: str, title: str, body: str = "", link: str = "") -> None:
+    """Queue an in-app notice for an organization. Added to the caller's transaction, so it commits with the change."""
+    if org_id:
+        db.add(Notification(id=f"ntf_{uuid.uuid4().hex[:10]}", org_id=org_id, kind=kind, title=title[:200], body=body[:600], link=link[:200]))
+
+
+@router.get("/notifications", tags=["Security & Auth"])
+def list_notifications(db: Session = Depends(get_db), actor: ActorContext = Depends(get_actor_context)):
+    rows = (db.query(Notification).filter(Notification.org_id == actor.org_id).order_by(Notification.created_at.desc()).limit(50).all())
+    unread = db.query(Notification).filter(Notification.org_id == actor.org_id, Notification.read_at.is_(None)).count()
+    return {"unread": unread, "items": [{"id": n.id, "kind": n.kind, "title": n.title, "body": n.body, "link": n.link,
+                                         "created_at": n.created_at.isoformat(), "read": n.read_at is not None} for n in rows]}
+
+
+@router.post("/notifications/read-all", tags=["Security & Auth"])
+def mark_notifications_read(db: Session = Depends(get_db), actor: ActorContext = Depends(get_actor_context)):
+    n = (db.query(Notification).filter(Notification.org_id == actor.org_id, Notification.read_at.is_(None))
+         .update({"read_at": datetime.now(timezone.utc)}))
+    db.commit()
+    return {"marked": n}
 
 
 def _is_org_owner(db: Session, actor: ActorContext) -> bool:
@@ -1847,6 +1870,8 @@ def decide_kyb(company_id: str, req: KybDecisionRequest, db: Session = Depends(g
         comp.verification_status = "kyb_rejected"
     comp.last_updated = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     write_audit_log(db, actor, "KYB_APPROVED" if req.approve else "KYB_REJECTED", "company", comp.id, {"note": req.note.strip()})
+    notify(db, comp.id, "kyb_decision", "Business verification approved" if req.approve else "Business verification needs changes",
+           "You can now transact." if req.approve else req.note.strip(), "/integrations")
     db.commit()
     return _kyb_snapshot(db, comp)
 
@@ -1868,6 +1893,7 @@ def revoke_kyb(company_id: str, req: KybDecisionRequest, db: Session = Depends(g
     comp.sanctions_status = "review"
     comp.last_updated = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     write_audit_log(db, actor, "KYB_REVOKED", "company", comp.id, {"note": req.note.strip()})
+    notify(db, comp.id, "kyb_decision", "Business verification withdrawn", req.note.strip(), "/integrations")
     db.commit()
     return _kyb_snapshot(db, comp)
 
@@ -2081,6 +2107,7 @@ def submit_quotation(
         raise HTTPException(status_code=404, detail="Supplier company not found")
     assert_org_access(actor, {supplier.tenant_id, supplier.id}, "submit quotation for another supplier")
     require_verified_org(supplier, actor, "submit a quotation")
+    notify(db, rfq.buyer_company_id, "quote_received", f"New quotation on '{rfq.title}'", f"{supplier.name} quoted ${req.quoted_unit_price_usd:,.2f} per unit.", "/?tab=marketplace")
     assert_no_demo_mix(supplier, db.query(Company).filter(Company.id == rfq.buyer_company_id).first())
     if rfq.status != "open":
         raise HTTPException(status_code=409, detail=f"RFQ '{rfq.id}' is {rfq.status} and no longer accepts quotations.")
@@ -2142,6 +2169,8 @@ async def accept_quotation_and_issue_po(
     other_quotes = db.query(Quotation).filter(Quotation.rfq_id == rfq.id).all()
     for sibling in other_quotes:
         sibling.status = "accepted" if sibling.id == quote.id else "not_selected"
+        notify(db, sibling.supplier_company_id, "quote_awarded" if sibling.id == quote.id else "quote_not_selected",
+               f"Your quotation on '{rfq.title}' was {'accepted' if sibling.id == quote.id else 'not selected'}", "", "/?tab=orders" if sibling.id == quote.id else "/?tab=marketplace")
     rfq.status = "awarded"
 
     checklist = {
@@ -2381,6 +2410,9 @@ def update_order_status(
     write_audit_log(
         db, actor, "UPDATE_ORDER_STATUS", "trade_order", order.id, {"from": prev, "to": req.status}
     )
+    for o in (order.buyer_company_id, order.supplier_company_id):
+        if o != actor.org_id:
+            notify(db, o, "order_status", f"Order {order.id} moved to {req.status.replace('_', ' ')}", "", "/?tab=orders")
     db.commit()
     return {"id": order.id, "status": order.status}
 
@@ -2402,6 +2434,9 @@ def cancel_order(order_id: str, req: OrderReasonRequest, db: Session = Depends(g
                             else f"An order that is '{order.status}' cannot be cancelled.")
     order.status = "cancelled"
     write_audit_log(db, actor, "CANCEL_ORDER", "trade_order", order.id, {"from": "po_issued", "reason": req.reason.strip()})
+    for o in (order.buyer_company_id, order.supplier_company_id):
+        if o != actor.org_id:
+            notify(db, o, "order_cancelled", f"Order {order.id} was cancelled", req.reason.strip(), "/?tab=orders")
     db.commit()
     return {"id": order.id, "status": order.status}
 
@@ -2415,6 +2450,9 @@ def dispute_order(order_id: str, req: OrderReasonRequest, db: Session = Depends(
     prev = order.status
     order.status = "disputed"
     write_audit_log(db, actor, "DISPUTE_ORDER", "trade_order", order.id, {"from": prev, "reason": req.reason.strip()})
+    for o in (order.buyer_company_id, order.supplier_company_id):
+        if o != actor.org_id:
+            notify(db, o, "order_disputed", f"Order {order.id} was disputed", req.reason.strip(), "/?tab=orders")
     db.commit()
     return {"id": order.id, "status": order.status}
 
@@ -2433,6 +2471,8 @@ def resolve_order_dispute(order_id: str, req: OrderResolveRequest, db: Session =
     resume_to = (opened.details or {}).get("from", "coo_in_progress") if opened else "coo_in_progress"
     order.status = resume_to if req.outcome == "resume" else "cancelled"
     write_audit_log(db, actor, "RESOLVE_DISPUTE", "trade_order", order.id, {"outcome": req.outcome, "to": order.status, "note": req.note.strip()})
+    for o in (order.buyer_company_id, order.supplier_company_id):
+        notify(db, o, "order_resolved", f"Dispute on order {order.id} resolved: {order.status.replace('_', ' ')}", req.note.strip(), "/?tab=orders")
     db.commit()
     return {"id": order.id, "status": order.status}
 
@@ -3132,6 +3172,8 @@ def evaluate_alerts(db: Session = Depends(get_db), actor: ActorContext = Depends
         db.commit()  # persist the state before mailing so a crash or a second worker cannot send it twice
         if newly:
             triggered += 1
+            notify(db, rule.tenant_id, "alert", f"Alert triggered: {rule.name}", (rule.last_state or {}).get("detail", ""), "/integrations")
+            db.commit()
             owner = db.query(OrganizationUser).filter(OrganizationUser.id == rule.user_id).first()
             if rule.channel == "email" and owner and owner.is_active:
                 send_email(owner.email, f"TradeBridge alert: {rule.name}", f"{describe(rule)}\n\n{(rule.last_state or {}).get('detail', '')}")

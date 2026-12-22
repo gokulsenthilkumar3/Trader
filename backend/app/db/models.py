@@ -188,6 +188,21 @@ class TariffRate(Base):
     retrieved_at: Mapped[str] = mapped_column(String(32), default="")
 
 
+class Notification(Base):
+    """In-app notice for an organization (quote received, KYB decision, order dispute...)."""
+
+    __tablename__ = "notifications"
+
+    id: Mapped[str] = mapped_column(String(48), primary_key=True)
+    org_id: Mapped[str] = mapped_column(String(48), index=True)
+    kind: Mapped[str] = mapped_column(String(32))
+    title: Mapped[str] = mapped_column(String(200))
+    body: Mapped[str] = mapped_column(String(600), default="")
+    link: Mapped[str] = mapped_column(String(200), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+    read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
 class SanctionsEntry(Base):
     """Entity names from public sanctions lists (OFAC SDN incl. aliases, UN Security Council consolidated list)."""
 

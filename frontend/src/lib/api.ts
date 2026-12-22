@@ -616,6 +616,9 @@ export const api = {
     request<{ id: string; status: string }>(`/orders/${encodeURIComponent(id)}/cancel`, { method: "POST", body: JSON.stringify({ reason }) }),
   disputeOrder: (id: string, reason: string) =>
     request<{ id: string; status: string }>(`/orders/${encodeURIComponent(id)}/dispute`, { method: "POST", body: JSON.stringify({ reason }) }),
+  listNotifications: () =>
+    request<{ unread: number; items: { id: string; kind: string; title: string; body: string; link: string; created_at: string; read: boolean }[] }>("/notifications"),
+  markNotificationsRead: () => request<{ marked: number }>("/notifications/read-all", { method: "POST" }),
   getKyb: (companyId: string) => request<KybSnapshot>(`/companies/${encodeURIComponent(companyId)}/kyb`),
   submitKyb: (companyId: string) => request<KybSnapshot>(`/companies/${encodeURIComponent(companyId)}/kyb/submit`, { method: "POST" }),
   kybQueue: () => request<KybSnapshot[]>("/admin/kyb/queue"),
