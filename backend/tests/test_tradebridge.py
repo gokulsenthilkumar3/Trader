@@ -1619,3 +1619,56 @@ def test_manual_payment_ledger_buyer_declares_supplier_confirms_and_cancelled_or
         assert row["payment_status"] == "paid" and row["payment_received_usd"] == 1000
         after = sum(m["value"] for m in listing["value_by_month"])
         assert after == before  # the cancelled $100k order is not counted
+
+
+def test_government_tariff_parsers_read_uk_preference_measures_and_us_special_programmes():
+    from app.services import gov_tariffs as g
+
+    uk = {"included": [
+        {"type": "duty_expression", "id": "a", "attributes": {"base": "6.00 %"}},
+        {"type": "duty_expression", "id": "b", "attributes": {"base": "0.00 %"}},
+        {"type": "duty_expression", "id": "c", "attributes": {"base": "3.00 % + 2.00 GBP / 100 kg"}},
+        {"type": "measure", "id": "1", "relationships": {"measure_type": {"data": {"id": "103"}}, "duty_expression": {"data": {"id": "a"}}}},
+        {"type": "measure", "id": "2", "relationships": {"measure_type": {"data": {"id": "142"}}, "duty_expression": {"data": {"id": "b"}}}},
+        {"type": "measure", "id": "3", "relationships": {"measure_type": {"data": {"id": "142"}}, "duty_expression": {"data": {"id": "c"}}}},  # compound: ignored
+    ]}
+    assert g.parse_uk_commodity(uk) == (6.0, 0.0)
+
+    lines = [{"htsno": "8501.52.40.00", "general": "3.7%", "special": "Free (A,AU,BH,CL,KR,S,SG)"},
+             {"htsno": "8501.52.80", "general": "Free", "special": ""},
+             {"htsno": "8501.52.80.20", "general": "", "special": ""},
+             {"htsno": "8501.53.00", "general": "9%", "special": ""}]  # other HS6: ignored
+    sg = g.parse_us(lines, "850152", "SG")
+    assert (sg.tariff_type, sg.avg, sg.max) == ("PREF", 0.0, 0.0)
+    india = g.parse_us(lines, "850152", "IN")  # no US programme names India
+    assert (india.tariff_type, india.avg, india.max) == ("MFN", 1.85, 3.7)
+    assert g.parse_us([{"htsno": "1.1", "general": "1.5¢/kg", "special": ""}], "850152", "IN") is None  # specific duties are not guessed
+    assert g._pct("Free") == 0.0 and g._pct("3.70 %") == 3.7 and g._pct("5% + 2c/kg") is None
+
+
+def test_lane_preference_prefers_official_uk_data_and_labels_its_source(test_db_engine, monkeypatch):
+    from sqlalchemy.orm import sessionmaker
+
+    from app.core.config import settings
+    from app.services import gov_tariffs, landed_cost
+
+    monkeypatch.setattr(settings, "enable_live_external_fetch", True)
+    monkeypatch.setattr(gov_tariffs, "fetch", lambda imp, exp, hs: gov_tariffs.GovObs(2026, "PREF", 0.0, 0.0, 0.0, "UK_TRADE_TARIFF", 4))
+    db = sessionmaker(bind=test_db_engine)()
+    db.info["allow_live_lane_lookup"] = True
+    try:
+        row = landed_cost._lane_preference(db, "VN", "GB", "640399")
+        assert (row.source_id, row.tariff_type, row.avg_pct) == ("UK_TRADE_TARIFF", "PREF", 0.0)
+        assert landed_cost._lane_preference(db, "VN", "GB", "640399").id == row.id  # cached, not refetched
+    finally:
+        db.close()
+
+
+def test_benchmark_freight_shows_a_quote_range_and_a_forwarder_quote_replaces_it(test_db_engine):
+    base = {"origin_country": "IN", "destination_country": "GB", "hs_code": "850152", "quantity": 100, "unit_factory_cost_usd": 100,
+            "unit_weight_kg": 10, "freight_mode": "SEA_LCL"}  # no seeded SEA_LCL lane, so the benchmark path runs
+    with TestClient(app) as client:
+        est = client.post("/v1/landed-cost/calculate", json=base).json()
+        assert any("benchmark estimate" in w and "between $" in w for w in est["warnings"])
+        quoted = client.post("/v1/landed-cost/calculate", json={**base, "international_freight_total_usd": 900}).json()
+        assert not any("benchmark estimate" in w for w in quoted["warnings"])
