@@ -1591,3 +1591,31 @@ def test_unavailable_redis_is_not_retried_on_every_call(monkeypatch):
     monkeypatch.setattr(cs, "redis", FakeModule)
     assert [svc.incr_counter("k", 5) for _ in range(5)] == [None] * 5
     assert len(calls) == 1  # one attempt, then cached as unavailable
+
+
+def test_manual_payment_ledger_buyer_declares_supplier_confirms_and_cancelled_orders_drop_out_of_totals(test_db_engine):
+    buyer = {"X-Org-Id": "comp_gb_midlands_eng", "X-Role": "importer"}
+    supplier = {"X-Org-Id": "comp_in_kovai_motors", "X-Role": "exporter"}
+    po = {"buyer_company_id": "comp_gb_midlands_eng", "supplier_company_id": "comp_in_kovai_motors", "hs_code": "850152",
+          "destination_iso2": "GB", "quantity": 10, "agreed_unit_price_usd": 100}  # $1,000
+    with TestClient(app) as client:
+        oid = client.post("/orders", headers=buyer, json=po).json()["id"]
+        assert client.post(f"/orders/{oid}/payment/confirm", headers=supplier, json={"received_usd": 500}).status_code == 409  # nothing declared
+        assert client.post(f"/orders/{oid}/payment/declare", headers=supplier, json={"amount_usd": 500, "reference": "TT-1"}).status_code == 403
+        assert client.post(f"/orders/{oid}/payment/declare", headers=buyer, json={"amount_usd": 2000, "reference": "TT-1"}).status_code == 422  # > contract
+        assert client.post(f"/orders/{oid}/payment/declare", headers=buyer, json={"amount_usd": 500, "reference": "TT-1"}).json()["payment_status"] == "declared"
+        assert client.post(f"/orders/{oid}/payment/confirm", headers=buyer, json={"received_usd": 500}).status_code == 403  # buyer cannot self-confirm
+        assert client.post(f"/orders/{oid}/payment/confirm", headers=supplier, json={"received_usd": 900}).status_code == 422
+        assert client.post(f"/orders/{oid}/payment/confirm", headers=supplier, json={"received_usd": 500}).json()["payment_status"] == "part_paid"
+        client.post(f"/orders/{oid}/payment/declare", headers=buyer, json={"amount_usd": 500, "reference": "TT-2"})
+        assert client.post(f"/orders/{oid}/payment/confirm", headers=supplier, json={"received_usd": 1000}).json()["payment_status"] == "paid"
+        assert client.post(f"/orders/{oid}/payment/declare", headers=buyer, json={"amount_usd": 1, "reference": "TT-3"}).status_code == 409
+
+        before = sum(m["value"] for m in client.get("/orders", headers=buyer).json()["value_by_month"])
+        extra = client.post("/orders", headers=buyer, json={**po, "quantity": 1000}).json()["id"]  # $100,000
+        client.post(f"/orders/{extra}/cancel", headers=buyer, json={"reason": "Ordered by mistake"})
+        listing = client.get("/orders", headers=buyer).json()
+        row = next(i for i in listing["items"] if i["id"] == oid)
+        assert row["payment_status"] == "paid" and row["payment_received_usd"] == 1000
+        after = sum(m["value"] for m in listing["value_by_month"])
+        assert after == before  # the cancelled $100k order is not counted

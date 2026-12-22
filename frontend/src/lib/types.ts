@@ -539,6 +539,10 @@ export interface MatchCandidate {
 
 export interface TradeOrderItem {
   id: string;
+  payment_status?: "unpaid" | "declared" | "part_paid" | "paid";
+  payment_reference?: string;
+  payment_declared_usd?: number;
+  payment_received_usd?: number;
   rfq_id: string | null;
   buyer_company_id: string;
   buyer_name: string;

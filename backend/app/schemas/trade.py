@@ -732,3 +732,12 @@ class OrderReasonRequest(BaseModel):
 class OrderResolveRequest(BaseModel):
     outcome: Literal["resume", "cancel"]
     note: str = Field(..., min_length=5, max_length=1000)
+
+
+class PaymentDeclareRequest(BaseModel):
+    amount_usd: float = Field(..., gt=0, le=1e10)
+    reference: str = Field(..., min_length=3, max_length=120, description="Bank transfer / LC reference the supplier can match")
+
+
+class PaymentConfirmRequest(BaseModel):
+    received_usd: float = Field(..., gt=0, le=1e10)

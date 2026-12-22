@@ -67,6 +67,8 @@ from app.schemas.trade import (
     AuthRegisterRequest,
     InviteRequest,
     OrderReasonRequest,
+    PaymentConfirmRequest,
+    PaymentDeclareRequest,
     OrderResolveRequest,
     KybDecisionRequest,
     AcceptInviteRequest,
@@ -2292,6 +2294,8 @@ def list_trade_orders(
     status_counts: dict[str, int] = {}
     for o in orders:
         status_counts[o.status] = status_counts.get(o.status, 0) + 1
+        if o.status == "cancelled":
+            continue  # a cancelled order is not contract value
         m_key = o.order_month or "2026-12"
         entry = month_map.setdefault(m_key, {"month": m_key, "value": 0.0, "count": 0})
         entry["value"] = round(entry["value"] + o.total_contract_value_usd * fx, 2)
@@ -2306,6 +2310,10 @@ def list_trade_orders(
                 "buyer_name": companies.get(o.buyer_company_id, o.buyer_company_id),
                 "supplier_company_id": o.supplier_company_id,
                 "supplier_name": companies.get(o.supplier_company_id, o.supplier_company_id),
+                "payment_status": o.payment_status,
+                "payment_reference": o.payment_reference,
+                "payment_declared_usd": o.payment_declared_usd,
+                "payment_received_usd": o.payment_received_usd,
                 "hs_code": o.hs_code,
                 "destination_iso2": o.destination_iso2,
                 "quantity": o.quantity,
@@ -2439,6 +2447,50 @@ def _order_for_party(db: Session, order_id: str, actor: ActorContext) -> TradeOr
         raise HTTPException(status_code=404, detail="Order not found")
     assert_org_access(actor, {order.buyer_company_id, order.supplier_company_id, order.tenant_id}, "change another organization's order")
     return order
+
+
+@router.post("/orders/{order_id}/payment/declare", tags=["Trade Execution"])
+def declare_payment(order_id: str, req: PaymentDeclareRequest, db: Session = Depends(get_db), actor: ActorContext = Depends(get_actor_context)):
+    """Buyer records that it sent a payment (bank transfer / L-C). TradeBridge does not move money: the supplier confirms receipt."""
+    order = _order_for_party(db, order_id, actor)
+    if actor.role != "admin" and actor.org_id not in {order.buyer_company_id, order.tenant_id}:
+        raise HTTPException(status_code=403, detail="Only the buyer can declare a payment.")
+    if order.status in ("cancelled", "disputed"):
+        raise HTTPException(status_code=409, detail=f"Payments cannot be recorded on an order that is {order.status}.")
+    if order.payment_status == "paid":
+        raise HTTPException(status_code=409, detail="This order is already fully paid.")
+    if order.payment_declared_usd + req.amount_usd > order.total_contract_value_usd * 1.001:
+        raise HTTPException(status_code=422, detail=f"Declared payments would exceed the contract value of ${order.total_contract_value_usd:,.2f}.")
+    order.payment_declared_usd = round(order.payment_declared_usd + req.amount_usd, 2)
+    order.payment_reference = req.reference.strip()
+    if order.payment_status == "unpaid":
+        order.payment_status = "declared"
+    write_audit_log(db, actor, "DECLARE_PAYMENT", "trade_order", order.id, {"amount_usd": req.amount_usd, "reference": req.reference.strip()})
+    notify(db, order.supplier_company_id, "payment_declared", f"Buyer declared a ${req.amount_usd:,.2f} payment on order {order.id}",
+           f"Reference: {req.reference.strip()}. Confirm once it reaches your account.", "/?tab=orders")
+    db.commit()
+    return {"id": order.id, "payment_status": order.payment_status, "payment_declared_usd": order.payment_declared_usd}
+
+
+@router.post("/orders/{order_id}/payment/confirm", tags=["Trade Execution"])
+def confirm_payment(order_id: str, req: PaymentConfirmRequest, db: Session = Depends(get_db), actor: ActorContext = Depends(get_actor_context)):
+    """Supplier confirms the money actually arrived. Only the supplier can mark an order paid."""
+    order = _order_for_party(db, order_id, actor)
+    if actor.role != "admin" and actor.org_id != order.supplier_company_id:
+        raise HTTPException(status_code=403, detail="Only the supplier can confirm that a payment was received.")
+    if order.payment_declared_usd <= 0:
+        raise HTTPException(status_code=409, detail="The buyer has not declared a payment yet.")
+    if order.status in ("cancelled", "disputed"):
+        raise HTTPException(status_code=409, detail=f"Payments cannot be confirmed on an order that is {order.status}.")
+    if req.received_usd > order.payment_declared_usd * 1.001:
+        raise HTTPException(status_code=422, detail="You cannot confirm more than the buyer declared.")
+    order.payment_received_usd = round(req.received_usd, 2)
+    order.payment_status = "paid" if req.received_usd >= order.total_contract_value_usd * 0.999 else "part_paid"
+    write_audit_log(db, actor, "CONFIRM_PAYMENT", "trade_order", order.id, {"received_usd": req.received_usd, "status": order.payment_status})
+    notify(db, order.buyer_company_id, "payment_confirmed", f"Supplier confirmed ${req.received_usd:,.2f} received on order {order.id}",
+           "Order is fully paid." if order.payment_status == "paid" else "Part payment recorded.", "/?tab=orders")
+    db.commit()
+    return {"id": order.id, "payment_status": order.payment_status, "payment_received_usd": order.payment_received_usd}
 
 
 @router.post("/orders/{order_id}/cancel", tags=["Trade Execution"])
