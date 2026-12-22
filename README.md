@@ -135,3 +135,15 @@ TradeBridge does not move money. For each order the buyer records a payment it s
 * **Rail:** no open, licensed dataset of cross-border rail connections exists. Only national route totals (World Bank / UIC) and OpenStreetMap-derived research networks, which would have to be built and maintained. Rail stays unmodelled; road is offered only across a shared land border and is not priced.
 * **US additional duties** (Section 232, 301 and country orders) are not added; the result names the chapter 99 provisions the official footnotes cite.
 * **GSP, GSP+ and EBA rules of origin** are not checked.
+
+## Country reference data (VAT, tariff mean, currency, entry ease)
+
+`uv run python -m scripts.ingest_country_reference` (add `--dry-run` to preview). Before it, most countries carried invented defaults: 15% VAT, a 6% average tariff, a flat 34% import share, USD as the currency and an entry-ease score taken from four income buckets. It now loads:
+
+* **VAT/GST standard rate** from the vatestimator.com open API (free with attribution; every row names the national tax authority and an official page). I cross-checked it against an independent CC BY file (40 countries, no disagreement) and the EU member-state rates (27 of 27 agree); it also corrected two stale rates in a third dataset (Estonia 24%, Romania 21%). The US shows 0% (no federal VAT; state sales tax is not charged at import). Brazil (17%, ICMS varies by state) and Malaysia (10% sales tax, no VAT) are indicative and say so.
+* **Applied simple-mean tariff** and **imports as % of GDP** from World Bank WDI (latest non-empty year), and **customs clearance efficiency** from the World Bank Logistics Performance Index (1-5 rescaled to 0-100), which replaces the income-bucket entry-ease score where it exists.
+* **Currency** per country (mledoze/countries) and its exchange rate from the existing `fx_rates` table; territories that had no region ("Global") get one from the UN geoscheme.
+
+Provenance is stored in `countries.field_sources`. A value with no entry there is an unverified placeholder, and the landed-cost result says so ("No verified VAT/GST rate is on file for ...") and the country page shows "Unverified placeholder". Some countries (Cuba, North Korea, Somalia and a few small territories) have no published rate in any source and stay flagged.
+
+The BACI trade loader now maps countries by ISO3 when CEPII's ISO2 is blank. CEPII's own file has a blank ISO2 for Namibia, so Namibia was missing from every trade table, and Taiwan (UN code 490 "Other Asia, nes") was dropped too. Re-run `scripts.ingest_baci` after upgrading to add them.

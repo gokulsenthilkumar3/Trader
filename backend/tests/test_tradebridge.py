@@ -2146,3 +2146,15 @@ def test_landed_cost_flags_an_unsourced_vat_rate_and_stops_when_it_is_sourced(te
         row = [c for c in client.get("/v1/countries?pageSize=300").json()["items"] if c["iso2"] == "DE"][0]
         assert row["field_sources"]["standard_vat_pct"]["source"] == "BMF"  # the API exposes provenance
     db.close()
+
+
+def test_restriction_registry_matches_the_official_programme_lists():
+    from app.services.restrictions import get_restriction, load_registry
+
+    reg = load_registry()
+    assert {c.iso2 for c in reg.countries if c.level == "embargo"} == {"KP", "IR", "CU"}  # comprehensive programmes only
+    sy = get_restriction("SY")
+    assert sy.level == "targeted" and "ended in July 2025" in sy.summary and sy.sources[0].endswith("syria-related-sanctions")  # US programme terminated 2025
+    for iso in ("CF", "CD", "SS", "HT", "IQ", "LB", "ML", "NI", "SD", "LY", "SO", "YE", "RU", "BY", "MM", "VE", "AF"):
+        assert get_restriction(iso) is not None, iso
+    assert all(c.sources and c.regimes and c.summary for c in reg.countries) and reg.last_reviewed == "2026-12-22"
