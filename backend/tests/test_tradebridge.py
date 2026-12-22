@@ -2250,7 +2250,7 @@ def test_trade_remedy_loader_keeps_only_measures_in_force_and_landed_cost_flags_
     with TestClient(app) as client:
         w = client.post("/v1/landed-cost/calculate", json={**body, "origin_country": "CN"}).json()["warnings"]
         hit = [x for x in w if x.startswith("EU anti-dumping duty")]
-        assert len(hit) == 1 and "10% to 35.6%" in hit[0] and "NOT included" in hit[0] and "2 CN code" in hit[0]
+        assert len(hit) == 1 and "10% to 35.6%" in hit[0] and "NOT included" in hit[0] and "2 commodity code" in hit[0]
         assert not any("anti-dumping" in x for x in client.post("/v1/landed-cost/calculate", json={**body, "origin_country": "IN"}).json()["warnings"])
         assert not any("anti-dumping" in x for x in client.post("/v1/landed-cost/calculate", json={**body, "origin_country": "CN", "destination_country": "US"}).json()["warnings"])
     db.query(TradeRemedy).delete()
@@ -2265,3 +2265,34 @@ def test_landed_cost_flags_a_small_consignment_for_low_value_relief(test_db_engi
         assert sum(x.startswith("Small consignment") for x in small) == 1
         big = client.post("/v1/landed-cost/calculate", json={**body, "quantity": 500}).json()["warnings"]
         assert not any(x.startswith("Small consignment") for x in big)
+
+
+def test_uk_trade_remedy_scan_is_loaded_and_flagged_for_gb_only(test_db_engine):
+    from datetime import date
+
+    from sqlalchemy.orm import sessionmaker
+
+    from app.db.models import TradeRemedy
+    from scripts.ingest_trade_remedies import build_uk
+
+    lines = [
+        {"code": "0301919011", "type": "554", "area": "TR", "duty": "7.60 %", "start": "2021-01-01T00:00:00.000Z", "end": "2031-01-29T23:59:59.000Z"},
+        {"code": "0301919019", "type": "554", "area": "TR", "duty": "1.50 %", "start": "2021-01-01T00:00:00.000Z", "end": None},
+        {"code": "0301919011", "type": "554", "area": "TR", "duty": "9.00 %", "start": "2021-01-01T00:00:00.000Z", "end": "2022-01-01T00:00:00.000Z"},  # expired
+        {"code": "0301919011", "type": "552", "area": "1011", "duty": "5.00 %", "start": "2021-01-01T00:00:00.000Z", "end": None},  # all origins: skipped
+    ]
+    rows = build_uk(lines, date(2026, 12, 22), {"030191"})
+    assert len(rows) == 1 and (rows[0]["min_pct"], rows[0]["max_pct"], rows[0]["cn_codes"]) == (1.5, 7.6, 2) and rows[0]["importer_area"] == "GB"
+
+    db = sessionmaker(bind=test_db_engine)()
+    db.query(TradeRemedy).delete()
+    db.add(TradeRemedy(**rows[0]))
+    db.commit()
+    body = {"origin_country": "TR", "hs_code": "030191", "quantity": 10, "unit_factory_cost_usd": 100, "unit_weight_kg": 5}
+    with TestClient(app) as client:
+        gb = client.post("/v1/landed-cost/calculate", json={**body, "destination_country": "GB"}).json()["warnings"]
+        assert any(x.startswith("UK countervailing") and "1.5% to 7.6%" in x for x in gb)
+        assert not any("countervailing" in x for x in client.post("/v1/landed-cost/calculate", json={**body, "destination_country": "DE"}).json()["warnings"])
+    db.query(TradeRemedy).delete()
+    db.commit()
+    db.close()
