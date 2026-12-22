@@ -1202,3 +1202,27 @@ def test_refresh_cannot_extend_a_session_past_the_absolute_limit(monkeypatch):
         monkeypatch.setattr(settings, "session_max_age_sec", 0)
         late = client.post("/auth/refresh", headers=h2)
         assert late.status_code == 401 and "maximum length" in late.text
+
+
+def test_freight_estimate_depends_on_origin_not_just_destination(test_db_engine):
+    from sqlalchemy.orm import sessionmaker
+
+    from app.db.models import Country
+
+    db = sessionmaker(bind=test_db_engine)()
+    for iso2, lat, lon in (("IN", 28.6353, 77.225), ("DE", 52.5235, 13.4115), ("US", 38.8895, -77.032)):
+        db.query(Country).filter(Country.iso2 == iso2).update({"latitude": lat, "longitude": lon})
+    db.commit()
+    db.close()
+
+    def freight(origin):
+        with TestClient(app) as client:
+            r = client.post("/v1/landed-cost/calculate", json={"origin_country": origin, "destination_country": "DE", "hs_code": "850152",
+                                                              "quantity": 1000, "unit_factory_cost_usd": 100, "unit_weight_kg": 10, "incoterm": "CIF"}).json()
+        line = next(i for i in r["line_items"] if i["component"].startswith("International"))
+        return line["total_usd"], r["warnings"]
+
+    from_in, _ = freight("IN")
+    from_us, warns = freight("US")
+    assert from_us != from_in
+    assert any("scaled" in w for w in warns)
