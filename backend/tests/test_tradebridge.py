@@ -1990,3 +1990,20 @@ def test_shared_counters_and_throttles_work_against_a_real_redis(monkeypatch):
         t1.check(email, login)
     t2.reset(email, login)
     t1.check(email, login)
+
+
+def test_wits_request_path_makes_one_short_attempt_and_loaders_keep_retrying(monkeypatch):
+    import httpx
+
+    from app.services import wits
+
+    calls, sleeps = [], []
+    monkeypatch.setattr(wits.httpx, "get", lambda url, timeout: (calls.append(timeout), (_ for _ in ()).throw(httpx.ConnectTimeout("slow")))[1])
+    monkeypatch.setattr(wits.time, "sleep", lambda s: sleeps.append(s))
+    with pytest.raises(RuntimeError):
+        wits.fetch("840", "356", "610910", timeout=8.0, attempts=1)
+    assert calls == [8.0] and sleeps == []  # a user request is never held by retries or sleeps
+    calls.clear()
+    with pytest.raises(RuntimeError):
+        wits.fetch("840", "356", "610910")
+    assert calls == [180.0] * 3 and sleeps == [3, 6]  # bulk loaders keep their patient defaults
