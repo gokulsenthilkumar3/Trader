@@ -31,6 +31,20 @@ FREIGHT_USD_PER_KG_BY_DEST: dict[str, float] = {
 }
 
 
+# Territories that sit inside another customs area and apply its tariff (customs-union / customs-territory facts).
+CUSTOMS_AREA_OF: dict[str, str] = {
+    "PR": "US",  # Puerto Rico is in the US customs territory
+    "GF": "FR", "GP": "FR", "MQ": "FR", "RE": "FR", "YT": "FR", "MF": "FR",  # French overseas departments: EU customs union
+    "MC": "FR", "SM": "IT", "AD": "FR", "AX": "FI",  # Monaco, San Marino, Andorra (goods) and Aland: EU customs union
+    "IM": "GB", "JE": "GB", "GG": "GB",  # Isle of Man and the Channel Islands: UK customs area
+    "SJ": "NO",
+}
+
+
+def customs_area(dest: str) -> str:
+    return CUSTOMS_AREA_OF.get(dest.upper(), dest.upper())
+
+
 def _is_schedule_active_on(effective_from: str | None, effective_to: str | None, ref_date_iso: str) -> bool:
     if effective_from and effective_from.strip() and effective_from.strip() > ref_date_iso:
         return False
@@ -138,12 +152,15 @@ def _resolve_effective_tariff_with_meta(
             .filter(MfnTariff.importer_iso2 == dest.upper(), MfnTariff.hs_code == hs_code)
             .first()
         )
+        area = customs_area(dest)
+        if not mfn_row and area != dest.upper():
+            mfn_row = db.query(MfnTariff).filter(MfnTariff.importer_iso2 == area, MfnTariff.hs_code == hs_code).first()
         if mfn_row:
             effective = mfn_row.avg_pct
             agreement_name = agreement_status = None
             eligibility = "mfn_applied_hs6_average"
             if apply_preferential_fta:
-                pref = _lane_preference(db, origin.upper(), dest.upper(), hs_code)
+                pref = _lane_preference(db, origin.upper(), area, hs_code)
                 if pref and pref.tariff_type == "PREF" and pref.avg_pct is not None and pref.avg_pct < effective:
                     effective = pref.avg_pct
                     agreement_name = {"EU_TARIC": "Preferential tariff (EU TARIC, DG TAXUD)", "UK_TRADE_TARIFF": "Preferential scheme (UK Global Tariff, gov.uk)",
@@ -155,7 +172,8 @@ def _resolve_effective_tariff_with_meta(
             return (
                 round(mfn_row.avg_pct, 2), round(effective, 2), agreement_name, agreement_status, eligibility,
                 "official", src,
-                f"World Bank WITS/TRAINS applied tariff, HS6 simple average of national lines ({mfn_row.year}); "
+                (f"{dest.upper()} is inside the {area} customs area and applies its tariff. " if area != dest.upper() else "")
+                + f"World Bank WITS/TRAINS applied tariff, HS6 simple average of national lines ({mfn_row.year}); "
                 f"range {mfn_row.min_pct if mfn_row.min_pct is not None else '?'}-{mfn_row.max_pct if mfn_row.max_pct is not None else '?'}%",
                 mfn_row.retrieved_at, str(mfn_row.year),
             )

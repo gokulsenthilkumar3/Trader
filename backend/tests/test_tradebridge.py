@@ -1712,3 +1712,10 @@ def test_eu_taric_rows_are_parsed_expanded_and_used_for_every_member_state(test_
         assert landed_cost._lane_preference(db, "IN", "DE", "870323") is None or landed_cost._lane_preference(db, "IN", "DE", "870323").source_id != "EU_TARIC"
     finally:
         db.close()
+
+
+def test_territories_inside_a_customs_area_use_the_parent_tariff_and_say_so():
+    from app.services import landed_cost as lc
+
+    assert lc.customs_area("pr") == "US" and lc.customs_area("GF") == "FR" and lc.customs_area("IM") == "GB" and lc.customs_area("DE") == "DE"
+    assert all(v not in lc.CUSTOMS_AREA_OF for v in lc.CUSTOMS_AREA_OF.values())  # no chains
