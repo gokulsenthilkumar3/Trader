@@ -1754,3 +1754,26 @@ def test_census_import_charges_become_observed_freight_per_kg_and_override_the_b
         res = client.post("/v1/landed-cost/calculate", json=base).json()
         assert any("observed 2025 average for US imports" in w and "$1.25/kg" in w for w in res["warnings"])
         assert not any("benchmark estimate" in w for w in res["warnings"])
+
+
+def test_origin_distance_scaling_uses_the_measured_elasticity_not_proportionality(test_db_engine):
+    from sqlalchemy.orm import sessionmaker
+
+    from app.db.models import Country
+    from app.services import landed_cost as lc
+    from app.services.routes_service import haversine_km
+
+    assert lc.DISTANCE_ELASTICITY == {"SEA": 0.25, "AIR": 0.33}
+    db = sessionmaker(bind=test_db_engine)()
+    try:
+        for iso, lat, lon in (("IN", 28.6, 77.2), ("GB", 51.5, -0.1)):
+            db.query(Country).filter(Country.iso2 == iso).update({"latitude": lat, "longitude": lon})
+        db.add(Country(iso2="ZZ", iso3="ZZZ", m49_code="999", name="Farland", flag_emoji="", region="x", currency="USD", fx_to_usd=1.0, standard_vat_pct=0,
+                       applied_tariff_mean_pct=0, import_gdp_pct=0, ease_of_entry_score=0, last_updated="", latitude=-40.0, longitude=170.0))
+        db.commit()
+        ratio = haversine_km(-40.0, 170.0, 51.5, -0.1) / haversine_km(28.6, 77.2, 51.5, -0.1)
+        sea, air = lc._origin_distance_scale(db, "ZZ", "GB", "SEA"), lc._origin_distance_scale(db, "ZZ", "GB", "AIR")
+        assert abs(sea - min(1.8, ratio ** 0.25)) < 1e-9 and abs(air - min(1.8, ratio ** 0.33)) < 1e-9
+        assert 1.0 < sea < ratio and sea < air  # far less than proportional; air a little steeper
+    finally:
+        db.close()

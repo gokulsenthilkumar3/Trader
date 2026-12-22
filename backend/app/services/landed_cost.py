@@ -242,8 +242,14 @@ def resolve_effective_tariff(
     return mfn, eff, ag_name, ag_status, elig
 
 
-def _origin_distance_scale(db: Session, origin: str, dest: str) -> float | None:
-    """Benchmark rates are per destination (calibrated on an India origin); scale by relative distance, bounded 0.4x to 2.5x."""
+# Measured on US Census import charges (2025, same product, many origins): $/kg grows far less than in proportion to
+# distance. Weighted within-product regression of ln($/kg) on ln(distance to the US): sea 0.25 (1,534 products,
+# 23,776 country-product cells), air 0.33 (199 products, 2,610 cells).
+DISTANCE_ELASTICITY = {"SEA": 0.25, "AIR": 0.33}
+
+
+def _origin_distance_scale(db: Session, origin: str, dest: str, mode: str = "SEA") -> float | None:
+    """Benchmark rates are per destination (calibrated on an India origin); scale by (relative distance)^elasticity, bounded 0.6x to 1.8x."""
     from app.db.models import Country
     from app.services.routes_service import haversine_km
 
@@ -259,7 +265,7 @@ def _origin_distance_scale(db: Session, origin: str, dest: str) -> float | None:
     base = haversine_km(*ref, *d)
     if base < 300:
         return None
-    return max(0.4, min(2.5, haversine_km(*o, *d) / base))
+    return max(0.6, min(1.8, (haversine_km(*o, *d) / base) ** DISTANCE_ELASTICITY[mode]))
 
 
 def calculate_landed_cost(db: Session, req: LandedCostRequest) -> LandedCostResponse:
@@ -315,12 +321,12 @@ def calculate_landed_cost(db: Session, req: LandedCostRequest) -> LandedCostResp
     else:
         mode_mult = {"SEA_FCL": 1.0, "SEA_LCL": 1.25, "AIR": 4.8}[req.freight_mode]
         freight_rate = FREIGHT_USD_PER_KG_BY_DEST.get(dest, 0.45) * mode_mult
-        scale = _origin_distance_scale(db, origin, dest)
+        scale = _origin_distance_scale(db, origin, dest, "AIR" if req.freight_mode == "AIR" else "SEA")
         if scale is not None and abs(scale - 1.0) > 0.01:
             freight_rate *= scale
             warnings.append(
                 f"Freight estimated from the benchmark for {dest}, scaled x{scale:.2f} for the {origin}→{dest} distance "
-                f"relative to the India→{dest} lane the benchmark reflects. Get a forwarder quote before committing."
+                f"relative to the India→{dest} lane the benchmark reflects (cost per kg rises only about distance^0.25 by sea, measured on US import data). Get a forwarder quote before committing."
             )
         elif scale is None and origin != "IN":
             warnings.append(f"Freight benchmark for {dest} reflects an India origin and could not be adjusted for {origin} (no coordinates). Treat as rough.")
