@@ -930,3 +930,19 @@ export interface KybSnapshot {
   required: string[];
   last_decision: { outcome: string; note: string; at: string } | null;
 }
+
+export interface RouteOptions {
+  origin: { iso2: string; name: string; landlocked: boolean };
+  destination: { iso2: string; name: string; landlocked: boolean };
+  great_circle_km: number;
+  options: {
+    mode: string;
+    label: string;
+    available: boolean;
+    distance_km: number | null;
+    transit_days: { min: number; max: number } | null;
+    notes: string[];
+    benchmark: { rate_per_kg_usd: number; min_charge_usd: number; source: string } | null;
+  }[];
+  method: string;
+}

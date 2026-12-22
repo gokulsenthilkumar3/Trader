@@ -87,3 +87,7 @@ Other scripts: `scripts.reconcile_comtrade_world_rows --zip <BACI zip>` replaces
 ## Trade advisor and the LLM
 
 The advisor always answers from structured records (rankings, tariffs, agreements, open RFQs). To let signed-in users get a plain-language answer to their exact question, set `ANTHROPIC_API_KEY` on the API (model defaults to `claude-sonnet-5-5`; override with `TRADEBRIDGE_LLM_MODEL`). The model receives only the question and the retrieved public trade figures, is told not to add numbers, and is limited to 30 calls per organization per hour. Anonymous requests never reach the LLM, and any provider error falls back to the deterministic answer. Note that this sends the question text to Anthropic.
+
+## Transport options
+
+`GET /v1/routes/options?origin=IN&destination=DE` returns indicative sea and air distance and transit time from World Bank capital coordinates, flags landlocked countries, and shows road/rail as "not modelled" (it needs a land-border and rail dataset). It is shown on the Landed cost tab and is not a quote or schedule.
