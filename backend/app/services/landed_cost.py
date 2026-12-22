@@ -163,7 +163,7 @@ def _resolve_effective_tariff_with_meta(
                 pref = _lane_preference(db, origin.upper(), area, hs_code)
                 if pref and pref.tariff_type == "PREF" and pref.avg_pct is not None and pref.avg_pct < effective:
                     effective = pref.avg_pct
-                    agreement_name = {"EU_TARIC": "Preferential tariff (EU TARIC, DG TAXUD)", "UK_TRADE_TARIFF": "Preferential scheme (UK Global Tariff, gov.uk)",
+                    agreement_name = {"EU_TARIC": "Preferential tariff (EU TARIC, DG TAXUD)", "UK_TRADE_TARIFF": "Preferential scheme (UK Trade Tariff, gov.uk)",
                                       "US_HTS_USITC": "Preferential programme (US HTS special column, USITC)"}.get(
                         pref.source_id, "Preferential scheme (per WITS/TRAINS lane data)")
                     agreement_status = "in_force"

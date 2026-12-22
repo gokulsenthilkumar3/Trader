@@ -1,6 +1,6 @@
 """Preferential duties straight from two national tariff authorities that publish keyless APIs.
 
-* United Kingdom: UK Global Tariff (trade-tariff.service.gov.uk) - "Tariff preference" measures for the exporter's country.
+* United Kingdom: UK Trade Tariff (trade-tariff.service.gov.uk) - "Tariff preference" measures for the exporter's country.
 * United States: Harmonized Tariff Schedule (hts.usitc.gov) - "special" column programmes that name the exporter's country.
 
 World Bank WITS/TRAINS has no preference data for these importers for recent years, so these official sources replace it
