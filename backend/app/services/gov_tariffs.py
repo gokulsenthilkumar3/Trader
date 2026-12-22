@@ -39,6 +39,7 @@ class GovObs:
     max: float
     source_id: str
     lines: int
+    notes: str | None = None  # US: chapter 99 provisions cited by the HTS footnotes (additional duties are NOT added)
 
 
 def _get(url: str, params: dict | None = None) -> dict | list:
@@ -69,9 +70,12 @@ def parse_us(lines: list[dict], hs6: str, exporter: str) -> GovObs | None:
     prefix = f"{hs6[:4]}.{hs6[4:6]}"
     mfn: list[float] = []
     pref: list[float] = []
+    refs: set[str] = set()
     for ln in lines:
         if not str(ln.get("htsno", "")).startswith(prefix):
             continue
+        for fn in ln.get("footnotes") or []:
+            refs.update(re.findall(r"\b9903\.\d{2}\.\d{2}\b", str(fn.get("value", ""))))
         g = _pct(ln.get("general"))
         if g is None:
             continue
@@ -86,7 +90,8 @@ def parse_us(lines: list[dict], hs6: str, exporter: str) -> GovObs | None:
     use_pref = bool(codes) and min(pref) < max(mfn) and pref != mfn
     vals = pref if use_pref else mfn
     a, lo, hi = _summ(vals)
-    return GovObs(date.today().year, "PREF" if use_pref else "MFN", a, lo, hi, "US_HTS_USITC", len(vals))
+    notes = ", ".join(sorted(refs)[:8])[:255] or None
+    return GovObs(date.today().year, "PREF" if use_pref else "MFN", a, lo, hi, "US_HTS_USITC", len(vals), notes)
 
 
 def fetch_us(hs6: str, exporter: str) -> GovObs | None:

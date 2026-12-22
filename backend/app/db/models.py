@@ -285,6 +285,7 @@ class PreferentialTariff(Base):
     max_pct: Mapped[float | None] = mapped_column(Float, nullable=True)
     source_id: Mapped[str] = mapped_column(String(64), default="WITS_TRAINS")
     retrieved_at: Mapped[str] = mapped_column(String(32), default="")
+    notes: Mapped[str | None] = mapped_column(String(255), nullable=True)  # e.g. US HTS chapter 99 provisions cited for the product
 
 
 class PreferentialPartner(Base):

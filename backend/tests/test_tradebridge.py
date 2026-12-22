@@ -1935,3 +1935,14 @@ def test_uk_lookup_stops_at_its_time_budget_and_uses_the_lines_read_so_far(monke
     monkeypatch.setattr(g, "_get", fake_get)
     got = g.fetch_uk("850152", "IN")
     assert got is not None and got.avg == 6.0 and 2 <= len(calls) <= 5  # heading + a few leaves, then it stopped (12 s budget), not all 6
+
+
+def test_us_footnotes_that_cite_chapter_99_are_surfaced_not_priced():
+    from app.services.gov_tariffs import parse_us
+
+    lines = [{"htsno": "7306.30.50", "general": "Free", "special": "", "footnotes": [{"value": "See 9903.90.09. "}]},
+             {"htsno": "7306.30.30.00", "general": "Free", "special": "", "footnotes": [{"value": "See 9903.88.03 and 9903.81.90."}, {"value": "Other note"}]},
+             {"htsno": "7306.30.10.10", "general": "Free", "special": ""}]
+    got = parse_us(lines, "730630", "CN")
+    assert got.avg == 0.0 and got.notes == "9903.81.90, 9903.88.03, 9903.90.09"  # cited, sorted, and no rate added
+    assert parse_us([{"htsno": "6109.10.00", "general": "16.5%", "special": ""}], "610910", "IN").notes is None

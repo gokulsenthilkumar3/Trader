@@ -80,7 +80,7 @@ def _lane_preference(db: Session, origin: str, dest: str, hs_code: str) -> Prefe
     if gov is not None:
         row = PreferentialTariff(importer_iso2=dest, exporter_iso2=origin, hs_code=hs_code, year=gov.year, tariff_type=gov.tariff_type,
                                  avg_pct=gov.avg, min_pct=gov.min, max_pct=gov.max, source_id=gov.source_id,
-                                 retrieved_at=date.today().isoformat())
+                                 retrieved_at=date.today().isoformat(), notes=gov.notes)
         db.add(row)
         db.commit()
         return row
@@ -294,6 +294,12 @@ def calculate_landed_cost(db: Session, req: LandedCostRequest) -> LandedCostResp
             "any country-specific orders listed in HTS chapter 99 - are NOT included and can add substantially for some products and origins. "
             "Confirm the all-in rate with a licensed customs broker."
         )
+        us_row = _lane_preference(db, origin, "US", req.hs_code)
+        if us_row is not None and us_row.notes:
+            warnings.append(
+                f"The official US tariff footnotes for this product cite additional-duty provisions ({us_row.notes}) in HTS chapter 99. "
+                "Their rates are not added here; check them for your origin."
+            )
     if not dest_country:
         warnings.append(f"Destination {dest} not in reference catalog; using 15% default VAT.")
     vat_pct = dest_country.standard_vat_pct if dest_country else 15.0
