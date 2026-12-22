@@ -10,8 +10,8 @@ and source "EU_TARIC"; the landed-cost lookup applies them to all 27 member stat
 What is and is not modelled:
 * Measure 142 "Tariff preference" for countries named individually, plus groups whose members the data itself states
   (Mercosur, Central America, EEA, Western Balkans, CARIFORUM, SADC EPA, ESA EPA).
-* GSP / GSP+ / EBA groups are NOT expanded: eligibility depends on the country and the product section, and the sheet
-  does not list members. Compound or specific duties and quota-only preferences are skipped.
+* GSP general arrangements are applied to India only (Commission list of excluded sections, see GSP_COUNTRY_CHAPTERS). Other GSP,
+  GSP+ and EBA beneficiaries are NOT expanded: the sheet does not list members. Compound or specific duties and quota-only preferences are skipped.
 """
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ import xml.etree.ElementTree as ET
 from sqlalchemy import delete, insert
 
 from app.db.database import Base, SessionLocal, engine
-from app.db.models import DataSource, PreferentialTariff
+from app.db.models import DataSource, HSCode, PreferentialTariff
 
 NS = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 SHEET = "Duties Import 01-99.xlsx"
@@ -43,6 +43,41 @@ GROUPS: dict[str, set[str]] = {
     "1034": {"MG", "MU", "SC", "ZW", "KM"},  # Eastern and Southern Africa EPA
 }
 ALIASES = {"XS": "RS"}  # TARIC's code for Serbia
+
+# GSP general arrangements (group 2020) are applied to India only. Graduation (the product sections India lost) is published by
+# the Commission as per-product exclusions in "Measure exclusions.xlsx"; we honour those exactly instead of guessing sections.
+GSP_COUNTRIES = {"IN"}
+EXCLUSIONS_SHEET = "Measure exclusions.xlsx"
+
+
+def prefix_of(goods_code: str) -> str:
+    """TARIC codes are hierarchical in 2-digit steps: 2700000000 means every code under heading 27."""
+    code = goods_code.strip()
+    while len(code) > 2 and code.endswith("00"):
+        code = code[:-2]
+    return code
+
+
+def expand(goods_code: str, hs6_codes: list[str] | None) -> list[str]:
+    """HS6 codes covered by a TARIC goods code (itself when it is already 6+ digits)."""
+    pre = prefix_of(goods_code)
+    if len(pre) >= 6:
+        return [pre[:6]]
+    return [c for c in (hs6_codes or []) if c.startswith(pre)]
+
+
+def line_keys(goods_code: str, hs6_codes: list[str] | None) -> list[str]:
+    """Distinct national-line keys: the 10-digit code itself, or every HS6 below a heading-level code."""
+    return [goods_code] if len(prefix_of(goods_code)) >= 6 else expand(goods_code, hs6_codes)
+
+
+def gsp_exclusions(rows, today: date) -> dict[str, list[str]]:
+    """{exporter: [goods-code prefixes]} excluded from GSP general arrangements (measure 142, origin group 2020)."""
+    out: dict[str, list[str]] = {}
+    for r in rows:
+        if r.get("I") == "2020" and r.get("J") == "142" and r.get("K") in GSP_COUNTRIES and active(r.get("D", ""), r.get("E", ""), today):
+            out.setdefault(r["K"], []).append(prefix_of(r["A"]))
+    return out
 
 
 def parse_pct(duty: str) -> float | None:
@@ -73,22 +108,32 @@ def iter_rows(xlsx: Path):
             yield cells
 
 
-def build(rows, today: date) -> tuple[dict[tuple[str, str], list[float]], dict[str, int]]:
+def build(rows, today: date, exclusions: dict[str, list[str]] | None = None,
+          hs6_codes: list[str] | None = None) -> tuple[dict[tuple[str, str], list[float]], dict[str, int]]:
     """{(exporter_iso2, hs6): [duty% per active national line]} and counts of what was left out."""
-    mfn: dict[str, float] = {}
-    pref: dict[tuple[str, str], float] = {}  # (exporter, hs10) -> lowest active preferential rate
+    pref: dict[tuple[str, str], float] = {}  # (exporter, national line) -> lowest active preferential rate
+    exclusions = exclusions or {}
     skipped = {"compound_or_specific": 0, "group_not_modelled": 0}
     for r in rows:
         code, kind = r.get("L"), r.get("K", "")
         if code not in ("103", "142") or not active(r.get("D", ""), r.get("E", ""), today):
             continue
         hs10 = r["A"]
+        pre = prefix_of(hs10)
         pct = parse_pct(r.get("J", ""))
         if pct is None:
             skipped["compound_or_specific"] += 1
             continue
         if code == "103":
-            mfn[hs10] = min(pct, mfn.get(hs10, pct))
+            continue  # MFN comes from WITS; the EU rate is only needed to know a preference is lower, which the lookup checks
+        if kind == "2020":
+            for iso in GSP_COUNTRIES:
+                if any(pre.startswith(x) or x.startswith(pre) for x in exclusions.get(iso, [])):
+                    continue  # graduated: the Commission excludes India from GSP for this product
+                for key in line_keys(hs10, hs6_codes):
+                    if not any(key.startswith(x) for x in exclusions.get(iso, [])):
+                        pref[(iso, key)] = min(pct, pref.get((iso, key), pct))
+            skipped["group_not_modelled"] += 1  # other GSP beneficiaries are still not expanded
             continue
         if kind in GROUPS:
             members = GROUPS[kind]
@@ -98,10 +143,11 @@ def build(rows, today: date) -> tuple[dict[tuple[str, str], list[float]], dict[s
             skipped["group_not_modelled"] += 1
             continue
         for iso in members:
-            pref[(iso, hs10)] = min(pct, pref.get((iso, hs10), pct))
+            for key in line_keys(hs10, hs6_codes):
+                pref[(iso, key)] = min(pct, pref.get((iso, key), pct))
     by_lane: dict[tuple[str, str], list[float]] = {}
-    for (iso, hs10), pct in pref.items():
-        by_lane.setdefault((iso, hs10[:6]), []).append(pct)
+    for (iso, key), pct in pref.items():
+        by_lane.setdefault((iso, key[:6]), []).append(pct)
     return by_lane, skipped
 
 
@@ -135,9 +181,12 @@ def main() -> None:
         ap.error("give --zip or --download")
     with zipfile.ZipFile(zpath) as z:
         z.extract(SHEET, tmp)
-    by_lane, skipped = build(iter_rows(tmp / SHEET), date.today())
+        z.extract(EXCLUSIONS_SHEET, tmp)
     Base.metadata.create_all(bind=engine)
     with SessionLocal() as db:
+        hs6_codes = [c for (c,) in db.query(HSCode.code) if len(c) == 6]
+        excl = gsp_exclusions(iter_rows(tmp / EXCLUSIONS_SHEET), date.today())
+        by_lane, skipped = build(iter_rows(tmp / SHEET), date.today(), excl, hs6_codes)
         n = load(db, by_lane)
     print(f"{n:,} EU preferential lanes loaded for {len({k[0] for k in by_lane})} exporters; left out: {skipped}")
 

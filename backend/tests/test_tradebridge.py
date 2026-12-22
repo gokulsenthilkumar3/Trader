@@ -1699,9 +1699,10 @@ def test_eu_taric_rows_are_parsed_expanded_and_used_for_every_member_state(test_
             row("8703230000", "142", "5500", "2.500 % "),  # Mercosur expands to its members
             row("8703230000", "142", "2020", "3.000 % "),  # GSP: members not listed, not guessed
             row("8703230000", "142", "SG", "3.000 % + 2 EUR", ), row("8703230000", "142", "KR", "0.000 %", end="01-01-2021")]  # compound / expired
-    by_lane, skipped = build(rows, date(2026, 12, 22))
+    by_lane, skipped = build(rows, date(2026, 12, 22), {"IN": ["8703"]})
     assert by_lane[("JP", "870323")] == [0.0] and by_lane[("BR", "870323")] == [2.5] and ("AR", "870323") in by_lane
     assert ("SG", "870323") not in by_lane and ("KR", "870323") not in by_lane
+    assert ("IN", "870323") not in by_lane  # the Commission excludes cars from India's GSP
     assert skipped == {"compound_or_specific": 1, "group_not_modelled": 1} and parse_pct("6.5 %") == 6.5 and parse_pct("MIN 1 %") is None
 
     db = sessionmaker(bind=test_db_engine)()
@@ -1842,3 +1843,29 @@ def test_us_destination_warns_that_additional_duties_are_not_included(test_db_en
         assert any("Section 232 and 301" in w and "NOT included" in w for w in warnings)
         gb = client.post("/v1/landed-cost/calculate", json={**base, "destination_country": "GB"}).json()["warnings"]
         assert not any("Section 232" in w for w in gb)
+
+
+def test_india_gets_eu_gsp_except_where_the_commission_excludes_it_and_heading_level_rows_expand():
+    from datetime import date
+
+    from scripts.ingest_eu_taric import build, expand, gsp_exclusions, prefix_of
+
+    assert prefix_of("2700000000") == "27" and prefix_of("2519901000") == "25199010" and prefix_of("8501520000") == "850152"
+    assert expand("2700000000", ["270900", "270111", "280100"]) == ["270900", "270111"] and expand("8501520000", None) == ["850152"]
+
+    def row(hs, origin, duty):
+        return {"A": hs, "L": "142", "K": origin, "J": duty, "D": "01-01-2026", "E": ""}
+
+    excl_rows = [{"A": "8501000000", "D": "01-01-2026", "E": "", "I": "2020", "J": "142", "K": "IN"},  # whole heading excluded (graduated)
+                 {"A": "2519901000", "D": "01-01-2026", "E": "", "I": "2020", "J": "142", "K": "IN"},
+                 {"A": "0306000000", "D": "01-01-2026", "E": "", "I": "2020", "J": "142", "K": "PK"}]  # another country: ignored
+    excl = gsp_exclusions(excl_rows, date(2026, 12, 22))
+    assert excl == {"IN": ["8501", "25199010"]}
+    rows = [row("0306170010", "2020", "3.600 % "), row("0306170090", "2020", "4.600 % "),  # two national lines, one HS6: range kept
+            row("8501520000", "2020", "0.000 % "),  # excluded for India
+            row("2519901000", "2020", "0.000 % "),  # excluded
+            row("4202000000", "2020", "1.650 % ")]  # heading-level row expands to the HS6 codes below it
+    by_lane, _ = build(rows, date(2026, 12, 22), excl, ["420222", "420231", "850152"])
+    assert sorted(by_lane[("IN", "030617")]) == [3.6, 4.6]
+    assert by_lane[("IN", "420222")] == [1.65] and by_lane[("IN", "420231")] == [1.65]
+    assert ("IN", "850152") not in by_lane and ("IN", "251990") not in by_lane
