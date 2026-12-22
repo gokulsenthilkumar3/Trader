@@ -83,14 +83,21 @@ export function Panel({
 export function InputField({
   label,
   children,
+  error,
 }: {
   label: string;
   children: React.ReactNode;
+  error?: string;
 }) {
   return (
     <label className="flex flex-col gap-1.5 text-[12px]">
       <span className="font-medium text-[var(--muted)]">{label}</span>
       {children}
+      {error && (
+        <span role="alert" className="text-[11.5px] text-[#B83B30]">
+          {error}
+        </span>
+      )}
     </label>
   );
 }

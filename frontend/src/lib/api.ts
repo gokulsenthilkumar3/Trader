@@ -117,11 +117,34 @@ function reportApiSuccess(path: string) {
 
 export class ApiError extends Error {
   status: number;
-  constructor(status: number, message: string) {
+  /** Per-field messages from a 422, keyed by the API field name (e.g. target_unit_price_usd). */
+  fields: Record<string, string>;
+  constructor(status: number, message: string, fields: Record<string, string> = {}) {
     super(message);
     this.status = status;
+    this.fields = fields;
     this.name = "ApiError";
   }
+}
+
+function fieldErrorsFrom(body: string): Record<string, string> {
+  try {
+    const d = (JSON.parse(body) as { detail?: unknown }).detail;
+    if (!Array.isArray(d)) return {};
+    const out: Record<string, string> = {};
+    for (const e of d as { loc?: unknown[]; msg?: string }[]) {
+      const field = Array.isArray(e.loc) ? String(e.loc[e.loc.length - 1] ?? "") : "";
+      if (field && field !== "body" && !(field in out)) out[field] = (e.msg ?? "invalid value").replace(/^Value error, /, "");
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+/** Field messages from any thrown error (empty when it was not a validation error). */
+export function fieldErrorsOf(err: unknown): Record<string, string> {
+  return err instanceof ApiError ? err.fields : {};
 }
 
 /** Turn FastAPI error bodies (string detail or 422 validation arrays) into one readable sentence. */
@@ -172,7 +195,7 @@ async function request<T>(path: string, init?: RequestInit, absolute = false): P
   else reportApiSuccess(path);
   if (!res.ok) {
     const body = await res.text();
-    throw new ApiError(res.status, friendlyDetail(res.status, body));
+    throw new ApiError(res.status, friendlyDetail(res.status, body), res.status === 422 ? fieldErrorsFrom(body) : {});
   }
   return res.json() as Promise<T>;
 }
