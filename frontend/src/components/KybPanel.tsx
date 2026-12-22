@@ -133,6 +133,11 @@ export function KybPanel() {
                       </li>
                     ))}
                   </ul>
+                  {q.screening_active === false && (
+                    <div className="rounded-lg border border-[#B26B00]/40 bg-[#B26B00]/10 px-3 py-2 text-[12px] text-[#8A5400]">
+                      Sanctions lists are not loaded, so no screening was done. Run the sanctions ingest or screen this company manually before approving.
+                    </div>
+                  )}
                   {(q.sanctions_hits ?? []).length > 0 && (
                     <div className="rounded-lg border border-[#D6564A]/35 bg-[#D6564A]/10 px-3 py-2 text-[12px] text-[#B83B30]">
                       <div className="font-semibold">Possible sanctions match: review before approving</div>

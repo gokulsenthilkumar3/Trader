@@ -935,6 +935,7 @@ export interface KybSnapshot {
   expired?: boolean;
   sanctions_hits?: { listed_name: string; list: string; programs: string; score: number; exact: boolean }[];
   sanctions_note?: string;
+  screening_active?: boolean;
 }
 
 export interface RouteOptions {
