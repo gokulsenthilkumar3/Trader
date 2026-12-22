@@ -1899,3 +1899,24 @@ def test_road_option_for_a_neighbour_has_distance_and_transit_time(test_db_engin
         road = client.get("/v1/routes/options?origin=IN&destination=PK").json()["options"][-1]
         assert road["mode"] == "ROAD" and road["available"] is True and 500 < road["distance_km"] < 1000
         assert 1 <= road["transit_days"]["min"] < road["transit_days"]["max"] <= 6 and "share a land border" in road["notes"][0]
+
+
+def test_uk_lookup_stops_at_its_time_budget_and_uses_the_lines_read_so_far(monkeypatch):
+    from app.services import gov_tariffs as g
+
+    calls = []
+    heading = {"included": [{"type": "commodity", "attributes": {"goods_nomenclature_item_id": f"85015200{n:02d}", "leaf": True}} for n in range(6)]}
+    doc = {"included": [{"type": "duty_expression", "id": "a", "attributes": {"base": "6.00 %"}},
+                        {"type": "measure", "id": "1", "relationships": {"measure_type": {"data": {"id": "103"}}, "duty_expression": {"data": {"id": "a"}}}}]}
+
+    clock = {"t": 0.0}
+    monkeypatch.setattr(g.time, "monotonic", lambda: clock["t"])
+
+    def fake_get(url, params=None):
+        calls.append(url)
+        clock["t"] += 5.0  # every call takes 5 s
+        return heading if "/headings/" in url else doc
+
+    monkeypatch.setattr(g, "_get", fake_get)
+    got = g.fetch_uk("850152", "IN")
+    assert got is not None and got.avg == 6.0 and 2 <= len(calls) <= 5  # heading + a few leaves, then it stopped (12 s budget), not all 6
