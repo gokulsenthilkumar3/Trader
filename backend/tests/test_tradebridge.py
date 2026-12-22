@@ -1,3 +1,6 @@
+import os
+
+import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
@@ -1946,3 +1949,44 @@ def test_us_footnotes_that_cite_chapter_99_are_surfaced_not_priced():
     got = parse_us(lines, "730630", "CN")
     assert got.avg == 0.0 and got.notes == "9903.81.90, 9903.88.03, 9903.90.09"  # cited, sorted, and no rate added
     assert parse_us([{"htsno": "6109.10.00", "general": "16.5%", "special": ""}], "610910", "IN").notes is None
+
+
+@pytest.mark.skipif(not os.environ.get("TRADEBRIDGE_TEST_REDIS_URL"), reason="needs a real Redis (set TRADEBRIDGE_TEST_REDIS_URL; CI provides one)")
+def test_shared_counters_and_throttles_work_against_a_real_redis(monkeypatch):
+    import time as _t
+    import uuid
+
+    from fastapi import HTTPException
+    from starlette.requests import Request
+
+    from app.core import security
+    from app.core.config import settings
+    from app.services.cache_service import cache_service
+
+    monkeypatch.setattr(settings, "redis_url", os.environ["TRADEBRIDGE_TEST_REDIS_URL"])
+    monkeypatch.setattr(cache_service, "_redis_checked_at", 0.0)
+    assert cache_service._get_redis_client() is not None, "Redis not reachable"
+
+    key = f"test:{uuid.uuid4()}"
+    assert [cache_service.incr_counter(key, 60) for _ in range(3)] == [1, 2, 3] and cache_service.get_counter(key) == 3
+    cache_service.delete_key(key)
+    assert cache_service.get_counter(key) == 0
+    short = f"test:{uuid.uuid4()}"
+    cache_service.incr_counter(short, 1)
+    _t.sleep(1.6)
+    assert cache_service.get_counter(short) == 0  # the window expires on its own
+
+    ip = f"10.{uuid.uuid4().int % 250}.{uuid.uuid4().int % 250}.9"
+    req = Request({"type": "http", "method": "GET", "path": "/v1/countries", "headers": [], "client": (ip, 1), "query_string": b""})
+    a, b = security.InMemoryRateLimiter(max_per_minute=3, heavy_per_minute=100), security.InMemoryRateLimiter(max_per_minute=3, heavy_per_minute=100)
+    assert [a.check(req), b.check(req), a.check(req)] == [None] * 3 and b.check(req) is not None  # two "workers", one shared budget
+
+    login = Request({"type": "http", "method": "POST", "path": "/v1/auth/login", "headers": [], "client": (ip, 2), "query_string": b""})
+    email = f"{uuid.uuid4()}@lock.example"
+    t1, t2 = security.LoginThrottle(max_failures=2), security.LoginThrottle(max_failures=2)
+    t1.record_failure(email, login)
+    t2.record_failure(email, login)
+    with pytest.raises(HTTPException):
+        t1.check(email, login)
+    t2.reset(email, login)
+    t1.check(email, login)
