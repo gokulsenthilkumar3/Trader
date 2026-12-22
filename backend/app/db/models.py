@@ -188,6 +188,15 @@ class TariffRate(Base):
     retrieved_at: Mapped[str] = mapped_column(String(32), default="")
 
 
+class HsConcordance(Base):
+    """Official UN Statistics Division correspondence between HS2022 and HS2017 six-digit codes."""
+
+    __tablename__ = "hs_concordance"
+
+    hs2022: Mapped[str] = mapped_column(String(6), primary_key=True)
+    hs2017: Mapped[str] = mapped_column(String(6), primary_key=True, index=True)
+
+
 class AlertRule(Base):
     """A user-defined watch: notifies when a tariff, market size or restriction status crosses a threshold."""
 
