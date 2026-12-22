@@ -90,3 +90,8 @@ export function formatProvenance(
   const dt = formatShortDate(retrievedAt);
   return dt ? `${baseName} · ${cleanStatus}, retrieved ${dt}` : `${baseName} · ${cleanStatus}`;
 }
+
+/** True when the duty is the importing country's overall average rather than a rate for this product (no HS6 schedule on file). */
+export function isAverageOnlyTariff(tariffSource?: string | null): boolean {
+  return tariffSource === "WORLD_BANK_WDI_APPLIED_MEAN";
+}

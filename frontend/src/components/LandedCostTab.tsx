@@ -20,7 +20,7 @@ import {
 } from "@/components/ui";
 import { api, fieldErrorsOf } from "@/lib/api";
 import { triggerServerExport } from "@/lib/export";
-import { formatMoney, formatProvenance, formatShortDate } from "@/lib/format";
+import { formatMoney, formatProvenance, formatShortDate, isAverageOnlyTariff } from "@/lib/format";
 import type {
   IncotermType,
   LandedCostLineItem,
@@ -1152,6 +1152,14 @@ export function LandedCostTab({
                     res.tariff_retrieved_at
                   )}
               </strong>
+              {isAverageOnlyTariff(res.tariff_source) && (
+                <span
+                  className="ml-2 rounded-full border border-[var(--warn,#b45309)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--warn,#b45309)]"
+                  title="No product-level tariff schedule is on file for this destination, so the duty is the country's overall average. Confirm the exact rate before quoting."
+                >
+                  Country average only
+                </span>
+              )}
             </span>
             <span>
               FX reference:{" "}
