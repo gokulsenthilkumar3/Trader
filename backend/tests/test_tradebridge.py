@@ -1672,3 +1672,11 @@ def test_benchmark_freight_shows_a_quote_range_and_a_forwarder_quote_replaces_it
         assert any("benchmark estimate" in w and "between $" in w for w in est["warnings"])
         quoted = client.post("/v1/landed-cost/calculate", json={**base, "international_freight_total_usd": 900}).json()
         assert not any("benchmark estimate" in w for w in quoted["warnings"])
+
+
+def test_wits_reporter_codes_are_zero_padded():
+    from app.services import wits
+
+    assert wits.wits_code("AU", "36") == "036" and wits.wits_code("BR", "076") == "076" and wits.wits_code("AF", "4") == "004"
+    assert wits.wits_code("IN", "356") == "356" and wits.wits_code("US", "842") == "840"
+    assert wits.wits_code("CH", "757") == "756" and wits.wits_code("NO", "579") == "578"
