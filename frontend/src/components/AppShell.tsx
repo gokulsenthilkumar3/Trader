@@ -524,10 +524,10 @@ export function AppShell({
               onClick={() => setProfileMenuOpen((v) => !v)}
               aria-expanded={profileMenuOpen}
               aria-label="Open organization profile and desk preferences"
-              className="inline-flex items-center gap-2 rounded-full border border-[var(--line)] bg-[var(--surface)] px-3.5 py-1.5 text-[12.5px] font-medium text-[var(--ink)] shadow-sm transition hover:border-[var(--brand)]/60"
+              className="inline-flex items-center gap-2 rounded-full border border-[var(--line)] bg-[var(--surface)] px-2.5 py-1.5 sm:px-3.5 text-[12.5px] font-medium text-[var(--ink)] shadow-sm transition hover:border-[var(--brand)]/60"
             >
               <Building2 className="h-3.5 w-3.5 text-[var(--brand)]" />
-              <span className="max-w-[160px] truncate">
+              <span className="max-w-[64px] truncate sm:max-w-[160px]">
                 {activeOrgMeta ? `${activeOrgMeta.flag_emoji} ${activeOrgMeta.name}` : "Desk profile"}
               </span>
               <span className="rounded-full bg-[var(--brand-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--brand)]">
@@ -537,7 +537,7 @@ export function AppShell({
             </button>
 
             {profileMenuOpen && (
-              <div className="popover-enter absolute right-0 top-full z-50 mt-2 w-[340px] space-y-4 rounded-2xl border border-[var(--line)] bg-[var(--surface)] p-4 shadow-2xl">
+              <div className="popover-enter absolute right-0 top-full z-50 mt-2 w-[min(340px,calc(100vw-1.5rem))] space-y-4 rounded-2xl border border-[var(--line)] bg-[var(--surface)] p-4 shadow-2xl">
                 <div className="flex items-center justify-between border-b border-[var(--line)] pb-2.5">
                   <div>
                     <div className="font-serif text-[14px] font-semibold text-[var(--ink)]">

@@ -1,10 +1,10 @@
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 
-async function signIn(page: Page) {
+async function signIn(page: Page, email = "exporter@kovai.in") {
   await page.getByRole("button", { name: "Open organization profile and desk preferences" }).click();
   await page.getByRole("button", { name: /Sign in/i }).first().click();
-  await page.getByLabel("Work email").fill("exporter@kovai.in");
+  await page.getByLabel("Work email").fill(email);
   await page.getByLabel("Password").fill(process.env.TRADEBRIDGE_DEMO_PASSWORD ?? "");
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
   await expect(page.getByText(/Signed in as/i).first()).toBeVisible({ timeout: 20_000 });
@@ -142,5 +142,25 @@ test.describe("Accessibility basics and new panels", () => {
     await expect(page.getByText("Verified", { exact: true })).toBeVisible();
     await expect(page.getByText(/Upload registration certificate/)).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Submit for review" })).toHaveCount(0);
+  });
+
+  test("KYB: an unverified organisation uploads a document and submits it for review", async ({ page }) => {
+    await page.goto("/integrations", { waitUntil: "domcontentloaded" });
+    await signIn(page, "owner@newco.in");
+    await expect(page.getByText("Newco Spices Pvt Ltd").first()).toBeVisible({ timeout: 20_000 });
+    await expect(page.getByText("Not submitted")).toBeVisible();
+    await expect(page.getByText("No documents uploaded yet.")).toBeVisible();
+    const submit = page.getByRole("button", { name: "Submit for review" });
+    await expect(submit).toBeDisabled();
+    await page.locator('input[type="file"][accept=".pdf,.png,.jpg,.jpeg"]').setInputFiles({
+      name: "registration.pdf", mimeType: "application/pdf",
+      buffer: Buffer.from("%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF"),
+    });
+    await expect(page.getByText(/registration\.pdf/)).toBeVisible({ timeout: 20_000 });
+    await expect(submit).toBeEnabled();
+    await submit.click();
+    await expect(page.getByText("With a reviewer")).toBeVisible({ timeout: 20_000 });
+    await expect(page.getByText(/Upload registration certificate/)).toHaveCount(0); // locked while a reviewer has it
+    expect(await unnamedControls(page)).toEqual([]);
   });
 });
