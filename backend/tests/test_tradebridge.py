@@ -1150,3 +1150,39 @@ def test_route_options_are_indicative_and_flag_landlocked_and_missing_modes(test
         assert ch["destination"]["landlocked"] is True and "no coast" in ch["options"][0]["notes"][0]
         assert client.get("/v1/routes/options?origin=IN&destination=IN").status_code == 422
         assert client.get("/v1/routes/options?origin=IN&destination=ZZ").status_code == 404
+
+
+def test_legacy_verify_needs_review_and_kyb_can_be_revoked_and_parties_are_screened(test_db_engine):
+    from sqlalchemy.orm import sessionmaker
+
+    from app.db.models import Company, Country
+
+    admin = {"X-Org-Id": "comp_in_kovai_motors", "X-Role": "admin", "X-User-Id": "reviewer"}
+    with TestClient(app) as client:
+        reg = client.post("/auth/register", json={
+            "email": "legacy@flow.example", "password": "Str0ng!Passw0rd", "full_name": "Legacy Flow",
+            "company_name": "Legacy Co", "country_iso2": "IN", "dpdp_consent": True}).json()
+        org = reg["user"]["org_id"]
+        # old endpoint can no longer approve a company that never submitted documents
+        assert client.post(f"/companies/{org}/verify", headers=admin).status_code == 409
+        db = sessionmaker(bind=test_db_engine)()
+        db.query(Company).filter(Company.id == org).update({"verification_status": "kyb_submitted"})
+        db.commit()
+        assert client.post(f"/companies/{org}/verify", headers=admin).json()["verification_status"] == "verified_kyb"
+        h = {"Authorization": f"Bearer {reg['access_token']}"}
+        assert client.get("/auth/me", headers=h).json()["can_transact"] is True
+        # revoke
+        assert client.post(f"/admin/kyb/{org}/revoke", headers=h, json={"approve": False, "note": "fraud suspected"}).status_code == 403
+        assert client.post(f"/admin/kyb/{org}/revoke", headers=admin, json={"approve": False, "note": ""}).status_code == 422
+        assert client.post(f"/admin/kyb/{org}/revoke", headers=admin, json={"approve": False, "note": "fraud suspected"}).json()["status"] == "kyb_revoked"
+        assert client.get("/auth/me", headers=h).json()["can_transact"] is False
+        # a verified company based in an embargoed country still cannot transact
+        if not db.query(Country).filter(Country.iso2 == "KP").first():
+            db.add(Country(iso2="KP", iso3="PRK", m49_code="408", name="North Korea", flag_emoji="", region="Other", currency="USD", fx_to_usd=1.0,
+                           standard_vat_pct=0.0, applied_tariff_mean_pct=5.0, import_gdp_pct=20.0, ease_of_entry_score=10.0, last_updated="2026-12-18"))
+        db.query(Company).filter(Company.id == org).update({"verification_status": "verified_kyb", "country_iso2": "KP", "sanctions_status": "clear"})
+        db.commit()
+        db.close()
+        body = {"buyer_company_id": org, "hs_code": "850152", "title": "x1x", "quantity": 5, "target_unit_price_usd": 5, "destination_iso2": "GB"}
+        blocked = client.post("/rfqs", headers=h, json=body)
+        assert blocked.status_code == 422 and "blocked" in blocked.text.lower()
