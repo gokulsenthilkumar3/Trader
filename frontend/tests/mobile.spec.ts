@@ -1,4 +1,14 @@
 import { expect, test } from "@playwright/test";
+import type { Page } from "@playwright/test";
+
+async function signIn(page: Page) {
+  await page.getByRole("button", { name: "Open organization profile and desk preferences" }).click();
+  await page.getByRole("button", { name: /Sign in/i }).first().click();
+  await page.getByLabel("Work email").fill("exporter@kovai.in");
+  await page.getByLabel("Password").fill(process.env.TRADEBRIDGE_DEMO_PASSWORD ?? "");
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await expect(page.getByText(/Signed in as/i).first()).toBeVisible({ timeout: 20_000 });
+}
 
 // The smallest common phone width (320px). A phone-width screen must never need sideways scrolling for the page itself (wide tables scroll inside their own box).
 test.use({ viewport: { width: 320, height: 640 } });
@@ -12,11 +22,15 @@ const PAGES = [
   { url: "/?tab=advisor", name: "Advisor" },
   { url: "/integrations", name: "Integrations" },
   { url: "/reports", name: "Reports" },
+  { url: "/?tab=orders", name: "Orders (signed in)", signedIn: true },
+  { url: "/?tab=marketplace", name: "Marketplace (signed in)", signedIn: true },
+  { url: "/integrations", name: "Integrations (signed in)", signedIn: true },
 ];
 
 for (const p of PAGES) {
   test(`${p.name}: no sideways page scroll and nothing cut off on a 320px screen`, async ({ page }) => {
     await page.goto(p.url, { waitUntil: "domcontentloaded" });
+    if (p.signedIn) await signIn(page);
     await page.waitForLoadState("networkidle", { timeout: 30_000 }).catch(() => undefined);
     const over = await page.evaluate(() => {
       const doc = document.documentElement;
