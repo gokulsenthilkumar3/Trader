@@ -22,7 +22,7 @@ EU27 = {
     "IT", "LV", "LT", "LU", "MT", "NL", "PL", "PT", "RO", "SK", "SI", "ES", "SE",
 }
 EU_REPORTER = "918"
-WITS_CODE_OVERRIDES = {"US": "840", "CH": "756", "NO": "578", "PA": "591", "RS": "891", "ET": "231"}  # the DB holds Comtrade-style codes (842, 757, 579) that WITS rejects
+WITS_CODE_OVERRIDES = {"US": "840", "CH": "756", "NO": "578", "PA": "591", "RS": "891", "ET": "231", "KN": "659"}  # the DB holds Comtrade-style codes (842, 757, 579) that WITS rejects
 
 
 def wits_code(iso2: str, m49: str) -> str:
