@@ -1340,6 +1340,13 @@ def test_sanctions_name_screening_flags_for_review_and_needs_a_reasoned_override
     reset_cache()
     assert screen_name(db, "Blackrock Shipping Limited")[0]["exact"] is True
     assert screen_name(db, "Kovai Precision Drives") == []
+    db.add_all([SanctionsEntry(source="OFAC_SDN", source_uid="2", name="BANK MELLAT", name_norm=normalize("BANK MELLAT"), programs="TEST"),
+                SanctionsEntry(source="OFAC_SDN", source_uid="3", name="ROSOBORONEXPORT JSC", name_norm=normalize("ROSOBORONEXPORT JSC"), programs="TEST")])
+    db.commit()
+    reset_cache()
+    assert screen_name(db, "Bank Melat Trading")[0]["listed_name"] == "BANK MELLAT"      # misspelt word plus extra words
+    assert screen_name(db, "Rosoboronexport Trading House")[0]["partial_name"] is True    # distinctive word inside a longer name
+    assert screen_name(db, "Bank of Commerce Ltd") == [] and screen_name(db, "National Bank of India") == []  # generic words alone never match
     db.close()
     admin = {"X-Org-Id": "comp_in_kovai_motors", "X-Role": "admin", "X-User-Id": "reviewer"}
     with TestClient(app) as client:

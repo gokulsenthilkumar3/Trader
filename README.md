@@ -105,6 +105,6 @@ TradeBridge uses HS2022. `uv run python -m scripts.ingest_hs_concordance` loads 
 
 ## Sanctions screening
 
-`uv run python -m scripts.ingest_sanctions_lists` loads the public OFAC SDN list (entities and aliases) and the UN Security Council consolidated list (about 22,000 names, keyless). A company whose name closely matches is moved to sanctions `review` when it submits for KYB, which blocks trading until a reviewer clears it with a written reason. This is name screening only: it misses renamed or obfuscated entities, ignores the EU and UK lists, and a clean result is not a clearance. Reload the lists often and confirm against the official sources.
+`uv run python -m scripts.ingest_sanctions_lists` loads the public OFAC SDN list (entities and aliases) and the UN Security Council consolidated list (about 22,000 names, keyless). A company whose name closely matches is moved to sanctions `review` when it submits for KYB, which blocks trading until a reviewer clears it with a written reason. This is name screening only. It tolerates misspellings and extra words, but it misses renamed or obfuscated entities and transliterations with no listed alias, it ignores the EU and UK lists and the US Entity List, and a clean result is not a clearance. Reload the lists often and confirm against the official sources.
 
 Set `TRADEBRIDGE_LINK_SECRET` to sign emailed links (verify, reset, invite) with a key separate from the JWT secret, so rotating one does not invalidate the other. Falls back to the JWT secret when unset.
