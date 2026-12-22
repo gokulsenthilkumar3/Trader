@@ -1744,7 +1744,7 @@ def _kyb_snapshot(db: Session, comp: Company) -> dict:
     docs = (db.query(DocumentVault).filter(DocumentVault.resource_type == "company", DocumentVault.resource_id == comp.id,
                                            DocumentVault.doc_category.in_(KYB_DOC_CATEGORIES)).all())
     last = (db.query(AuditLog).filter(AuditLog.resource_type == "company", AuditLog.resource_id == comp.id,
-                                      AuditLog.action.in_(("KYB_APPROVED", "KYB_REJECTED"))).order_by(AuditLog.created_at.desc()).first())
+                                      AuditLog.action.in_(("KYB_APPROVED", "KYB_REJECTED", "KYB_REVOKED"))).order_by(AuditLog.created_at.desc()).first())
     return {
         "company_id": comp.id, "company_name": comp.name, "country_iso2": comp.country_iso2,
         "status": comp.verification_status,
@@ -1822,31 +1822,41 @@ def decide_kyb(company_id: str, req: KybDecisionRequest, db: Session = Depends(g
     return _kyb_snapshot(db, comp)
 
 
+@router.post("/admin/kyb/{company_id}/revoke", tags=["Buyer & Seller"])
+def revoke_kyb(company_id: str, req: KybDecisionRequest, db: Session = Depends(get_db),
+               actor: ActorContext = Depends(get_actor_context)):
+    """Withdraw verification (fraud, sanctions hit, expired documents). The company can no longer transact until re-reviewed."""
+    if actor.role != "admin":
+        raise HTTPException(status_code=403, detail="Reviewer access only.")
+    comp = db.query(Company).filter(Company.id == company_id).first()
+    if not comp:
+        raise HTTPException(status_code=404, detail="Company not found")
+    if comp.verification_status != "verified_kyb":
+        raise HTTPException(status_code=409, detail="Only a verified company can be revoked.")
+    if len(req.note.strip()) < 5:
+        raise HTTPException(status_code=422, detail="A reason is required to revoke verification.")
+    comp.verification_status = "kyb_revoked"
+    comp.sanctions_status = "review"
+    comp.last_updated = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    write_audit_log(db, actor, "KYB_REVOKED", "company", comp.id, {"note": req.note.strip()})
+    db.commit()
+    return _kyb_snapshot(db, comp)
+
+
 @router.post("/companies/{company_id}/verify", tags=["Buyer & Seller"])
 def verify_company_kyb(
     company_id: str,
     db: Session = Depends(get_db),
     actor: ActorContext = Depends(get_actor_context),
 ):
-    comp = db.query(Company).filter(Company.id == company_id).first()
-    if not comp:
-        raise HTTPException(status_code=404, detail="Company not found")
+    """Kept for old clients: now only approves a company that submitted documents, with the same checks as the review queue."""
     if actor.role != "admin":
         raise HTTPException(
             status_code=403,
             detail="KYB verification is performed by a TradeBridge reviewer after document review; it cannot be self-approved.",
         )
-    comp.verification_status = "verified_kyb"
-    comp.sanctions_status = "clear"
-    comp.risk_score = min(comp.risk_score, 15.0)
-    comp.last_updated = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    write_audit_log(db, actor, "VERIFY_KYB", "company", comp.id, {"status": "verified_kyb"})
-    db.commit()
-    return {
-        "company_id": comp.id,
-        "verification_status": comp.verification_status,
-        "sanctions_status": comp.sanctions_status,
-    }
+    snap = decide_kyb(company_id, KybDecisionRequest(approve=True), db, actor)
+    return {"company_id": company_id, "verification_status": snap["status"], "sanctions_status": db.query(Company).filter(Company.id == company_id).first().sanctions_status}
 
 
 def screen_destination(iso2: str) -> dict | None:
@@ -1874,6 +1884,7 @@ def require_verified_org(company: Company, actor: ActorContext, action: str) -> 
             status_code=403,
             detail=f"Complete business verification (KYB) before you {action}. Status: {company.verification_status}.",
         )
+    screen_destination(company.country_iso2)  # a party based in an embargoed country cannot transact
     if company.sanctions_status not in (None, "clear"):
         raise HTTPException(status_code=403, detail=f"Cannot {action}: sanctions screening status is '{company.sanctions_status}'.")
 
@@ -2213,6 +2224,9 @@ def create_trade_order(
     require_verified_org(buyer_co, actor, "issue a purchase order")
     if supplier_co.verification_status != "verified_kyb":
         raise HTTPException(status_code=422, detail="The supplier has not completed business verification (KYB).")
+    screen_destination(supplier_co.country_iso2)
+    if supplier_co.sanctions_status not in (None, "clear"):
+        raise HTTPException(status_code=422, detail=f"The supplier's sanctions screening status is '{supplier_co.sanctions_status}'.")
     if not db.query(Country).filter(Country.iso2 == req.destination_iso2.upper()).first():
         raise HTTPException(status_code=422, detail=f"Unknown destination country '{req.destination_iso2}'")
     if not db.query(HSCode).filter(HSCode.code == req.hs_code).first():
