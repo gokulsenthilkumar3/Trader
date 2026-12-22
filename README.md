@@ -112,3 +112,9 @@ Set `TRADEBRIDGE_LINK_SECRET` to sign emailed links (verify, reset, invite) with
 ## Payments
 
 TradeBridge does not move money. For each order the buyer records a payment it sent (amount and bank/L-C reference) and the supplier confirms what actually arrived; only the supplier can mark an order paid. Every step is audited and notified. Cancelled orders are excluded from contract-value totals.
+
+## Preferential duties and freight
+
+* **UK and US preferences** come straight from the official tariff authorities (UK Global Tariff API and the USITC Harmonized Tariff Schedule), looked up per lane and cached. WITS has no recent preference data for these two importers. The US lookup covers programmes that name the exporter's country (FTAs, USMCA, CAFTA-DR); GSP, AGOA and CBERA lists, Section 232/301 and other additional duties are NOT modelled. Specific or compound duties (for example 3% + 2 GBP/100 kg) are skipped rather than guessed.
+* **Older WITS schedules:** importers that stopped reporting after 2018 (for example Australia, Brazil, Switzerland, Norway) now use their latest schedule back to 2012. The year is shown with the rate; it can be out of date.
+* **Freight** has no free live index. Without a lane benchmark the estimate is scaled by distance and the result states a typical quote range (+/-35% sea, +/-25% air). Entering the forwarder's quote replaces it.

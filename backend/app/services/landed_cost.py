@@ -51,7 +51,17 @@ def _lane_preference(db: Session, origin: str, dest: str, hs_code: str) -> Prefe
     # Live WITS lookups are for single-lane calculations only; bulk rankings (158+ markets) must stay offline.
     if cached or not settings.enable_live_external_fetch or not db.info.get("allow_live_lane_lookup"):
         return cached
-    from app.services import wits
+    from app.services import gov_tariffs, wits
+
+    # GB and US publish official preferential rates through keyless APIs; WITS has no recent preference data for them.
+    gov = gov_tariffs.fetch(dest, origin, hs_code) if dest in ("GB", "US") else None
+    if gov is not None:
+        row = PreferentialTariff(importer_iso2=dest, exporter_iso2=origin, hs_code=hs_code, year=gov.year, tariff_type=gov.tariff_type,
+                                 avg_pct=gov.avg, min_pct=gov.min, max_pct=gov.max, source_id=gov.source_id,
+                                 retrieved_at=date.today().isoformat())
+        db.add(row)
+        db.commit()
+        return row
 
     imp = db.query(Country).filter(Country.iso2 == dest).first()
     exp = db.query(Country).filter(Country.iso2 == origin).first()
@@ -128,7 +138,9 @@ def _resolve_effective_tariff_with_meta(
                 pref = _lane_preference(db, origin.upper(), dest.upper(), hs_code)
                 if pref and pref.tariff_type == "PREF" and pref.avg_pct is not None and pref.avg_pct < effective:
                     effective = pref.avg_pct
-                    agreement_name = "Preferential scheme (per WITS/TRAINS lane data)"
+                    agreement_name = {"UK_TRADE_TARIFF": "Preferential scheme (UK Global Tariff, gov.uk)",
+                                      "US_HTS_USITC": "Preferential programme (US HTS special column, USITC)"}.get(
+                        pref.source_id, "Preferential scheme (per WITS/TRAINS lane data)")
                     agreement_status = "in_force"
                     eligibility = "verify_origin_rule"
             src = mfn_row.source_id
@@ -296,6 +308,13 @@ def calculate_landed_cost(db: Session, req: LandedCostRequest) -> LandedCostResp
         else round(max(min_freight, total_weight_kg * freight_rate), 2)
     )
     intl_freight_total = round(base_intl_freight * (1.0 + req.freight_sensitivity_pct / 100.0), 2)
+    if req.international_freight_total_usd is None:
+        band = 0.25 if req.freight_mode == "AIR" else 0.35  # spot freight swings widely; there is no free live rate index
+        warnings.append(
+            f"International freight is a benchmark estimate (${intl_freight_total:,.0f}); real quotes for this lane commonly fall "
+            f"between ${intl_freight_total * (1 - band):,.0f} and ${intl_freight_total * (1 + band):,.0f}. Enter your forwarder's quote "
+            f"in 'International freight total' to replace it."
+        )
 
     fob_total = product_total + packaging_total + inland_total + docs_total
     cfr_total = fob_total + intl_freight_total

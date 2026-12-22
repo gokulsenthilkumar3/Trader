@@ -101,7 +101,7 @@ def fetch(reporter: str, partner: str = "000", product: str = "", measure: str =
 
 
 def fetch_latest(reporter: str, partner: str = "000", product: str = "", measure: str = "reported",
-                 years: tuple[int, ...] = (2024, 2023, 2022, 2021, 2020, 2019)) -> list[TariffObs]:
+                 years: tuple[int, ...] = (2024, 2023, 2022, 2021, 2020, 2019, 2018, 2017, 2016, 2015, 2014, 2013, 2012)) -> list[TariffObs]:
     """Newest year that has data (WITS lags 1-3 years and differs by country)."""
     for y in years:
         got = fetch(reporter, partner, product, measure, start=y, end=y)
