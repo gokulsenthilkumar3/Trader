@@ -39,6 +39,7 @@ services:
         condition: service_healthy
     environment:
       TRADEBRIDGE_DATABASE_URL: postgresql+psycopg://tradebridge:tradebridge_dev_password@postgres:5432/tradebridge
+      TRADEBRIDGE_REDIS_URL: redis://redis:6379/0
       TRADEBRIDGE_AUTH_MODE: demo_headers
       TRADEBRIDGE_JWT_SECRET: change-me-in-production-tradebridge-secret
       TRADEBRIDGE_ENABLE_LIVE_EXTERNAL_FETCH: "true"

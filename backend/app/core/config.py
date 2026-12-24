@@ -27,6 +27,7 @@ class Settings(BaseSettings):
     link_secret: str = ""  # optional separate key for emailed links; defaults to the JWT secret. Lets you rotate one without killing the other.
     owner_approval_usd: float = 50_000.0  # orders/awards at or above this need the organization owner
     session_max_age_sec: int = 12 * 3600  # refresh cannot extend a login beyond this; the user must sign in again
+    alert_check_minutes: int = 60  # how often the API re-checks alert rules in the background; 0 turns it off
     redis_url: str = "redis://localhost:6379/0"
     cache_ttl_seconds: int = 300
     document_storage_backend: str = "local"  # local | s3

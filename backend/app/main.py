@@ -1,5 +1,6 @@
 import asyncio
 from contextlib import asynccontextmanager
+from datetime import timedelta
 import json
 import logging
 import time
@@ -27,6 +28,7 @@ from app.db.models import (
     TradeOrder,
 )
 from app.schemas.trade import HealthResponse
+from app.services.alerts import sweep as sweep_alerts
 from app.services.cache_service import cache_service
 from app.services.external_data import prefetch_portfolio_hs_codes
 from app.services.metrics_service import metrics_registry
@@ -54,16 +56,33 @@ async def _background_prefetch_worker() -> None:
         await asyncio.sleep(3600)
 
 
+async def _background_alert_worker() -> None:
+    """Re-check alert rules on a schedule, so alerts arrive while nobody is signed in."""
+    interval = timedelta(minutes=settings.alert_check_minutes)
+    await asyncio.sleep(30)
+    while True:
+        try:
+            result = await asyncio.to_thread(sweep_alerts, SessionLocal, interval)
+            if result["checked"] or result["failed"]:
+                logger.info(json.dumps({"event": "alert_sweep", **result}))
+        except Exception:
+            logger.exception("Alert sweep failed; retrying at the next interval")
+        await asyncio.sleep(min(interval.total_seconds(), 300))  # wake often, but each rule is only due once per interval
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     """Ensure schema tables exist on startup using only live database records."""
     settings.assert_auth_config_safe()
     Base.metadata.create_all(bind=engine)
-    prefetch_task = asyncio.create_task(_background_prefetch_worker())
+    tasks = [asyncio.create_task(_background_prefetch_worker())]
+    if settings.alert_check_minutes > 0:
+        tasks.append(asyncio.create_task(_background_alert_worker()))
     try:
         yield
     finally:
-        prefetch_task.cancel()
+        for task in tasks:
+            task.cancel()
 
 
 app = FastAPI(
