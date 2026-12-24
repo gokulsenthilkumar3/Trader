@@ -1,0 +1,169 @@
+name: TradeBridge CI
+
+on:
+  push:
+    branches: [main, version1]
+  pull_request:
+    branches: [main, version1]
+
+jobs:
+  backend-postgres:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: tradebridge
+          POSTGRES_PASSWORD: tradebridge_ci_password
+          POSTGRES_DB: tradebridge
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U tradebridge -d tradebridge"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+
+    defaults:
+      run:
+        working-directory: backend
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install backend dependencies
+        run: uv sync --frozen
+
+      - name: Run Alembic migrations on PostgreSQL 18
+        env:
+          TRADEBRIDGE_DATABASE_URL: postgresql+psycopg://tradebridge:tradebridge_ci_password@localhost:5432/tradebridge
+        run: uv run alembic upgrade head
+
+      - name: Run backend test suite (including the shared rate-limit tests against a real Redis)
+        env:
+          TRADEBRIDGE_TEST_REDIS_URL: redis://localhost:6379/0
+        run: uv run pytest -v
+
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Lint, typecheck, and production build
+        run: |
+          pnpm lint
+          pnpm typecheck
+          pnpm test:unit
+          pnpm build
+
+  e2e:
+    runs-on: ubuntu-latest
+    needs: [backend-postgres, frontend]
+    env:
+      TRADEBRIDGE_DATABASE_URL: sqlite:///./e2e.db
+      TRADEBRIDGE_DEMO_PASSWORD: E2e-Login!2026
+      TRADEBRIDGE_BACKEND_URL: http://127.0.0.1:8100
+      PLAYWRIGHT_BASE_URL: http://localhost:3100
+      CI: "1"
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.13"
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+
+      - name: Start the API on a freshly seeded database
+        working-directory: backend
+        run: |
+          uv sync --frozen
+          uv run python -m scripts.e2e_prepare
+          export TRADEBRIDGE_JWT_SECRET="$(openssl rand -hex 32)"
+          nohup uv run uvicorn app.main:app --port 8100 > ../api.log 2>&1 &
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:8100/health && break; sleep 2; done
+
+      - name: Build and start the web app (production build)
+        working-directory: frontend
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+          nohup pnpm exec next start -p 3100 > ../web.log 2>&1 &
+          for i in $(seq 1 30); do curl -sf http://localhost:3100 > /dev/null && break; sleep 2; done
+
+      - name: Run the Playwright suite
+        working-directory: frontend
+        run: |
+          pnpm exec playwright install --with-deps chromium
+          pnpm exec playwright test
+
+      - name: Server logs on failure
+        if: failure()
+        run: |
+          tail -n 60 api.log || true
+          tail -n 60 web.log || true
+
+  scale-postgres:
+    runs-on: ubuntu-latest
+    needs: [backend-postgres]
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: tradebridge
+          POSTGRES_PASSWORD: tradebridge_ci_password
+          POSTGRES_DB: tradebridge
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U tradebridge -d tradebridge"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      TRADEBRIDGE_DATABASE_URL: postgresql+psycopg://tradebridge:tradebridge_ci_password@localhost:5432/tradebridge
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.13"
+      - run: uv sync --frozen
+      - run: uv run alembic upgrade head
+      - name: Load 1,000,000 synthetic trade rows and time the hot lookups
+        run: uv run python -m scripts.scale_check --rows 1000000 --budget-ms 1500
