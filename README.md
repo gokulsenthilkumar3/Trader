@@ -55,7 +55,7 @@ Open `http://localhost:3000`. Next.js rewrites `/api/v1/*` to `http://127.0.0.1:
 
 - Set `TRADEBRIDGE_JWT_SECRET` to a random string of 32+ characters. The API refuses to start without one.
 - Users sign up at `POST /v1/auth/register`, which creates a new organization, and sign in at `POST /v1/auth/login`. Passwords are PBKDF2-hashed and repeated failed logins are throttled.
-- Registration can no longer join an existing organization. That needs an invitation flow, which is not built yet.
+- Registration can no longer join an existing organization. The organization owner invites teammates from the Integrations page (`POST /v1/team/invitations`), and the emailed link lasts 7 days.
 - Sessions are revocable: `POST /v1/auth/logout` and `/auth/change-password` invalidate every token for the user, `/auth/refresh` renews one, and `/auth/password-reset/*` plus `/auth/verify-email` use single-use signed links. Set `RESEND_API_KEY` (and optionally `TRADEBRIDGE_MAIL_FROM`) to deliver them; without it, strict mode logs only that a mail was not sent, and dev mode logs the link.
 - A new company is `pending_kyb`. It can browse, but RFQs, quotations, listings and purchase orders need `verified_kyb`, which only a platform admin can grant (`POST /v1/companies/{id}/verify`).
 - The login throttle and the API rate limiter use Redis (`TRADEBRIDGE_REDIS_URL`) when it is reachable, so several workers share their counts; otherwise they count in process memory. Behind a reverse proxy set `TRADEBRIDGE_TRUST_PROXY_HEADERS=1` so the client IP comes from `X-Forwarded-For`; with several workers, put a shared rate limiter in front.
@@ -82,7 +82,7 @@ Other scripts: `scripts.reconcile_comtrade_world_rows --zip <BACI zip>` replaces
 
 ## Alerts
 
-`GET/POST/DELETE /v1/alerts` (also on the Integrations page): notify when the duty for a lane falls below or rises above a threshold, when a market's imports pass a USD threshold, or when a country's restriction status changes. Rules are re-checked whenever the list loads; email alerts send once, when a rule first triggers.
+`GET/POST/DELETE /v1/alerts` (also on the Integrations page): notify when the duty for a lane falls below or rises above a threshold, when a market's imports pass a USD threshold, or when a country's restriction status changes. The API re-checks every rule in the background each `TRADEBRIDGE_ALERT_CHECK_MINUTES` (default 60; 0 turns it off), and opening the list checks them right away. Each trigger is delivered once, even with several API processes: always as an in-app notice, plus an email if the rule asks for one. A failed email is logged and not retried. Run `uv run alembic upgrade head` when updating; the API needs the new `alert_rules.checked_at` column.
 
 ## Trade advisor and the LLM
 

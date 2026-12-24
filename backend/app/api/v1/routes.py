@@ -125,6 +125,7 @@ from app.services.external_data import (
     ingest_comtrade_public_preview,
     prefetch_portfolio_hs_codes,
 )
+from app.services.notifications import notify
 from app.services.job_queue import (
     create_pending_ingestion_job,
     execute_ingestion_job,
@@ -222,12 +223,6 @@ def kyb_expired(company: Company) -> bool:
     if until.tzinfo is None:
         until = until.replace(tzinfo=timezone.utc)
     return until < datetime.now(timezone.utc)
-
-
-def notify(db: Session, org_id: str | None, kind: str, title: str, body: str = "", link: str = "") -> None:
-    """Queue an in-app notice for an organization. Added to the caller's transaction, so it commits with the change."""
-    if org_id:
-        db.add(Notification(id=f"ntf_{uuid.uuid4().hex[:10]}", org_id=org_id, kind=kind, title=title[:200], body=body[:600], link=link[:200]))
 
 
 @router.get("/notifications", tags=["Security & Auth"])
@@ -3239,27 +3234,17 @@ def list_alerts(db: Session = Depends(get_db), actor: ActorContext = Depends(get
 
 @router.post("/alerts/evaluate", tags=["Alerts"])
 def evaluate_alerts(db: Session = Depends(get_db), actor: ActorContext = Depends(get_actor_context)):
-    """Re-check every active rule against current data. An email alert goes once, to the rule's creator, when it first triggers."""
-    from app.services.alerts import describe, refresh
+    """Re-check your organization's rules now instead of waiting for the background sweep. Each trigger is delivered once."""
+    from app.services.alerts import check_rule
 
     rules = db.query(AlertRule).filter(AlertRule.tenant_id == actor.org_id, AlertRule.is_active.is_(True)).all()
-    triggered = 0
-    for rule in rules:
-        _res, newly = refresh(db, rule)
-        db.commit()  # persist the state before mailing so a crash or a second worker cannot send it twice
-        if newly:
-            triggered += 1
-            notify(db, rule.tenant_id, "alert", f"Alert triggered: {rule.name}", (rule.last_state or {}).get("detail", ""), "/integrations")
-            db.commit()
-            owner = db.query(OrganizationUser).filter(OrganizationUser.id == rule.user_id).first()
-            if rule.channel == "email" and owner and owner.is_active:
-                send_email(owner.email, f"TradeBridge alert: {rule.name}", f"{describe(rule)}\n\n{(rule.last_state or {}).get('detail', '')}")
+    triggered = sum(check_rule(db, rule) for rule in rules)
     return {"evaluated": len(rules), "newly_triggered": triggered}
 
 
 @router.post("/alerts", tags=["Alerts"])
 def create_alert(req: AlertCreateRequest, db: Session = Depends(get_db), actor: ActorContext = Depends(get_actor_context)):
-    from app.services.alerts import refresh
+    from app.services.alerts import initialize
 
     if not db.query(Country).filter(Country.iso2 == req.destination_iso2).first():
         raise HTTPException(status_code=422, detail=f"Unknown destination country '{req.destination_iso2}'")
@@ -3277,7 +3262,7 @@ def create_alert(req: AlertCreateRequest, db: Session = Depends(get_db), actor: 
         threshold=req.threshold, channel=req.channel, last_state={},
     )
     db.add(rule)
-    refresh(db, rule)  # records the baseline and current value
+    initialize(db, rule)  # records the baseline and current value
     write_audit_log(db, actor, "CREATE_ALERT", "alert_rule", rule.id, {"kind": rule.kind})
     db.commit()
     return _alert_payload(rule)

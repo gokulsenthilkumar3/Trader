@@ -14,7 +14,7 @@ const KIND_LABEL: Record<AlertRuleItem["kind"], string> = {
   restriction_change: "Trade-restriction status changes",
 };
 
-/** Create and monitor personal alerts. Rules are re-checked whenever this list loads. */
+/** Create and monitor personal alerts. The API re-checks rules on a schedule; opening this list also checks them right away. */
 export function AlertsPanel() {
   const { hsCode, originCountry, destCountry, isAuthenticated } = useWorkspace();
   const qc = useQueryClient();

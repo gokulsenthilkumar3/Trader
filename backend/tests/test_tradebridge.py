@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 import os
 
 import pytest
@@ -924,7 +925,7 @@ def test_alert_rules_evaluate_and_are_tenant_scoped(test_db_engine):
         rs = client.post("/v1/alerts", headers=exp, json={"name": "GB status", "kind": "restriction_change", "destination_iso2": "GB"})
         assert rs.status_code == 200 and rs.json()["triggered"] is False
         mails = []
-        import app.api.v1.routes as _r
+        import app.services.alerts as _r
         _orig = _r.send_email
         _r.send_email = lambda to, subj, body: mails.append(to) or True
         try:
@@ -940,6 +941,97 @@ def test_alert_rules_evaluate_and_are_tenant_scoped(test_db_engine):
         assert client.get("/v1/alerts", headers=other).json() == []
         assert client.delete(f"/v1/alerts/{a['id']}", headers=other).status_code == 403
         assert client.delete(f"/v1/alerts/{a['id']}", headers=exp).status_code == 200
+
+
+def _email_alert(db, rule_id, **kw):
+    """An untriggered rule whose condition is already true, so the next check must fire it."""
+    from app.db.models import AlertRule, OrganizationUser
+
+    if not db.get(OrganizationUser, "usr_alert_owner"):
+        db.add(OrganizationUser(id="usr_alert_owner", org_id="comp_in_kovai_motors", email="alerts@example.test", full_name="A",
+                                password_hash="x", role="exporter", is_active=True))
+    db.add(AlertRule(id=rule_id, tenant_id="comp_in_kovai_motors", user_id="usr_alert_owner", name=rule_id, kind="tariff_below",
+                     hs_code="850152", origin_iso2="IN", destination_iso2="GB", threshold=99, channel="email",
+                     last_state={"triggered": False}, **kw))
+    db.commit()
+
+
+@pytest.fixture
+def alert_db(test_db_engine, monkeypatch):
+    from sqlalchemy.orm import sessionmaker
+
+    from app.db.models import AlertRule, Notification, OrganizationUser
+    from app.services import alerts
+
+    Session = sessionmaker(bind=test_db_engine, autoflush=False)
+    mails = []
+    monkeypatch.setattr(alerts, "send_email", lambda to, subject, body: mails.append((to, subject)) or True)
+    yield Session, mails
+    with Session() as db:
+        db.query(AlertRule).delete()
+        db.query(Notification).filter(Notification.kind == "alert").delete()
+        db.query(OrganizationUser).filter(OrganizationUser.id == "usr_alert_owner").delete()
+        db.commit()
+
+
+def test_alert_sweep_delivers_once_without_a_user_request(alert_db):
+    from datetime import timedelta
+
+    from app.db.models import AlertRule, Notification
+    from app.services.alerts import sweep
+
+    Session, mails = alert_db
+    with Session() as db:
+        db.query(AlertRule).delete()
+        _email_alert(db, "alr_due")
+        _email_alert(db, "alr_recent", checked_at=datetime.now(timezone.utc))
+        _email_alert(db, "alr_off", is_active=False)
+    assert sweep(Session, timedelta(hours=1)) == {"checked": 1, "triggered": 1, "failed": 0}
+    assert mails == [("alerts@example.test", "TradeBridge alert: alr_due")]
+    assert sweep(Session, timedelta(hours=1))["checked"] == 0  # just checked, so not due
+    with Session() as db:
+        db.get(AlertRule, "alr_recent").is_active = False
+        db.commit()
+        assert db.query(Notification).filter(Notification.kind == "alert").count() == 1
+    assert sweep(Session, timedelta(0)) == {"checked": 1, "triggered": 0, "failed": 0}  # still triggered: no repeat
+    assert len(mails) == 1
+
+
+def test_overlapping_alert_checks_send_one_email(alert_db):
+    from app.db.models import AlertRule
+    from app.services.alerts import check_rule
+
+    Session, mails = alert_db
+    for rule_id, checked_at in (("alr_race_new", None), ("alr_race_old", datetime(2026, 1, 2, 3, 4, 5, 678901, tzinfo=timezone.utc))):
+        mails.clear()
+        with Session() as db:
+            _email_alert(db, rule_id, checked_at=checked_at)
+        with Session() as a, Session() as b:
+            rule_a, rule_b = a.get(AlertRule, rule_id), b.get(AlertRule, rule_id)  # both read before either writes
+            assert check_rule(a, rule_a) is True
+            assert check_rule(b, rule_b) is False
+        assert len(mails) == 1
+
+
+def test_mail_outage_does_not_stop_other_alerts(alert_db, monkeypatch):
+    from datetime import timedelta
+
+    from app.db.models import AlertRule, Notification
+    from app.services import alerts
+
+    Session, _mails = alert_db
+
+    def down(*_a):
+        raise TimeoutError("mail provider down")
+
+    monkeypatch.setattr(alerts, "send_email", down)
+    with Session() as db:
+        db.query(AlertRule).delete()
+        _email_alert(db, "alr_1")
+        _email_alert(db, "alr_2")
+    assert alerts.sweep(Session, timedelta(0)) == {"checked": 2, "triggered": 2, "failed": 0}
+    with Session() as db:
+        assert db.query(Notification).filter(Notification.kind == "alert").count() == 2
 
 
 def test_demo_dataset_is_schema_valid_flagged_and_seedable(tmp_path):

@@ -247,6 +247,7 @@ class AlertRule(Base):
     channel: Mapped[str] = mapped_column(String(16), default="in_app")  # in_app | email
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     last_state: Mapped[dict] = mapped_column(JSON, default=dict)  # {"triggered": bool, "value": ..., "checked_at": ...}
+    checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)  # also the claim token, see alerts.check_rule
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 

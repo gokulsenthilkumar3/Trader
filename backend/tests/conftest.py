@@ -36,6 +36,7 @@ from app.main import app
 @pytest.fixture(scope="session")
 def test_db_engine():
     settings.enable_live_external_fetch = False
+    settings.alert_check_minutes = 0  # the background sweep would use the real database, not the test one
     settings.auth_mode = "demo_headers"  # tests use demo headers unless a test opts into jwt_strict
     fd, path = tempfile.mkstemp(suffix=".db")
     os.close(fd)
