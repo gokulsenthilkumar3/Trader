@@ -15,6 +15,7 @@ dependencies = [
     "pycountry>=26.2.16",
     "redis>=8.1.0",
     "python-multipart>=0.0.32",
+    "boto3>=1.45.8",
 ]
 
 [dependency-groups]

@@ -9,7 +9,7 @@ from app.db.models import DataSource
 
 # (label, DataSource id, refresh at least every N days, command that reloads it)
 DATASETS: list[tuple[str, str, int, str]] = [
-    ("Applied MFN tariffs (World Bank WITS)", "WITS_TRAINS", 400, "uv run python -m scripts.ingest_wits_tariffs"),
+    ("Applied MFN tariffs (World Bank WITS)", "WITS_TRAINS", 400, "uv run python -m scripts.ingest_wits_tariffs --refresh"),
     ("EU preferential duties (TARIC)", "EU_TARIC", 45, "uv run python -m scripts.ingest_eu_taric --download"),
     ("Sanctions lists (OFAC, UN)", "SANCTIONS_LISTS", 14, "uv run python -m scripts.ingest_sanctions_lists"),
     ("Exchange rates", "OPEN_ER_API_FX", 3, "refreshed automatically by the API when stale"),

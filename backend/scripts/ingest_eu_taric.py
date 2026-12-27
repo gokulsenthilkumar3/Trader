@@ -28,7 +28,7 @@ import xml.etree.ElementTree as ET
 from sqlalchemy import delete, insert
 
 from app.db.database import Base, SessionLocal, engine
-from app.db.models import DataSource, HSCode, PreferentialTariff
+from app.db.models import DataSource, HSCode, PreferentialTariff, TariffQuota
 
 NS = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 SHEET = "Duties Import 01-99.xlsx"
@@ -167,6 +167,41 @@ def build(rows, today: date, exclusions: dict[tuple[str, str], list[str]] | None
     return by_lane, skipped
 
 
+QUOTA_TYPES = {"122", "123", "143", "146", "147"}
+ALL_ORIGINS = {"1008", "1011"}  # all third countries; erga omnes
+
+
+def quotas(rows, today: date, members: dict[str, set[str]] | None = None) -> tuple[list[dict], int]:
+    """Quotas in force today, one row per origin, HS6 and order number, and the number of lines whose origin group is not modelled."""
+    found: dict[tuple[str, str, str], set[str]] = {}
+    skipped = 0
+    for r in rows:
+        order, pre, kind = r.get("C", ""), prefix_of(r.get("A", "")), r.get("K", "")
+        if r.get("L") not in QUOTA_TYPES or not order or len(pre) < 6 or not active(r.get("D", ""), r.get("E", ""), today):
+            continue
+        if kind in ALL_ORIGINS:
+            origins = {"**"}
+        elif len(kind) == 2 and kind.isalpha():
+            origins = {ALIASES.get(kind, kind)}
+        else:
+            origins = GROUPS.get(kind) or (members or {}).get(kind) or set()
+        if not origins:
+            skipped += 1
+        duty = re.sub(r"(\d+)\.(\d*?)0+(?=\D|$)", lambda m: m[1] + (f".{m[2]}" if m[2] else ""), " ".join(r.get("J", "").split())).replace(" %", "%")
+        for iso in origins:
+            found.setdefault((iso, pre[:6], order), set()).add(duty)
+    return [{"importer_area": "EU", "origin_iso2": o, "hs_code": h, "order_number": n, "in_quota_duty": next(iter(d))[:120] if len(d) == 1 else "rate varies by code",
+             "source_id": "EU_TARIC_QUOTAS"} for (o, h, n), d in found.items()], skipped
+
+
+def load_quotas(db, rows: list[dict]) -> int:
+    db.execute(delete(TariffQuota).where(TariffQuota.importer_area == "EU"))
+    for i in range(0, len(rows), 20_000):
+        db.execute(insert(TariffQuota), rows[i:i + 20_000])
+    db.commit()
+    return len(rows)
+
+
 def load(db, by_lane: dict[tuple[str, str], list[float]]) -> int:
     db.execute(delete(PreferentialTariff).where(PreferentialTariff.importer_iso2 == "EU"))
     now, year = date.today().isoformat(), date.today().year
@@ -178,6 +213,7 @@ def load(db, by_lane: dict[tuple[str, str], list[float]]) -> int:
     if not db.query(DataSource).filter(DataSource.id == "EU_TARIC").first():
         db.add(DataSource(id="EU_TARIC", name="EU TARIC preferential duties (DG TAXUD)", source_type="tariffs",
                           license="EU reuse policy (Decision 2011/833/EU)", retrieved_at=now, status="official"))
+    db.query(DataSource).filter(DataSource.id == "EU_TARIC").update({"retrieved_at": now})
     db.commit()
     return len(rows)
 
@@ -206,7 +242,10 @@ def main() -> None:
         mem = gsp_members(iter_rows(tmp / COMPOSITION_SHEET), date.today())
         by_lane, skipped = build(iter_rows(tmp / SHEET), date.today(), excl, hs6_codes, mem)
         n = load(db, by_lane)
+        quota_rows, quota_skipped = quotas(iter_rows(tmp / SHEET), date.today(), mem)
+        q = load_quotas(db, quota_rows)
     print(f"{n:,} EU preferential lanes loaded for {len({k[0] for k in by_lane})} exporters; left out: {skipped}")
+    print(f"{q:,} EU tariff-quota entries loaded; {quota_skipped:,} lines for country groups left out")
 
 
 if __name__ == "__main__":

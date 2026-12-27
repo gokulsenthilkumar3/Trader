@@ -302,7 +302,7 @@ def calculate_landed_cost(db: Session, req: LandedCostRequest) -> LandedCostResp
                 f"Sanctions: the {role} ({iso}) {kind} ({', '.join(sanction.regimes)}). {sanction.summary} "
                 f"This price is not an offer to trade; confirm licensing with counsel (screening registry reviewed {load_registry().last_reviewed})."
             )
-    from app.services.ntm import ntm_warning, remedy_warnings
+    from app.services.ntm import ntm_warning, quota_warning, remedy_warnings
 
     if req.quantity * req.unit_factory_cost_usd < LOW_VALUE_USD and dest != origin:
         warnings.append(
@@ -311,6 +311,9 @@ def calculate_landed_cost(db: Session, req: LandedCostRequest) -> LandedCostResp
             "full duty and VAT. Thresholds change often, so confirm the current rule with the destination's customs authority."
         )
     warnings.extend(remedy_warnings(db, dest, origin, req.hs_code))
+    quota_note = quota_warning(db, dest, origin, req.hs_code)
+    if quota_note:
+        warnings.append(quota_note)
     ntm_note = ntm_warning(db, dest, req.hs_code)
     if ntm_note:
         warnings.append(ntm_note)
@@ -461,6 +464,9 @@ def calculate_landed_cost(db: Session, req: LandedCostRequest) -> LandedCostResp
         )
 
     customs_duty_total = round(cif_total * (effective_duty_pct / 100.0), 2)
+    additional_duty_total = round(cif_total * (req.additional_duty_pct / 100.0), 2)
+    if additional_duty_total:
+        warnings.append(f"An additional duty of {req.additional_duty_pct:g}% that you entered is included. Check that it applies to your exact product, origin and exporter.")
 
     cbam_total = 0.0
     eu_cbam_countries = {"DE", "FR", "IT", "ES", "NL", "BE", "AT", "PL", "SE"}
@@ -512,10 +518,10 @@ def calculate_landed_cost(db: Session, req: LandedCostRequest) -> LandedCostResp
             )
 
     # Recoverable import VAT is a cash-flow item, NEVER added into total_landed_cost_usd
-    recoverable_vat_total = round((cif_total + customs_duty_total) * (vat_pct / 100.0), 2)
+    recoverable_vat_total = round((cif_total + customs_duty_total + additional_duty_total) * (vat_pct / 100.0), 2)
 
     economic_landed_total = round(
-        cif_total + customs_duty_total + cbam_total + dest_clearance_total,
+        cif_total + customs_duty_total + additional_duty_total + cbam_total + dest_clearance_total,
         2,
     )
 
@@ -526,7 +532,7 @@ def calculate_landed_cost(db: Session, req: LandedCostRequest) -> LandedCostResp
         "CFR": cfr_total,
         "CIF": cif_total,
         "DAP": cif_total + dest_clearance_total,
-        "DDP": cif_total + customs_duty_total + cbam_total + dest_clearance_total,
+        "DDP": cif_total + customs_duty_total + additional_duty_total + cbam_total + dest_clearance_total,
     }
     quoted_total = round(incoterm_quote_map[req.incoterm], 2)
 
@@ -569,6 +575,7 @@ def calculate_landed_cost(db: Session, req: LandedCostRequest) -> LandedCostResp
         ("International Ocean/Air Freight", intl_freight_total, req.incoterm in {"CFR", "CIF", "DAP", "DDP"}, f"{req.freight_mode} ({origin}->{dest})", f"${freight_rate:.2f}/kg ({req.freight_sensitivity_pct:+.0f}% sens.)", intl_src_id, intl_label),
         ("Marine Cargo Insurance", insurance_total, req.incoterm in {"CIF", "DAP", "DDP"}, ins_method, ins_method, "ICC_INSTITUTE_CARGO_CLAUSE", "ICC Marine Cargo Insurance Convention"),
         (f"Import Customs Duty ({effective_duty_pct}%)", customs_duty_total, req.incoterm == "DDP", ag_name or "MFN tariff on CIF value", f"{effective_duty_pct}% × CIF", tariff_source_id, tariff_source_label),
+        *([(f"Additional Duty ({req.additional_duty_pct:g}%)", additional_duty_total, req.incoterm == "DDP", "Entered by you", f"{req.additional_duty_pct:g}% × CIF", "USER_INPUT", "User parameter")] if additional_duty_total else []),
         ("EU CBAM Carbon Cost", cbam_total, req.incoterm == "DDP", "2026+ CBAM certificate estimate" if cbam_total > 0 else "Not applicable for HS/market", "Weight(t) × tCO2/t × EUR/t", tariff_source_id, tariff_source_label),
         ("Destination Port & Clearance", dest_clearance_total, req.incoterm in {"DAP", "DDP"}, "Brokerage, THC, local drayage", "1.5% CIF (min $220) or override", freight_src_id, freight_label),
     ]

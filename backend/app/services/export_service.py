@@ -1,4 +1,6 @@
 import csv
+from datetime import datetime, timezone
+import hashlib
 import io
 import zipfile
 from xml.sax.saxutils import escape
@@ -165,21 +167,18 @@ def generate_pdf_bytes(title: str, subtitle: str, summary_lines: list[str], rows
     return pdf.getvalue()
 
 
-def generate_ics_bytes(title: str, description: str, schedule_label: str) -> bytes:
-    """Generate an Outlook-compatible iCalendar (.ics) recurring digest reminder."""
-    lines = [
-        "BEGIN:VCALENDAR",
-        "VERSION:2.0",
-        "PRODID:-//TradeBridge//Global Trade Intelligence//EN",
-        "BEGIN:VEVENT",
-        "UID:tradebridge-report-schedule@tradebridge.local",
-        "DTSTAMP:20261219T080000Z",
-        "DTSTART:20261221T090000Z",
-        "DURATION:PT30M",
-        "RRULE:FREQ=WEEKLY;BYDAY=MO",
-        f"SUMMARY:{title}",
-        f"DESCRIPTION:{description} ({schedule_label})",
-        "END:VEVENT",
-        "END:VCALENDAR",
-    ]
-    return "\r\n".join(lines).encode("utf-8")
+def _ics_text(text: str) -> str:
+    return text.replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,").replace("\r", "").replace("\n", "\\n")
+
+
+def generate_ics_bytes(title: str, description: str, schedule_label: str, starts: list[datetime] | None = None) -> bytes:
+    """An iCalendar file with one 30-minute event per start time (UTC); one event starting now when none are given."""
+    now = datetime.now(timezone.utc)
+    lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//TradeBridge//Global Trade Intelligence//EN"]
+    for start in starts if starts is not None else [now]:
+        stamp = f"{start:%Y%m%dT%H%M%SZ}"
+        uid = hashlib.sha256(f"{title}|{stamp}".encode()).hexdigest()[:24]
+        lines += ["BEGIN:VEVENT", f"UID:{uid}@tradebridge", f"DTSTAMP:{now:%Y%m%dT%H%M%SZ}", f"DTSTART:{stamp}", "DURATION:PT30M",
+                  f"SUMMARY:{_ics_text(title)}", f"DESCRIPTION:{_ics_text(f'{description} ({schedule_label})')}", "END:VEVENT"]
+    lines.append("END:VCALENDAR")
+    return ("\r\n".join(lines) + "\r\n").encode("utf-8")

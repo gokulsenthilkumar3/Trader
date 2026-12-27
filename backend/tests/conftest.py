@@ -2,6 +2,11 @@ from datetime import datetime, timezone
 import os
 import tempfile
 
+# Before any app import: starting the app opens its default database, which must never be a developer's real one.
+_scratch = tempfile.TemporaryDirectory(prefix="tradebridge_tests_", ignore_cleanup_errors=True)
+os.environ["TRADEBRIDGE_DATABASE_URL"] = "sqlite:///" + os.path.join(_scratch.name, "app.db").replace("\\", "/")
+os.environ["TRADEBRIDGE_DOCUMENT_STORAGE_DIR"] = os.path.join(_scratch.name, "documents")
+
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -36,6 +41,7 @@ from app.main import app
 @pytest.fixture(scope="session")
 def test_db_engine():
     settings.enable_live_external_fetch = False
+    settings.background_delivery = False
     settings.alert_check_minutes = 0  # the background sweep would use the real database, not the test one
     settings.auth_mode = "demo_headers"  # tests use demo headers unless a test opts into jwt_strict
     fd, path = tempfile.mkstemp(suffix=".db")

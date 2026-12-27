@@ -311,6 +311,7 @@ class LandedCostRequest(BaseModel):
     insurance_base: Literal["110_CIF", "100_CIF", "CFR"] = "110_CIF"
     destination_clearance_total_usd: float | None = Field(default=None, ge=0)
     freight_mode: Literal["SEA_FCL", "SEA_LCL", "AIR"] = "SEA_FCL"
+    additional_duty_pct: float = Field(default=0.0, ge=0, le=1000, description="Extra duty you know applies, such as anti-dumping or US Section 301")
     freight_sensitivity_pct: float = Field(default=0.0, ge=-50, le=100)
     fx_sensitivity_pct: float = Field(default=0.0, ge=-50, le=100)
 
@@ -507,6 +508,7 @@ class FreightQuoteRequest(BaseModel):
     destination_country: str = Field(default="GB", min_length=2, max_length=2)
     total_weight_kg: float = Field(default=10000.0, gt=0)
     mode: Literal["SEA_FCL", "SEA_LCL", "AIR"] = "SEA_FCL"
+    hs_code: HSCodeStr | None = None
 
 
 class RiskAssessRequest(BaseModel):

@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.db.database import get_db
-from app.db.models import AuditLog, OrganizationUser
+from app.db.models import AuditLog, Company, IntegrationSetting, OrganizationUser
 
 PBKDF2_ITERATIONS = 310_000
 
@@ -124,16 +124,44 @@ class ActorContext(BaseModel):
     auth_time: int | None = None
 
 
+API_KEY_PREFIX = "tb_live_"
+# Read-only business data. Settings, team, audit and billing hold secrets or personal data, so keys never reach them.
+API_KEY_PATHS = ("/orders", "/rfqs", "/alerts", "/documents", "/notifications", "/messages", "/companies", "/reports")
+
+
+def _actor_from_api_key(key: str, request: Request | None, db: Session) -> ActorContext:
+    item = (db.query(IntegrationSetting)
+            .filter(IntegrationSetting.key_hash == hashlib.sha256(key.encode()).hexdigest(), IntegrationSetting.kind == "api_key",
+                    IntegrationSetting.enabled.is_(True)).first())
+    org = db.get(Company, item.tenant_id) if item else None
+    if not item or not org:
+        raise HTTPException(status_code=401, detail="Invalid or revoked API key.")
+    path = request.url.path if request else ""
+    path = path[3:] if path.startswith("/v1/") else path
+    if not request or request.method not in ("GET", "HEAD") or not any(path == p or path.startswith(p + "/") for p in API_KEY_PATHS):
+        raise HTTPException(status_code=403, detail="API keys are read-only and limited to: " + ", ".join(API_KEY_PATHS) + ".")
+    now = datetime.now(timezone.utc)
+    last = item.last_triggered_at
+    if last is None or (now - (last if last.tzinfo else last.replace(tzinfo=timezone.utc))).total_seconds() > 60:
+        item.last_triggered_at = now  # "last used", written at most once a minute
+        db.commit()
+    role = org.role if org.role in ("exporter", "importer", "distributor") else "exporter"  # never admin
+    return ActorContext(user_id=f"api_key:{item.id}", org_id=item.tenant_id, role=role, auth_method="api_key")
+
+
 def get_actor_context(
     authorization: str | None = Header(default=None),
     x_user_id: str | None = Header(default=None),
     x_org_id: str | None = Header(default=None),
     x_role: str | None = Header(default=None),
     db: Session = Depends(get_db),
+    request: Request = None,  # type: ignore[assignment]  # FastAPI injects it; direct callers may omit it
 ) -> ActorContext:
-    """Resolve actor context from verified OIDC/JWT Bearer token or gated demo headers."""
+    """Resolve actor context from a session token, an organization API key, or gated demo headers."""
     if authorization and authorization.lower().startswith("bearer "):
         token = authorization.split(" ", 1)[1].strip()
+        if token.startswith(API_KEY_PREFIX):
+            return _actor_from_api_key(token, request, db)
         claims = decode_and_verify_bearer_token(token)
         if "tv" in claims:
             # Account tokens are revocable: logout / password change bump token_version and
@@ -370,7 +398,7 @@ def read_invite_token(token: str) -> tuple[str, str]:
     return org_id, email
 
 
-def send_email(to: str, subject: str, body: str) -> bool:
+def send_email(to: str, subject: str, body: str, attachments: list[tuple[str, bytes]] | None = None) -> bool:
     """Send via Resend when RESEND_API_KEY is configured; otherwise log (dev) and report False."""
     import logging
 
@@ -387,7 +415,8 @@ def send_email(to: str, subject: str, body: str) -> bool:
     resp = httpx.post(
         "https://api.resend.com/emails",
         headers={"Authorization": f"Bearer {key}"},
-        json={"from": os.environ.get("TRADEBRIDGE_MAIL_FROM", "TradeBridge <no-reply@tradebridge.local>"), "to": [to], "subject": subject, "text": body},
+        json={"from": os.environ.get("TRADEBRIDGE_MAIL_FROM", "TradeBridge <no-reply@tradebridge.local>"), "to": [to], "subject": subject, "text": body,
+              **({"attachments": [{"filename": n, "content": base64.b64encode(d).decode()} for n, d in attachments]} if attachments else {})},
         timeout=10,
     )
     return resp.status_code < 300

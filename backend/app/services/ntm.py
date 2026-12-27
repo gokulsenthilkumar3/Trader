@@ -71,3 +71,20 @@ def remedy_warnings(db: Session, dest: str, origin: str, hs_code: str) -> list[s
             f"tariff and is NOT included in the duty or landed cost shown. It covers {r.cn_codes} commodity code(s) under this HS6, so check your exact 10-digit code in the {'UK Trade Tariff' if area == 'GB' else 'TARIC'}."
         )
     return out
+
+
+def quota_warning(db: Session, dest: str, origin: str, hs_code: str) -> str | None:
+    """EU tariff quotas give a lower duty until a fixed volume is used up. The balance changes daily, so it is never priced."""
+    from app.db.models import TariffQuota
+    from app.services.wits import EU27
+
+    if dest not in EU27 or origin in EU27:
+        return None
+    rows = (db.query(TariffQuota).filter(TariffQuota.importer_area == "EU", TariffQuota.origin_iso2.in_((origin, "**")), TariffQuota.hs_code == hs_code[:6])
+            .order_by(TariffQuota.origin_iso2.desc(), TariffQuota.order_number).all())
+    if not rows:
+        return None
+    first = ", ".join(f"{r.order_number} ({r.in_quota_duty or 'see TARIC'})" for r in rows[:3])
+    more = f" and {len(rows) - 3} more" if len(rows) > 3 else ""
+    return (f"EU tariff quota: a lower duty may be available for {origin} goods of this HS code while the quota lasts. Order number {first}{more}. It is NOT used in the "
+            "duty shown: quotas can cover only some 10-digit codes, may need a licence or certificate, and run out. Check the balance on the Commission's quota page.")
