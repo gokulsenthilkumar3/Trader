@@ -1757,7 +1757,6 @@ def register_company(
     elif req.iec_or_reg_id:
         reg_refs["registry_id"] = req.iec_or_reg_id
 
-    verified = bool(req.iec_or_reg_id and req.dpdp_consent_verified)
     comp_id = f"comp_{req.country_iso2.lower()}_{uuid.uuid4().hex[:6]}"
     comp = Company(
         id=comp_id,
@@ -1768,12 +1767,12 @@ def register_company(
         business_type=req.business_type,
         hs_codes=req.hs_codes,
         certifications=req.certifications,
-        verification_status="verified_kyb" if verified else "pending_kyb",
+        verification_status="pending_kyb",  # a typed-in registration number proves nothing; only a reviewer can verify
         registry_refs=reg_refs,
         annual_capacity_units=req.annual_capacity_units,
         moq_units=req.moq_units,
         lead_time_days=req.lead_time_days,
-        risk_score=14.0 if verified else 35.0,
+        risk_score=35.0,
         dpdp_consent_verified=req.dpdp_consent_verified,
         data_provenance="OPTED_IN_SELF_REGISTRATION",
         last_updated=datetime.now(timezone.utc).strftime("%Y-%m-%d"),
@@ -1998,6 +1997,17 @@ def assert_no_demo_mix(a: Company | None, b: Company | None) -> None:
         )
 
 
+def require_supplier_can_trade(supplier: Company | None) -> None:
+    """The supplier must be able to trade at the moment an order is placed, not only when it quoted."""
+    if not supplier:
+        raise HTTPException(status_code=404, detail="Supplier company not found")
+    if supplier.verification_status != "verified_kyb" or kyb_expired(supplier):
+        raise HTTPException(status_code=422, detail="The supplier has not completed (or has let lapse) business verification (KYB).")
+    screen_destination(supplier.country_iso2)
+    if supplier.sanctions_status not in (None, "clear"):
+        raise HTTPException(status_code=422, detail=f"The supplier's sanctions screening status is '{supplier.sanctions_status}'.")
+
+
 def require_verified_org(company: Company, actor: ActorContext, action: str) -> None:
     """Unverified (pending_kyb) organizations may browse and draft but not transact."""
     if actor.role == "admin":
@@ -2185,7 +2195,9 @@ async def accept_quotation_and_issue_po(
     if buyer_co:
         require_verified_org(buyer_co, actor, "award a quotation")
     screen_destination(rfq.destination_iso2)  # sanctions may have changed since the RFQ was published
-    assert_no_demo_mix(buyer_co, db.query(Company).filter(Company.id == quote.supplier_company_id).first())
+    supplier_co = db.query(Company).filter(Company.id == quote.supplier_company_id).first()
+    assert_no_demo_mix(buyer_co, supplier_co)
+    require_supplier_can_trade(supplier_co)  # it may have been revoked, expired or flagged since it quoted
     require_owner_for_large_value(db, actor, rfq.quantity * quote.quoted_unit_price_usd, "Awarding this quotation")
 
     other_quotes = db.query(Quotation).filter(Quotation.rfq_id == rfq.id).all()
@@ -2367,11 +2379,7 @@ def create_trade_order(
     require_verified_org(buyer_co, actor, "issue a purchase order")
     assert_no_demo_mix(buyer_co, supplier_co)
     require_owner_for_large_value(db, actor, req.quantity * req.agreed_unit_price_usd, "This purchase order")
-    if supplier_co.verification_status != "verified_kyb" or kyb_expired(supplier_co):
-        raise HTTPException(status_code=422, detail="The supplier has not completed (or has let lapse) business verification (KYB).")
-    screen_destination(supplier_co.country_iso2)
-    if supplier_co.sanctions_status not in (None, "clear"):
-        raise HTTPException(status_code=422, detail=f"The supplier's sanctions screening status is '{supplier_co.sanctions_status}'.")
+    require_supplier_can_trade(supplier_co)
     if not db.query(Country).filter(Country.iso2 == req.destination_iso2.upper()).first():
         raise HTTPException(status_code=422, detail=f"Unknown destination country '{req.destination_iso2}'")
     if not db.query(HSCode).filter(HSCode.code == req.hs_code).first():
@@ -2871,18 +2879,12 @@ def list_vault_documents(
         q = q.filter(DocumentVault.resource_type == resource_type)
     if resource_id:
         q = q.filter(DocumentVault.resource_id == resource_id)
-    rows = q.order_by(DocumentVault.created_at.desc()).limit(50).all()
-
-    visible: list[dict] = []
-    for doc in rows:
-        if actor.role == "admin" or doc.tenant_id == actor.org_id:
-            visible.append(_serialize_doc(doc))
-            continue
-        if doc.resource_type == "order":
-            order = db.query(TradeOrder).filter(TradeOrder.id == doc.resource_id).first()
-            if order and actor.org_id in {order.buyer_company_id, order.supplier_company_id, order.tenant_id}:
-                visible.append(_serialize_doc(doc))
-    return visible
+    if actor.role != "admin":  # filter in SQL so other organizations' files cannot use up the row limit
+        own_orders = db.query(TradeOrder.id).filter(
+            (TradeOrder.buyer_company_id == actor.org_id) | (TradeOrder.supplier_company_id == actor.org_id) | (TradeOrder.tenant_id == actor.org_id))
+        q = q.filter((DocumentVault.tenant_id == actor.org_id)
+                     | ((DocumentVault.resource_type == "order") & DocumentVault.resource_id.in_(own_orders)))
+    return [_serialize_doc(doc) for doc in q.order_by(DocumentVault.created_at.desc()).limit(200).all()]
 
 
 @router.post("/documents/{doc_id}/signed-url", tags=["Document Vault"])
@@ -3108,9 +3110,10 @@ def list_webhook_deliveries(
     db: Session = Depends(get_db),
     actor: ActorContext = Depends(get_actor_context),
 ):
-    rows = db.query(WebhookDelivery).order_by(WebhookDelivery.created_at.desc()).limit(30).all()
+    q = db.query(WebhookDelivery)
     if actor.role != "admin":
-        rows = [r for r in rows if r.tenant_id == actor.org_id]
+        q = q.filter(WebhookDelivery.tenant_id == actor.org_id)
+    rows = q.order_by(WebhookDelivery.created_at.desc()).limit(30).all()
     return [
         {
             "id": r.id,
@@ -3367,10 +3370,10 @@ def list_audit_logs(
     db: Session = Depends(get_db),
     actor: ActorContext = Depends(get_actor_context),
 ):
-    q = db.query(AuditLog).order_by(AuditLog.created_at.desc())
-    rows = q.limit(50).all()
+    q = db.query(AuditLog)
     if actor.role != "admin":
-        rows = [r for r in rows if r.actor_org_id == actor.org_id]
+        q = q.filter(AuditLog.actor_org_id == actor.org_id)
+    rows = q.order_by(AuditLog.created_at.desc()).limit(50).all()
     return [
         {
             "id": r.id,

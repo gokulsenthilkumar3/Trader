@@ -31,6 +31,10 @@ FREIGHT_USD_PER_KG_BY_DEST: dict[str, float] = {
 }
 
 
+# Importers whose customs value leaves out international freight and insurance; everywhere else duty is charged on CIF.
+# US 19 USC 1401a(b)(4)(A) (Puerto Rico is US customs territory), Canada CBSA D13-3-3, Australia ABF, New Zealand Customs, South Africa SARS.
+DUTY_ON_FOB = {"US", "PR", "CA", "AU", "NZ", "ZA"}
+
 # Territories that sit inside another customs area and apply its tariff (customs-union / customs-territory facts).
 CUSTOMS_AREA_OF: dict[str, str] = {
     "PR": "US",  # Puerto Rico is in the US customs territory
@@ -460,7 +464,8 @@ def calculate_landed_cost(db: Session, req: LandedCostRequest) -> LandedCostResp
             f"Preferential {effective_duty_pct}% rate applied under {ag_name}; valid Certificate of Origin is mandatory."
         )
 
-    customs_duty_total = round(cif_total * (effective_duty_pct / 100.0), 2)
+    duty_basis = "FOB" if dest in DUTY_ON_FOB else "CIF"
+    customs_duty_total = round((fob_total if duty_basis == "FOB" else cif_total) * (effective_duty_pct / 100.0), 2)
 
     cbam_total = 0.0
     eu_cbam_countries = {"DE", "FR", "IT", "ES", "NL", "BE", "AT", "PL", "SE"}
@@ -568,7 +573,7 @@ def calculate_landed_cost(db: Session, req: LandedCostRequest) -> LandedCostResp
         ("Export Clearance & Docs", docs_total, req.incoterm in {"FCA", "FOB", "CFR", "CIF", "DAP", "DDP"}, "Customs filing, CoO, bill of lading", "Flat export docs fee", freight_src_id, freight_label),
         ("International Ocean/Air Freight", intl_freight_total, req.incoterm in {"CFR", "CIF", "DAP", "DDP"}, f"{req.freight_mode} ({origin}->{dest})", f"${freight_rate:.2f}/kg ({req.freight_sensitivity_pct:+.0f}% sens.)", intl_src_id, intl_label),
         ("Marine Cargo Insurance", insurance_total, req.incoterm in {"CIF", "DAP", "DDP"}, ins_method, ins_method, "ICC_INSTITUTE_CARGO_CLAUSE", "ICC Marine Cargo Insurance Convention"),
-        (f"Import Customs Duty ({effective_duty_pct}%)", customs_duty_total, req.incoterm == "DDP", ag_name or "MFN tariff on CIF value", f"{effective_duty_pct}% × CIF", tariff_source_id, tariff_source_label),
+        (f"Import Customs Duty ({effective_duty_pct}%)", customs_duty_total, req.incoterm == "DDP", ag_name or f"MFN tariff on {duty_basis} value", f"{effective_duty_pct}% × {duty_basis}", tariff_source_id, tariff_source_label),
         ("EU CBAM Carbon Cost", cbam_total, req.incoterm == "DDP", "2026+ CBAM certificate estimate" if cbam_total > 0 else "Not applicable for HS/market", "Weight(t) × tCO2/t × EUR/t", tariff_source_id, tariff_source_label),
         ("Destination Port & Clearance", dest_clearance_total, req.incoterm in {"DAP", "DDP"}, "Brokerage, THC, local drayage", "1.5% CIF (min $220) or override", freight_src_id, freight_label),
     ]
