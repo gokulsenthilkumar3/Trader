@@ -402,14 +402,14 @@ class CompanyProfile(BaseModel):
     hs_codes: list[str]
     certifications: list[str]
     verification_status: str
-    registry_refs: dict
+    registry_refs: dict | None = None  # this and the next three marked fields: own company and reviewers only
     annual_capacity_units: int
     estimated_annual_demand_usd: float
-    purchasing_contact: str
-    sanctions_status: str
+    purchasing_contact: str | None = None  # restricted
+    sanctions_status: str | None = None  # restricted
     moq_units: int
     lead_time_days: int
-    risk_score: float
+    risk_score: float | None = None  # restricted
     dpdp_consent_verified: bool
     data_provenance: str
     last_updated: str

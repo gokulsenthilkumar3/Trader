@@ -3,6 +3,7 @@ from contextlib import asynccontextmanager
 from datetime import timedelta
 import json
 import logging
+from pathlib import Path
 import time
 import uuid
 
@@ -10,7 +11,7 @@ from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.responses import PlainTextResponse
-from sqlalchemy import func, text
+from sqlalchemy import Engine, func, inspect, text
 from sqlalchemy.orm import Session
 
 from app.api.v1.routes import router as v1_router
@@ -70,11 +71,29 @@ async def _background_alert_worker() -> None:
         await asyncio.sleep(min(interval.total_seconds(), 300))  # wake often, but each rule is only due once per interval
 
 
+def prepare_schema(bind: Engine) -> None:
+    """Create the tables of an empty database and record them as up to date, so a later `alembic upgrade head` still works.
+
+    A database that already has a migration version is left to the migrations.
+    """
+    from alembic.migration import MigrationContext
+    from alembic.script import ScriptDirectory
+
+    tables = set(inspect(bind).get_table_names())
+    if "alembic_version" in tables:
+        return
+    Base.metadata.create_all(bind=bind)
+    if not tables:
+        script = ScriptDirectory(str(Path(__file__).resolve().parents[1] / "alembic"))
+        with bind.begin() as connection:
+            MigrationContext.configure(connection).stamp(script, "heads")
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     """Ensure schema tables exist on startup using only live database records."""
     settings.assert_auth_config_safe()
-    Base.metadata.create_all(bind=engine)
+    prepare_schema(engine)
     tasks = [asyncio.create_task(_background_prefetch_worker())]
     if settings.alert_check_minutes > 0:
         tasks.append(asyncio.create_task(_background_alert_worker()))

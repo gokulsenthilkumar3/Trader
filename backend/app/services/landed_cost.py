@@ -9,6 +9,7 @@ from app.schemas.trade import (
     LandedCostResponse,
 )
 from app.services.external_data import format_source_label, get_fx_multiplier, get_fx_timestamp, request_memo
+from app.services.wits import EU27
 
 FREIGHT_USD_PER_KG_BY_DEST: dict[str, float] = {
     "AE": 0.22,
@@ -468,8 +469,7 @@ def calculate_landed_cost(db: Session, req: LandedCostRequest) -> LandedCostResp
     customs_duty_total = round((fob_total if duty_basis == "FOB" else cif_total) * (effective_duty_pct / 100.0), 2)
 
     cbam_total = 0.0
-    eu_cbam_countries = {"DE", "FR", "IT", "ES", "NL", "BE", "AT", "PL", "SE"}
-    if hs and hs.cbam_covered and dest in eu_cbam_countries:
+    if hs and hs.cbam_covered and dest in EU27:
         tonnes = total_weight_kg / 1000.0
         intensity = (
             req.verified_emissions_tco2_per_ton
@@ -479,6 +479,9 @@ def calculate_landed_cost(db: Session, req: LandedCostRequest) -> LandedCostResp
         eur_fx = get_fx_multiplier(db, "EUR") or 0.926
         usd_per_eur = 1.0 / eur_fx if eur_fx > 0 else 1.08
         cbam_total = round(tonnes * intensity * req.cbam_carbon_price_eur_per_ton * usd_per_eur, 2)
+        warnings.append(
+            "CBAM does not apply to an importer whose covered goods stay at or below 50 tonnes a year in total; if that is your buyer, leave this cost out."
+        )
         if req.verified_emissions_tco2_per_ton is None:
             warnings.append(
                 f"EU CBAM default emissions ({hs.cbam_default_intensity_tco2_per_ton} tCO2e/t) used; verified MRV data can cut carbon cost."
@@ -517,16 +520,25 @@ def calculate_landed_cost(db: Session, req: LandedCostRequest) -> LandedCostResp
             )
 
     # Recoverable import VAT is a cash-flow item, NEVER added into total_landed_cost_usd
-    recoverable_vat_total = round((cif_total + customs_duty_total) * (vat_pct / 100.0), 2)
+    if dest == "CA":  # CBSA: GST on the duty-paid value, which leaves out international freight
+        vat_base, vat_basis = fob_total + customs_duty_total, "FOB + Duty"
+    elif dest == "ZA":  # SARS added tax value: customs value + 10% (not for customs-union origins) + duty
+        uplift = 1.0 if origin in {"BW", "LS", "NA", "SZ"} else 1.1
+        vat_base, vat_basis = fob_total * uplift + customs_duty_total, "FOB + Duty" if uplift == 1.0 else "FOB + 10% + Duty"
+    else:
+        vat_base, vat_basis = cif_total + customs_duty_total, "CIF + Duty"
+    recoverable_vat_total = round(vat_base * (vat_pct / 100.0), 2)
 
     economic_landed_total = round(
         cif_total + customs_duty_total + cbam_total + dest_clearance_total,
         2,
     )
 
+    # Under FCA the seller hands over to the buyer's carrier inland; the rest of the way to the port is the buyer's cost.
+    inland_after_handover = round(inland_total * 0.4, 2) if req.incoterm == "FCA" else 0.0
     incoterm_quote_map = {
         "EXW": product_total + packaging_total,
-        "FCA": product_total + packaging_total + round(inland_total * 0.6, 2) + docs_total,
+        "FCA": fob_total - inland_after_handover,
         "FOB": fob_total,
         "CFR": cfr_total,
         "CIF": cif_total,
@@ -569,7 +581,9 @@ def calculate_landed_cost(db: Session, req: LandedCostRequest) -> LandedCostResp
     raw_items = [
         ("Ex-Works Manufacturing Cost", product_total, True, "Base factory cost", "Factory input", "USER_INPUT", "User parameter"),
         ("Export Packaging", packaging_total, True, "Export-grade crating/palletizing", "3% ExW or override", "TRADEBRIDGE_PACKAGING", "Standard export packaging estimate"),
-        ("Origin Inland Freight", inland_total, req.incoterm in {"FCA", "FOB", "CFR", "CIF", "DAP", "DDP"}, "Factory to origin port/terminal", "$0.08/kg or override", freight_src_id, freight_label),
+        ("Origin Inland Freight", inland_total - inland_after_handover, req.incoterm in {"FCA", "FOB", "CFR", "CIF", "DAP", "DDP"},
+         "Factory to the buyer's carrier (60% of the inland leg)" if inland_after_handover else "Factory to origin port/terminal", "$0.08/kg or override", freight_src_id, freight_label),
+        *([("Inland Freight After FCA Handover", inland_after_handover, False, "Buyer's carrier to origin port/terminal (40% of the inland leg)", "$0.08/kg or override", freight_src_id, freight_label)] if inland_after_handover else []),
         ("Export Clearance & Docs", docs_total, req.incoterm in {"FCA", "FOB", "CFR", "CIF", "DAP", "DDP"}, "Customs filing, CoO, bill of lading", "Flat export docs fee", freight_src_id, freight_label),
         ("International Ocean/Air Freight", intl_freight_total, req.incoterm in {"CFR", "CIF", "DAP", "DDP"}, f"{req.freight_mode} ({origin}->{dest})", f"${freight_rate:.2f}/kg ({req.freight_sensitivity_pct:+.0f}% sens.)", intl_src_id, intl_label),
         ("Marine Cargo Insurance", insurance_total, req.incoterm in {"CIF", "DAP", "DDP"}, ins_method, ins_method, "ICC_INSTITUTE_CARGO_CLAUSE", "ICC Marine Cargo Insurance Convention"),
@@ -606,7 +620,7 @@ def calculate_landed_cost(db: Session, req: LandedCostRequest) -> LandedCostResp
                 amount_display=round(recoverable_vat_total * fx, 2),
                 currency=cur,
                 included_in_incoterm_quote=False,
-                method=f"{vat_pct}% × (CIF + Duty) — Reclaimable border cash flow",
+                method=f"{vat_pct}% × ({vat_basis}) — Reclaimable border cash flow",
                 source_id="COUNTRY_VAT_REGISTRY",
                 source_label=vat_label,
                 as_of=dest_country.last_updated if dest_country else "",

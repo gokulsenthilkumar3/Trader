@@ -1179,7 +1179,7 @@ export function MarketplaceTab() {
                         ))}
                       </div>
                       <div className="mt-3 flex items-center justify-between text-[11.5px] text-[var(--muted)]">
-                        <span className="num">Risk score {c.risk_score} · {c.lead_time_days}d lead</span>
+                        <span className="num">{c.risk_score != null && `Risk score ${c.risk_score} · `}{c.lead_time_days}d lead</span>
                         {c.verification_status !== "verified_kyb" && (
                           <Button size="sm" variant="ghost" onClick={() => verifyCompMutation.mutate(c.id)}>
                             Approve KYB

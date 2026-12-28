@@ -464,7 +464,7 @@ export function OrdersTab() {
                           ? "draft"
                           : docStatus === "draft" || docStatus === "submitted_dgft"
                           ? "ready"
-                          : docStatus === "ready" || docStatus === "issued"
+                          : (docStatus === "ready" || docStatus === "issued") && order.buyer_company_id === activeOrgId // only the buyer can verify
                           ? "verified"
                           : "pending";
                       return (

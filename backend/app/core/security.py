@@ -163,6 +163,20 @@ def get_actor_context(
     )
 
 
+def get_optional_actor(
+    authorization: str | None = Header(default=None),
+    x_user_id: str | None = Header(default=None),
+    x_org_id: str | None = Header(default=None),
+    x_role: str | None = Header(default=None),
+    db: Session = Depends(get_db),
+) -> ActorContext | None:
+    """The signed-in actor, or None on public endpoints that show more to members."""
+    try:
+        return get_actor_context(authorization, x_user_id, x_org_id, x_role, db)
+    except HTTPException:
+        return None
+
+
 def assert_org_access(actor: ActorContext, allowed_org_ids: set[str], action_label: str) -> None:
     """Enforce tenant isolation against BOLA/IDOR unless actor is platform admin."""
     if actor.role == "admin":

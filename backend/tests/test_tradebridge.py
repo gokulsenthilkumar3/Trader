@@ -2490,3 +2490,113 @@ def test_duty_is_charged_on_each_importers_own_customs_value(test_db_engine, mon
     assert cif > fob and duty == 6
     assert items[duty]["total_usd"] == pytest.approx((fob if basis == "FOB" else cif) * 0.10, abs=0.02)
     assert items[duty]["method"].endswith(basis)
+
+
+def _landed(client, dest, **extra):
+    return client.post("/v1/landed-cost", json={"origin_country": "IN", "destination_country": dest, "hs_code": "850152", "quantity": 100,
+                                                "unit_factory_cost_usd": 100, "unit_weight_kg": 10} | extra).json()
+
+
+def test_company_directory_hides_private_details_from_everyone_else(test_db_engine, monkeypatch):
+    from app.core.config import settings
+
+    private = ("registry_refs", "purchasing_contact", "sanctions_status", "risk_score")
+    with TestClient(app) as client:
+        for headers, visible in (({"X-Org-Id": "comp_gb_midlands_eng", "X-Role": "importer"}, {"comp_gb_midlands_eng"}),
+                                 ({"X-Org-Id": "platform_admin", "X-Role": "admin"}, None)):
+            for c in client.get("/v1/companies", headers=headers).json():
+                assert (c["risk_score"] is not None) == (visible is None or c["id"] in visible)
+        monkeypatch.setattr(settings, "auth_mode", "jwt_strict")
+        monkeypatch.setattr(settings, "jwt_secret", "k" * 40)
+        for headers in ({}, {"Authorization": "Bearer broken"}):  # signed out, or an unusable token
+            rows = client.get("/v1/companies", headers=headers).json()
+            assert rows and all(c[k] is None for c in rows for k in private)
+
+
+def test_cbam_is_charged_in_every_eu_country_and_nowhere_else(test_db_engine):
+    from sqlalchemy.orm import sessionmaker
+
+    from app.db.models import HSCode
+    from app.services.wits import EU27
+
+    db = sessionmaker(bind=test_db_engine)()
+    code = db.query(HSCode.code).filter(HSCode.cbam_covered.is_(True)).first()[0]
+    db.close()
+    assert len(EU27) == 27
+    with TestClient(app) as client:
+        for dest in sorted(EU27):
+            r = _landed(client, dest, hs_code=code)
+            assert r["cbam_total_usd"] > 0 and any("50 tonnes" in w for w in r["warnings"]), dest
+        assert _landed(client, "US", hs_code=code)["cbam_total_usd"] == 0
+
+
+def test_every_quote_equals_its_own_included_lines(test_db_engine):
+    with TestClient(app) as client:
+        totals = {}
+        for term in ("EXW", "FCA", "FOB", "CFR", "CIF", "DAP", "DDP"):
+            r = _landed(client, "GB", incoterm=term)
+            included = sum(li["total_usd"] for li in r["line_items"] if li["included_in_incoterm_quote"])
+            assert r["quoted_price_total_usd"] == pytest.approx(included, abs=0.02), term
+            totals[term] = r["quoted_price_total_usd"]
+        assert totals["EXW"] < totals["FCA"] < totals["FOB"]
+
+
+@pytest.mark.parametrize("dest,origin,uplift,with_freight", [("CA", "IN", 1.0, False), ("ZA", "IN", 1.1, False), ("ZA", "NA", 1.0, False), ("AU", "IN", 1.0, True)])
+def test_import_tax_uses_each_countrys_own_base(test_db_engine, dest, origin, uplift, with_freight):
+    with TestClient(app) as client:
+        r = _landed(client, dest, origin_country=origin)
+    li = r["line_items"]
+    base = sum(x["total_usd"] for x in li[:6 if with_freight else 4]) * uplift + li[6]["total_usd"]
+    assert r["recoverable_vat"]["rate_pct"] > 0
+    assert r["recoverable_vat_total_usd"] == pytest.approx(base * r["recoverable_vat"]["rate_pct"] / 100, abs=0.05)
+
+
+def test_a_supplier_cannot_verify_its_own_documents(test_db_engine):
+    body = {"document_name": "packing_list", "status": "verified"}
+    with TestClient(app) as client:
+        def mark(org, role):
+            return client.post("/v1/orders/po_1/documents", headers={"X-Org-Id": org, "X-Role": role}, json=body).status_code
+
+        orders = client.get("/v1/orders", headers={"X-Org-Id": "platform_admin", "X-Role": "admin"}).json()["items"]
+        order = next(o for o in orders if o["id"] == "po_1")
+        assert mark(order["supplier_company_id"], "exporter") == 403
+        assert mark(order["buyer_company_id"], "importer") == 200
+
+
+def test_webhooks_cannot_reach_shared_or_private_addresses():
+    from app.services.webhook_service import validate_webhook_target_url as check
+
+    for host in ("100.100.100.200", "100.64.0.1", "10.0.0.5", "169.254.169.254", "[::ffff:127.0.0.1]", "[fd00::1]"):
+        assert check(f"http://{host}/hook")[0] is False, host
+    assert check("https://8.8.8.8/hook")[0] is True
+
+
+def test_starting_the_app_first_does_not_break_later_migrations(tmp_path):
+    from alembic.migration import MigrationContext
+    from alembic.script import ScriptDirectory
+    from sqlalchemy import create_engine, inspect, text
+
+    from app.main import prepare_schema
+
+    head = ScriptDirectory("alembic").get_current_head()
+
+    def version(engine):
+        with engine.connect() as c:
+            return MigrationContext.configure(c).get_current_revision()
+
+    fresh = create_engine(f"sqlite:///{tmp_path / 'fresh.db'}")
+    prepare_schema(fresh)
+    assert version(fresh) == head and inspect(fresh).has_table("companies")
+    migrated = create_engine(f"sqlite:///{tmp_path / 'old.db'}")
+    with migrated.begin() as c:
+        c.execute(text("CREATE TABLE alembic_version (version_num VARCHAR(32))"))
+        c.execute(text("INSERT INTO alembic_version VALUES ('c1e3a5b7d668')"))
+    prepare_schema(migrated)
+    assert not inspect(migrated).has_table("companies")  # left to `alembic upgrade`
+    legacy = create_engine(f"sqlite:///{tmp_path / 'legacy.db'}")
+    with legacy.begin() as c:
+        c.execute(text("CREATE TABLE companies (id VARCHAR PRIMARY KEY)"))
+    prepare_schema(legacy)
+    assert version(legacy) is None  # its real version is unknown, so it is not guessed
+    for engine in (fresh, migrated, legacy):
+        engine.dispose()
