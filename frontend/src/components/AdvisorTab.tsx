@@ -16,6 +16,11 @@ import {
 import { api } from "@/lib/api";
 import { BookOpen, Send, Sparkles } from "lucide-react";
 
+/** The advisor marks key figures as **bold**; show them that way instead of printing the marks. */
+function withBold(text: string): React.ReactNode[] {
+  return text.split(/\*\*(.+?)\*\*/g).map((part, i) => (i % 2 ? <strong key={i}>{part}</strong> : part));
+}
+
 export function AdvisorTab() {
   const { hsCode, originCountry, perspective, actorOrg } = useWorkspace();
   const [question, setQuestion] = useState("");
@@ -153,7 +158,7 @@ export function AdvisorTab() {
                   </Badge>
                 </div>
                 <div className="whitespace-pre-line text-[13.5px] leading-6 text-[var(--ink)]">
-                  {askMutation.data.answer}
+                  {withBold(askMutation.data.answer)}
                 </div>
               </div>
 
