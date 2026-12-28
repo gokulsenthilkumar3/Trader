@@ -2388,3 +2388,105 @@ def test_uk_trade_remedy_scan_is_loaded_and_flagged_for_gb_only(test_db_engine):
     db.query(TradeRemedy).delete()
     db.commit()
     db.close()
+
+
+def test_registering_a_company_never_verifies_it(test_db_engine):
+    with TestClient(app) as client:
+        r = client.post("/v1/companies", headers={"X-Org-Id": "someone", "X-Role": "exporter"},
+                        json={"name": "Typed A Number Ltd", "country_iso2": "IN", "iec_or_reg_id": "x", "gstin_or_tax_id": "y"})
+        assert r.status_code == 200 and r.json()["verification_status"] == "pending_kyb"
+
+
+@pytest.mark.parametrize("change", [
+    {"verification_status": "kyb_revoked"}, {"sanctions_status": "review"}, {"kyb_valid_until": datetime(2020, 1, 1, tzinfo=timezone.utc)}])
+def test_a_supplier_blocked_after_quoting_cannot_be_awarded_the_order(test_db_engine, change):
+    from sqlalchemy.orm import sessionmaker
+
+    from app.db.models import Company, RFQ
+
+    buyer, supplier = {"X-Org-Id": "comp_gb_midlands_eng", "X-Role": "importer"}, {"X-Org-Id": "comp_de_rhein_ind", "X-Role": "exporter"}
+    db = sessionmaker(bind=test_db_engine)()
+    company = db.get(Company, "comp_de_rhein_ind")
+    before = {k: getattr(company, k) for k in ("verification_status", "sanctions_status", "kyb_valid_until", "data_provenance")}
+    company.data_provenance = db.get(Company, "comp_gb_midlands_eng").data_provenance
+    db.commit()
+    try:
+        with TestClient(app) as client:
+            rfq = client.post("/v1/rfqs", headers=buyer, json={"buyer_company_id": "comp_gb_midlands_eng", "hs_code": "850152", "title": "Motors",
+                                                               "destination_iso2": "GB", "quantity": 5, "target_unit_price_usd": 100}).json()["id"]
+            quote = client.post("/v1/quotes", headers=supplier, json={"rfq_id": rfq, "supplier_company_id": "comp_de_rhein_ind",
+                                                                      "quoted_unit_price_usd": 100, "lead_time_days": 10}).json()["id"]
+            for k, v in change.items():
+                setattr(company, k, v)
+            db.commit()
+            assert client.post(f"/v1/quotes/{quote}/accept", headers=buyer, json={}).status_code == 422
+            db.expire_all()
+            assert db.get(RFQ, rfq).status == "open"  # nothing was awarded
+            for k in change:
+                setattr(company, k, before[k])
+            db.commit()
+            assert client.post(f"/v1/quotes/{quote}/accept", headers=buyer, json={}).status_code == 200
+    finally:
+        for k, v in before.items():
+            setattr(company, k, v)
+        db.commit()
+        db.close()
+
+
+def test_a_busy_organization_does_not_push_others_out_of_their_own_lists(test_db_engine):
+    from datetime import timedelta
+
+    from sqlalchemy.orm import sessionmaker
+
+    from app.db.models import AuditLog, DocumentVault, IntegrationSetting, WebhookDelivery
+
+    now = datetime.now(timezone.utc)
+
+    def rows(org, i, when):
+        return [
+            DocumentVault(id=f"busy_d_{org}{i}", tenant_id=org, resource_type="general", resource_id="r", doc_category="x", filename="a.pdf",
+                          content_type="application/pdf", size_bytes=1, sha256_hex="0", storage_backend="local", storage_key="k",
+                          uploaded_by_user_id="u", created_at=when),
+            AuditLog(id=f"busy_a_{org}{i}", actor_user_id="u", actor_org_id=org, actor_role="exporter", action="X", resource_type="x",
+                     resource_id="x", details={}, created_at=when),
+            WebhookDelivery(id=f"busy_w_{org}{i}", integration_id=f"busy_i_{org}", tenant_id=org, event_type="x", target_url="", payload_json={},
+                            signature_header="", delivery_status="dry_run", http_status=0, response_snippet="", created_at=when)]
+
+    db = sessionmaker(bind=test_db_engine)()
+    try:
+        for org in ("busy_quiet", "busy_loud"):
+            db.add(IntegrationSetting(id=f"busy_i_{org}", tenant_id=org, kind="webhook", name="n", target="", schedule_cron="", secret_prefix="",
+                                      enabled=True, config_json={}))
+        db.commit()
+        db.add_all(rows("busy_quiet", 0, now - timedelta(days=1)))
+        for i in range(210):
+            db.add_all(rows("busy_loud", i, now + timedelta(days=1)))
+        db.commit()
+        with TestClient(app) as client:
+            for path, expected in (("/v1/documents", "busy_d_busy_quiet0"), ("/v1/audit-logs", "busy_a_busy_quiet0"),
+                                   ("/v1/integrations/deliveries", "busy_w_busy_quiet0")):
+                got = client.get(path, headers={"X-Org-Id": "busy_quiet", "X-Role": "exporter"}).json()
+                assert [r["id"] for r in got] == [expected], path
+    finally:
+        for model in (DocumentVault, AuditLog, WebhookDelivery, IntegrationSetting):
+            db.query(model).filter(model.id.like("busy_%")).delete(synchronize_session=False)
+        db.commit()
+        db.close()
+
+
+@pytest.mark.parametrize("dest,basis", [("US", "FOB"), ("CA", "FOB"), ("AU", "FOB"), ("NZ", "FOB"), ("ZA", "FOB"), ("DE", "CIF"), ("GB", "CIF")])
+def test_duty_is_charged_on_each_importers_own_customs_value(test_db_engine, monkeypatch, dest, basis):
+    from app.services import landed_cost
+
+    real = landed_cost.resolve_effective_tariff_with_meta
+    monkeypatch.setattr(landed_cost, "resolve_effective_tariff_with_meta", lambda *a: (10.0, 10.0, *real(*a)[2:]))
+    with TestClient(app) as client:
+        items = client.post("/v1/landed-cost", json={"origin_country": "IN", "destination_country": dest, "hs_code": "850152", "quantity": 100,
+                                                     "unit_factory_cost_usd": 100, "unit_weight_kg": 10}).json()["line_items"]
+    names = [li["component"] for li in items]
+    duty = next(i for i, n in enumerate(names) if "Customs Duty" in n)
+    fob = sum(li["total_usd"] for li in items[:4])  # goods, packaging, inland freight, export documents
+    cif = fob + sum(li["total_usd"] for li in items[4:6])  # plus international freight and insurance
+    assert cif > fob and duty == 6
+    assert items[duty]["total_usd"] == pytest.approx((fob if basis == "FOB" else cif) * 0.10, abs=0.02)
+    assert items[duty]["method"].endswith(basis)
