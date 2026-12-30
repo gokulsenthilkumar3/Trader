@@ -512,5 +512,26 @@ def test_plan_follows_signed_events_in_order_and_sets_limits(client, Session, ou
         assert db.get(OrgSubscription, org).stripe_subscription_id == "sub_2"
 
 
+def test_cancellation_and_old_subscriptions_are_handled_when_prices_change(client, Session, outsider, stripe):
+    org = outsider["X-Org-Id"]
+    ev = lambda kind, created, status="active", sub="sub_1", price="price_s": {"id": "evt", "type": f"customer.subscription.{kind}", "created": created, "data": {"object": {
+        "id": sub, "status": status, "customer": "cus_1", "metadata": {"org_id": org}, "items": {"data": [{"price": {"id": price}}]}}}}
+    plan = lambda: client.get("/v1/billing", headers=outsider).json()["plan"]
+    with Session() as db:  # the fixture's organization may already have a plan from another test
+        db.query(OrgSubscription).filter(OrgSubscription.org_id == org).delete()
+        db.commit()
+    assert _event(client, ev("created", 100, price="price_unknown")).json() == {"applied": False}  # nothing known to grant
+    _event(client, ev("created", 200))
+    # Another subscription failing or ending must not take away the one that is paid for.
+    assert _event(client, ev("updated", 300, status="incomplete_expired", sub="sub_0")).json() == {"applied": False}
+    assert plan() == "starter"
+    # The plan's price was replaced in the settings: the old price id is no longer listed, but ending it must still count.
+    assert _event(client, ev("updated", 400, price="price_old")).json() == {"applied": True} and plan() == "starter"
+    assert _event(client, ev("deleted", 500, price="price_old")).json() == {"applied": True}
+    assert plan() == "free"
+    _event(client, ev("created", 600, sub="sub_2"))  # subscribing again works
+    assert plan() == "starter"
+
+
 def test_only_the_owner_can_start_checkout(client, stripe):
     assert client.post("/v1/billing/checkout", headers=SELLER, json={"plan": "starter"}).status_code == 403
