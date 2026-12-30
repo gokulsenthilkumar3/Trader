@@ -35,7 +35,8 @@ def validate_webhook_target_url(target_url: str) -> tuple[bool, str]:
                 ip_str = info[4][0].split("%")[0]
                 ip_obj = ipaddress.ip_address(ip_str)
                 if (
-                    ip_obj.is_private
+                    not ip_obj.is_global  # also covers shared address space (100.64.0.0/10), where some clouds keep instance metadata
+                    or ip_obj.is_private
                     or ip_obj.is_loopback
                     or ip_obj.is_link_local
                     or ip_obj.is_reserved

@@ -276,10 +276,11 @@ def test_digests_go_only_to_the_team_and_send_once_per_run(client, Session, monk
 def test_webhooks_retry_then_give_up_and_are_verifiable(client, Session, order_id, monkeypatch):
     from app.services import webhook_service as wh
 
-    hook = client.post("/v1/integrations", headers=BUYER, json={"kind": "webhook", "name": "ERP", "target": "https://erp.example/hook"}).json()
+    monkeypatch.setattr(wh, "validate_webhook_target_url", lambda _u: (True, "ok"))
+    target = f"https://erp.example/{order_id}"  # other tests leave webhooks behind, so only calls to this one count
+    hook = client.post("/v1/integrations", headers=BUYER, json={"kind": "webhook", "name": "ERP", "target": target}).json()
     client.put(f"/v1/orders/{order_id}/shipment", headers=SELLER, json={"carrier": "DHL"})
     monkeypatch.setattr(settings, "enable_live_external_fetch", True)
-    monkeypatch.setattr(wh, "validate_webhook_target_url", lambda _u: (True, "ok"))
     calls, status = [], {"code": 500}
 
     class Resp:
@@ -289,7 +290,7 @@ def test_webhooks_retry_then_give_up_and_are_verifiable(client, Session, order_i
         def status_code(self):
             return status["code"]
 
-    monkeypatch.setattr(wh.httpx, "post", lambda url, content, timeout, headers: calls.append((content, headers)) or Resp())
+    monkeypatch.setattr(wh.httpx, "post", lambda url, content, timeout, headers: (url == target and calls.append((content, headers))) or Resp())
 
     def row(db):
         return db.query(WebhookDelivery).filter(WebhookDelivery.integration_id == hook["id"]).one()
@@ -383,14 +384,34 @@ def test_additional_duty_is_added_once_and_labelled(client):
     assert sum(li["total_usd"] for li in b["line_items"]) == pytest.approx(b["total_landed_cost_usd"], abs=0.1)
 
 
-def test_seasonality_shows_only_complete_measured_years(client, Session):
+@pytest.mark.parametrize("destination, basis", [("CA", "FOB"), ("ZA", "FOB"), ("DE", "CIF")])
+def test_additional_duty_uses_the_countrys_duty_value_and_is_taxed(client, destination, basis):
+    base = {"origin_country": "IN", "destination_country": destination, "hs_code": "850152", "quantity": 100, "unit_factory_cost_usd": 100, "incoterm": "DDP"}
+    a, b = client.post("/v1/landed-cost", json=base).json(), client.post("/v1/landed-cost", json=base | {"additional_duty_pct": 25}).json()
+    lines = {li["component"]: li["total_usd"] for li in b["line_items"]}
+    extra = lines["Additional Duty (25%)"]
+    before_duty = sum(li["total_usd"] for li in b["line_items"][: [li["component"].startswith("Import Customs Duty") for li in b["line_items"]].index(True)])
+    value = before_duty - (lines["International Ocean/Air Freight"] + lines["Marine Cargo Insurance"] if basis == "FOB" else 0)
+    assert extra == pytest.approx(value * 0.25, abs=0.05)
+    assert b["recoverable_vat_total_usd"] - a["recoverable_vat_total_usd"] == pytest.approx(extra * b["recoverable_vat"]["rate_pct"] / 100, abs=0.05)
+
+
+def test_seasonality_shows_only_complete_measured_years(client, Session, monkeypatch):
+    from app.services import seasonality
+
     report = lambda: client.get("/v1/reports/overview?hs_code=850152&origin=IN").json()
     assert report()["seasonality_heatmap"] == []
-    with Session() as db:
+
+    def fake_fetch(db, _hs, _markets, year):
+        if year != date.today().year - 2:
+            raise RuntimeError("the newest year is not available")
         db.add_all([MonthlyImport(reporter_iso2="DE", hs_code="850152", period=f"2024{m:02d}", value_usd=200 if m <= 3 else 100) for m in range(1, 13)])
         db.add_all([MonthlyImport(reporter_iso2="GB", hs_code="850152", period=f"2024{m:02d}", value_usd=100) for m in range(1, 12)])  # one month missing
         db.commit()
+
+    monkeypatch.setattr(seasonality, "fetch_year", fake_fetch)
     try:
+        seasonality.refresh_in_background(Session, "850152", ["DE", "GB"])  # must also drop the cached empty report
         rows = report()["seasonality_heatmap"]
         assert {r["iso2"] for r in rows} == {"DE"}
         assert [r["index_pct"] for r in rows] == [160, 80, 80, 80] and rows[0]["year"] == "2024"

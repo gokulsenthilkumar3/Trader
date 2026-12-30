@@ -10,6 +10,7 @@ from sqlalchemy import delete
 from sqlalchemy.orm import Session
 
 from app.db.models import Country, MonthlyImport
+from app.services.cache_service import cache_service
 from app.services.external_data import comtrade_code
 
 logger = logging.getLogger("tradebridge.seasonality")
@@ -68,3 +69,5 @@ def refresh_in_background(session_factory, hs_code: str, iso2_list: list[str]) -
                 fetch_year(db, hs_code, iso2_list, year)
     except Exception:
         logger.exception("Could not load monthly imports for HS %s", hs_code)
+    finally:  # one year may have loaded before a failure; cached reports would hide it
+        cache_service.invalidate_prefix("rep:")

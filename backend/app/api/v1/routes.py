@@ -22,6 +22,7 @@ from app.core.security import (
     send_email,
     login_throttle,
     get_actor_context,
+    get_optional_actor,
     hash_password,
     verify_password,
     write_audit_log,
@@ -150,6 +151,7 @@ from app.services.storage_service import (
     validate_upload_file,
     verify_signed_download_params,
 )
+from app.services.wits import EU27
 from app.services.webhook_service import dispatch_webhook_event, validate_webhook_target_url
 
 router = APIRouter()
@@ -1493,7 +1495,7 @@ def compare_tariffs(
         )
         imp = country_map.get(t.importer_iso2)
         ag = ag_map.get(t.agreement_id) if t.agreement_id else None
-        is_eu_cbam = bool(hs and hs.cbam_covered and t.importer_iso2 in {"DE", "FR", "IT", "ES", "NL", "BE"})
+        is_eu_cbam = bool(hs and hs.cbam_covered and t.importer_iso2 in EU27)
         items.append(
             TariffComparisonItem(
                 exporter_iso2=t.exporter_iso2,
@@ -1559,7 +1561,7 @@ def compare_tariffs(
                 agreement_id=None, agreement_name=ag_name, agreement_status=ag_status, effective_from=str(m.year),
                 eligibility_status=elig, rule_of_origin="", required_certificates=[], ntm_requirements=[],
                 quota_note="Tariff-rate quotas and specific duties are not reflected in the HS6 average",
-                cbam_covered=bool(hs and hs.cbam_covered and m.importer_iso2 in {"DE", "FR", "IT", "ES", "NL", "BE"}),
+                cbam_covered=bool(hs and hs.cbam_covered and m.importer_iso2 in EU27),
                 data_status="official", source=m.source_id,
                 source_label=f"World Bank WITS/TRAINS applied tariff, HS6 simple average ({m.year}); range {m.min_pct}-{m.max_pct}%",
                 retrieved_at=m.retrieved_at,
@@ -1723,11 +1725,26 @@ def create_marketplace_listing(
     return {"id": listing.id, "status": listing.status}
 
 
+def _company_profile(c: Company, private: bool) -> CompanyProfile:
+    """Tax and registration numbers, contacts, sanctions status and risk score are for the company itself and reviewers only."""
+    return CompanyProfile(
+        id=c.id, name=c.name, country_iso2=c.country_iso2, role=c.role,
+        business_type=c.business_type, hs_codes=c.hs_codes or [],
+        certifications=c.certifications or [], verification_status=c.verification_status,
+        annual_capacity_units=c.annual_capacity_units, estimated_annual_demand_usd=c.estimated_annual_demand_usd,
+        moq_units=c.moq_units, lead_time_days=c.lead_time_days,
+        dpdp_consent_verified=c.dpdp_consent_verified, data_provenance=c.data_provenance, last_updated=c.last_updated,
+        **({"registry_refs": c.registry_refs or {}, "purchasing_contact": c.purchasing_contact,
+            "sanctions_status": c.sanctions_status, "risk_score": c.risk_score} if private else {}),
+    )
+
+
 @router.get("/companies", response_model=list[CompanyProfile], tags=["Buyer & Seller"])
 def list_companies(
     role: str | None = Query(default=None),
     hs_code: str | None = Query(default=None),
     db: Session = Depends(get_db),
+    actor: ActorContext | None = Depends(get_optional_actor),
 ):
     q = db.query(Company)
     if role:
@@ -1735,20 +1752,7 @@ def list_companies(
     rows = q.all()
     if hs_code:
         rows = [c for c in rows if hs_code in (c.hs_codes or [])]
-    return [
-        CompanyProfile(
-            id=c.id, name=c.name, country_iso2=c.country_iso2, role=c.role,
-            business_type=c.business_type, hs_codes=c.hs_codes or [],
-            certifications=c.certifications or [], verification_status=c.verification_status,
-            registry_refs=c.registry_refs or {}, annual_capacity_units=c.annual_capacity_units,
-            estimated_annual_demand_usd=c.estimated_annual_demand_usd,
-            purchasing_contact=c.purchasing_contact, sanctions_status=c.sanctions_status,
-            moq_units=c.moq_units, lead_time_days=c.lead_time_days, risk_score=c.risk_score,
-            dpdp_consent_verified=c.dpdp_consent_verified, data_provenance=c.data_provenance,
-            last_updated=c.last_updated,
-        )
-        for c in rows
-    ]
+    return [_company_profile(c, private=bool(actor and (actor.role == "admin" or actor.org_id in {c.id, c.tenant_id}))) for c in rows]
 
 
 @router.post("/companies", response_model=CompanyProfile, tags=["Buyer & Seller"])
@@ -1766,7 +1770,6 @@ def register_company(
     elif req.iec_or_reg_id:
         reg_refs["registry_id"] = req.iec_or_reg_id
 
-    verified = bool(req.iec_or_reg_id and req.dpdp_consent_verified)
     comp_id = f"comp_{req.country_iso2.lower()}_{uuid.uuid4().hex[:6]}"
     comp = Company(
         id=comp_id,
@@ -1777,12 +1780,12 @@ def register_company(
         business_type=req.business_type,
         hs_codes=req.hs_codes,
         certifications=req.certifications,
-        verification_status="verified_kyb" if verified else "pending_kyb",
+        verification_status="pending_kyb",  # a typed-in registration number proves nothing; only a reviewer can verify
         registry_refs=reg_refs,
         annual_capacity_units=req.annual_capacity_units,
         moq_units=req.moq_units,
         lead_time_days=req.lead_time_days,
-        risk_score=14.0 if verified else 35.0,
+        risk_score=35.0,
         dpdp_consent_verified=req.dpdp_consent_verified,
         data_provenance="OPTED_IN_SELF_REGISTRATION",
         last_updated=datetime.now(timezone.utc).strftime("%Y-%m-%d"),
@@ -1791,17 +1794,7 @@ def register_company(
     write_audit_log(db, actor, "REGISTER_COMPANY", "company", comp.id, {"role": comp.role})
     db.commit()
     db.refresh(comp)
-    return CompanyProfile(
-        id=comp.id, name=comp.name, country_iso2=comp.country_iso2, role=comp.role,
-        business_type=comp.business_type, hs_codes=comp.hs_codes or [],
-        certifications=comp.certifications or [], verification_status=comp.verification_status,
-        registry_refs=comp.registry_refs or {}, annual_capacity_units=comp.annual_capacity_units,
-        estimated_annual_demand_usd=comp.estimated_annual_demand_usd,
-        purchasing_contact=comp.purchasing_contact, sanctions_status=comp.sanctions_status,
-        moq_units=comp.moq_units, lead_time_days=comp.lead_time_days, risk_score=comp.risk_score,
-        dpdp_consent_verified=comp.dpdp_consent_verified, data_provenance=comp.data_provenance,
-        last_updated=comp.last_updated,
-    )
+    return _company_profile(comp, private=True)  # the caller's own input
 
 
 KYB_DOC_CATEGORIES = ("kyb_registration", "kyb_tax_id", "kyb_address_proof", "kyb_director_id", "kyb_other")
@@ -2008,6 +2001,17 @@ def assert_no_demo_mix(a: Company | None, b: Company | None) -> None:
         )
 
 
+def require_supplier_can_trade(supplier: Company | None) -> None:
+    """The supplier must be able to trade at the moment an order is placed, not only when it quoted."""
+    if not supplier:
+        raise HTTPException(status_code=404, detail="Supplier company not found")
+    if supplier.verification_status != "verified_kyb" or kyb_expired(supplier):
+        raise HTTPException(status_code=422, detail="The supplier has not completed (or has let lapse) business verification (KYB).")
+    screen_destination(supplier.country_iso2)
+    if supplier.sanctions_status not in (None, "clear"):
+        raise HTTPException(status_code=422, detail=f"The supplier's sanctions screening status is '{supplier.sanctions_status}'.")
+
+
 def require_verified_org(company: Company, actor: ActorContext, action: str) -> None:
     """Unverified (pending_kyb) organizations may browse and draft but not transact."""
     if actor.role == "admin":
@@ -2195,7 +2199,9 @@ async def accept_quotation_and_issue_po(
     if buyer_co:
         require_verified_org(buyer_co, actor, "award a quotation")
     screen_destination(rfq.destination_iso2)  # sanctions may have changed since the RFQ was published
-    assert_no_demo_mix(buyer_co, db.query(Company).filter(Company.id == quote.supplier_company_id).first())
+    supplier_co = db.query(Company).filter(Company.id == quote.supplier_company_id).first()
+    assert_no_demo_mix(buyer_co, supplier_co)
+    require_supplier_can_trade(supplier_co)  # it may have been revoked, expired or flagged since it quoted
     require_owner_for_large_value(db, actor, rfq.quantity * quote.quoted_unit_price_usd, "Awarding this quotation")
 
     other_quotes = db.query(Quotation).filter(Quotation.rfq_id == rfq.id).all()
@@ -2377,11 +2383,7 @@ def create_trade_order(
     require_verified_org(buyer_co, actor, "issue a purchase order")
     assert_no_demo_mix(buyer_co, supplier_co)
     require_owner_for_large_value(db, actor, req.quantity * req.agreed_unit_price_usd, "This purchase order")
-    if supplier_co.verification_status != "verified_kyb" or kyb_expired(supplier_co):
-        raise HTTPException(status_code=422, detail="The supplier has not completed (or has let lapse) business verification (KYB).")
-    screen_destination(supplier_co.country_iso2)
-    if supplier_co.sanctions_status not in (None, "clear"):
-        raise HTTPException(status_code=422, detail=f"The supplier's sanctions screening status is '{supplier_co.sanctions_status}'.")
+    require_supplier_can_trade(supplier_co)
     if not db.query(Country).filter(Country.iso2 == req.destination_iso2.upper()).first():
         raise HTTPException(status_code=422, detail=f"Unknown destination country '{req.destination_iso2}'")
     if not db.query(HSCode).filter(HSCode.code == req.hs_code).first():
@@ -2574,6 +2576,8 @@ def update_order_document_checklist(
         {order.buyer_company_id, order.supplier_company_id, order.tenant_id},
         "update documents on another organization's order",
     )
+    if req.status == "verified" and actor.role != "admin" and actor.org_id not in {order.buyer_company_id, order.tenant_id}:
+        raise HTTPException(status_code=403, detail="Only the buyer or a reviewer can mark a document as verified.")
     docs = dict(order.documents_checklist or {})
     docs[req.document_name] = req.status
     order.documents_checklist = docs
@@ -3416,10 +3420,10 @@ def list_audit_logs(
     db: Session = Depends(get_db),
     actor: ActorContext = Depends(get_actor_context),
 ):
-    q = db.query(AuditLog).order_by(AuditLog.created_at.desc())
-    rows = q.limit(50).all()
+    q = db.query(AuditLog)
     if actor.role != "admin":
-        rows = [r for r in rows if r.actor_org_id == actor.org_id]
+        q = q.filter(AuditLog.actor_org_id == actor.org_id)
+    rows = q.order_by(AuditLog.created_at.desc()).limit(50).all()
     return [
         {
             "id": r.id,

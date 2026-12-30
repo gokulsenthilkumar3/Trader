@@ -7,7 +7,7 @@ services:
       POSTGRES_PASSWORD: tradebridge_dev_password
       POSTGRES_DB: tradebridge
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql
     healthcheck:
@@ -20,7 +20,7 @@ services:
     image: redis:7-alpine
     container_name: tradebridge-redis
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -40,12 +40,12 @@ services:
     environment:
       TRADEBRIDGE_DATABASE_URL: postgresql+psycopg://tradebridge:tradebridge_dev_password@postgres:5432/tradebridge
       TRADEBRIDGE_REDIS_URL: redis://redis:6379/0
-      TRADEBRIDGE_AUTH_MODE: demo_headers
+      TRADEBRIDGE_AUTH_MODE: demo_headers  # anyone can act as any role: keep the ports on 127.0.0.1, use jwt_strict on a server
       TRADEBRIDGE_JWT_SECRET: change-me-in-production-tradebridge-secret
       TRADEBRIDGE_ENABLE_LIVE_EXTERNAL_FETCH: "true"
       TRADEBRIDGE_CORS_ORIGINS: '["http://localhost:3000","http://localhost:3001","http://127.0.0.1:3000","http://127.0.0.1:3001"]'
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
 
   frontend:
     profiles: ["app"]
@@ -57,7 +57,7 @@ services:
     environment:
       TRADEBRIDGE_BACKEND_URL: http://api:8000
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
 
   worker:
     profiles: ["app"]

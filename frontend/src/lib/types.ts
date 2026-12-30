@@ -453,14 +453,14 @@ export interface CompanyProfile {
   hs_codes: string[];
   certifications: string[];
   verification_status: string;
-  registry_refs: Record<string, unknown>;
+  registry_refs: Record<string, unknown> | null;
   annual_capacity_units: number;
   estimated_annual_demand_usd: number;
-  purchasing_contact: string;
-  sanctions_status: string;
+  purchasing_contact: string | null;
+  sanctions_status: string | null;
   moq_units: number;
   lead_time_days: number;
-  risk_score: number;
+  risk_score: number | null;
   dpdp_consent_verified: boolean;
   data_provenance: string;
   last_updated: string;

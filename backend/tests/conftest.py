@@ -75,6 +75,8 @@ def test_db_engine():
 @pytest.fixture(autouse=True)
 def _reset_rate_limiter():
     from app.main import rate_limiter
+    from app.services.job_queue import invalidate_trade_caches
 
     rate_limiter._hits.clear()
+    invalidate_trade_caches()  # a response cached by one test must not answer another
     yield
