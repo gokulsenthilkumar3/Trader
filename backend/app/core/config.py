@@ -28,6 +28,7 @@ class Settings(BaseSettings):
     owner_approval_usd: float = 50_000.0  # orders/awards at or above this need the organization owner
     session_max_age_sec: int = 12 * 3600  # refresh cannot extend a login beyond this; the user must sign in again
     alert_check_minutes: int = 60  # how often the API re-checks alert rules in the background; 0 turns it off
+    background_delivery: bool = True  # send queued webhooks and scheduled digests from this process
     redis_url: str = "redis://localhost:6379/0"
     cache_ttl_seconds: int = 300
     document_storage_backend: str = "local"  # local | s3
@@ -38,6 +39,11 @@ class Settings(BaseSettings):
     s3_endpoint_url: str = ""
     allow_local_webhook_targets: bool = False
 
+    # Paid plans are off, and no limits apply, until a Stripe key is set.
+    stripe_secret_key: str = ""
+    stripe_webhook_secret: str = ""
+    stripe_prices: dict[str, str] = {}  # plan -> Stripe price id, e.g. {"starter": "price_123"}
+
     un_comtrade_subscription_key: str | None = None
     wto_api_key: str | None = None
     enable_live_external_fetch: bool = True
@@ -47,7 +53,13 @@ class Settings(BaseSettings):
 
 
     def assert_auth_config_safe(self) -> None:
-        """Refuse to boot in strict mode with a missing/default/short signing secret."""
+        """Refuse to boot with settings that would silently misbehave."""
+        if self.document_storage_backend not in ("local", "s3"):
+            raise RuntimeError("TRADEBRIDGE_DOCUMENT_STORAGE_BACKEND must be 'local' or 's3'.")
+        if self.document_storage_backend == "s3" and not self.s3_bucket:
+            raise RuntimeError("TRADEBRIDGE_S3_BUCKET must be set when documents are stored in S3.")
+        if self.stripe_secret_key and not (self.stripe_webhook_secret and self.stripe_prices):
+            raise RuntimeError("Billing needs TRADEBRIDGE_STRIPE_WEBHOOK_SECRET and TRADEBRIDGE_STRIPE_PRICES as well as the secret key.")
         if self.auth_mode != "jwt_strict":
             return
         if self.jwt_secret == "tradebridge-dev-secret-change-in-production" or len(self.jwt_secret) < 32:

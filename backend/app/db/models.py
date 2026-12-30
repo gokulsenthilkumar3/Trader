@@ -1,5 +1,5 @@
 from datetime import datetime, timezone
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Index, Integer, JSON, String, Text
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Index, Integer, JSON, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.database import Base
@@ -586,6 +586,105 @@ class IntegrationSetting(Base):
     config_json: Mapped[dict] = mapped_column(JSON, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     last_triggered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    key_hash: Mapped[str | None] = mapped_column(String(64), index=True, nullable=True)  # api_key only: SHA-256 of the whole key
+    next_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)  # scheduled_report only
+    last_result: Mapped[str] = mapped_column(String(200), default="", server_default="")
+
+
+class MessageThread(Base):
+    """One conversation between a buyer and a supplier about an RFQ or an order."""
+
+    __tablename__ = "message_threads"
+    __table_args__ = (UniqueConstraint("context_type", "context_id", "supplier_company_id", name="uq_message_thread"),)
+
+    id: Mapped[str] = mapped_column(String(48), primary_key=True)
+    context_type: Mapped[str] = mapped_column(String(8), nullable=False)  # rfq | order
+    context_id: Mapped[str] = mapped_column(String(48), index=True, nullable=False)
+    buyer_company_id: Mapped[str] = mapped_column(ForeignKey("companies.id"), index=True)
+    supplier_company_id: Mapped[str] = mapped_column(ForeignKey("companies.id"), index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    last_message_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+    buyer_read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    supplier_read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class Message(Base):
+    __tablename__ = "messages"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    thread_id: Mapped[str] = mapped_column(ForeignKey("message_threads.id"), index=True)
+    sender_org_id: Mapped[str] = mapped_column(String(48), index=True)
+    sender_user_id: Mapped[str] = mapped_column(String(64))
+    body: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class Shipment(Base):
+    """Carrier and dates for an order. The supplier keeps it up to date; TradeBridge does not poll carriers."""
+
+    __tablename__ = "shipments"
+
+    order_id: Mapped[str] = mapped_column(ForeignKey("trade_orders.id"), primary_key=True)
+    carrier: Mapped[str] = mapped_column(String(80), nullable=False)
+    tracking_number: Mapped[str] = mapped_column(String(80), default="")
+    mode: Mapped[str] = mapped_column(String(8), default="SEA")  # SEA | AIR | ROAD | RAIL
+    origin_port: Mapped[str] = mapped_column(String(80), default="")
+    destination_port: Mapped[str] = mapped_column(String(80), default="")
+    eta: Mapped[str] = mapped_column(String(10), default="")  # YYYY-MM-DD
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class ShipmentEvent(Base):
+    __tablename__ = "shipment_events"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    order_id: Mapped[str] = mapped_column(ForeignKey("trade_orders.id"), index=True)
+    status: Mapped[str] = mapped_column(String(24), nullable=False)
+    location: Mapped[str] = mapped_column(String(120), default="")
+    note: Mapped[str] = mapped_column(String(300), default="")
+    occurred_on: Mapped[str] = mapped_column(String(10), nullable=False)  # YYYY-MM-DD
+    recorded_by_org_id: Mapped[str] = mapped_column(String(48))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class MonthlyImport(Base):
+    """One country's total imports of a product in one month (UN Comtrade), used for seasonality."""
+
+    __tablename__ = "monthly_imports"
+
+    reporter_iso2: Mapped[str] = mapped_column(String(2), primary_key=True)
+    hs_code: Mapped[str] = mapped_column(String(6), primary_key=True)
+    period: Mapped[str] = mapped_column(String(6), primary_key=True)  # YYYYMM
+    value_usd: Mapped[float] = mapped_column(Float, nullable=False)
+
+
+class TariffQuota(Base):
+    """An EU tariff quota (lower duty up to a fixed volume) that touches an origin and HS6 code."""
+
+    __tablename__ = "tariff_quotas"
+    __table_args__ = (Index("ix_quota_lookup", "importer_area", "origin_iso2", "hs_code"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    importer_area: Mapped[str] = mapped_column(String(8), nullable=False)
+    origin_iso2: Mapped[str] = mapped_column(String(2), nullable=False)  # "**" = any origin
+    hs_code: Mapped[str] = mapped_column(String(6), nullable=False)
+    order_number: Mapped[str] = mapped_column(String(12), nullable=False)
+    in_quota_duty: Mapped[str] = mapped_column(String(120), default="")
+    source_id: Mapped[str] = mapped_column(String(64), default="EU_TARIC_QUOTAS")
+
+
+class OrgSubscription(Base):
+    """An organization's paid plan, kept in step with Stripe by signed webhooks."""
+
+    __tablename__ = "org_subscriptions"
+
+    org_id: Mapped[str] = mapped_column(ForeignKey("companies.id"), primary_key=True)
+    plan: Mapped[str] = mapped_column(String(24), default="free")
+    status: Mapped[str] = mapped_column(String(24), default="active")
+    stripe_customer_id: Mapped[str] = mapped_column(String(64), default="")
+    stripe_subscription_id: Mapped[str] = mapped_column(String(64), default="")
+    current_period_end: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_event_at: Mapped[int] = mapped_column(Integer, default=0)  # Stripe event time; older events are ignored
 
 
 class FreightLane(Base):
@@ -674,6 +773,8 @@ class WebhookDelivery(Base):
     delivery_status: Mapped[str] = mapped_column(String(32), default="dry_run")  # delivered | dry_run | blocked_ssrf | failed
     http_status: Mapped[int] = mapped_column(Integer, default=0)
     response_snippet: Mapped[str] = mapped_column(String(300), default="")
+    attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True, nullable=True)  # set while queued
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 

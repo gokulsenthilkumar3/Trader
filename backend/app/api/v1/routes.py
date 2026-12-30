@@ -1,5 +1,6 @@
 from datetime import datetime, timedelta, timezone
 import hashlib
+import hmac
 import math
 import secrets
 import time
@@ -126,14 +127,16 @@ from app.services.external_data import (
     ingest_comtrade_public_preview,
     prefetch_portfolio_hs_codes,
 )
+from app.services import billing, cron
 from app.services.notifications import notify
+from app.services.scheduled_reports import member_email, send_digest
 from app.services.job_queue import (
     create_pending_ingestion_job,
     execute_ingestion_job,
     invalidate_trade_caches,
 )
 from app.services.landed_cost import (
-    FREIGHT_USD_PER_KG_BY_DEST,
+    LOW_VALUE_USD,
     calculate_landed_cost,
     resolve_effective_tariff_with_meta,
 )
@@ -260,6 +263,10 @@ def list_team(db: Session = Depends(get_db), actor: ActorContext = Depends(get_a
              "email_verified": m.email_verified_at is not None} for m in members]
 
 
+def _active_seats(db: Session, org_id: str) -> int:
+    return db.query(OrganizationUser.id).filter(OrganizationUser.org_id == org_id, OrganizationUser.is_active.is_(True)).count()
+
+
 @router.post("/team/invitations", tags=["Security & Auth"])
 def invite_teammate(req: InviteRequest, db: Session = Depends(get_db), actor: ActorContext = Depends(get_actor_context)):
     if not _is_org_owner(db, actor):
@@ -268,6 +275,7 @@ def invite_teammate(req: InviteRequest, db: Session = Depends(get_db), actor: Ac
     existing = db.query(OrganizationUser).filter(OrganizationUser.email == email).first()
     if existing and (existing.is_active or existing.org_id != actor.org_id):
         raise HTTPException(status_code=409, detail="That email already has a TradeBridge account.")
+    billing.assert_within(db, actor.org_id, "seats", _active_seats(db, actor.org_id))
     org = db.query(Company).filter(Company.id == actor.org_id).first()
     token = make_invite_token(actor.org_id, email)
     link = f"{settings.public_web_url}/#accept_invite={token}"
@@ -291,6 +299,7 @@ def accept_invitation(req: AcceptInviteRequest, db: Session = Depends(get_db)):
     previous = db.query(OrganizationUser).filter(OrganizationUser.email == email).first()
     if previous and (previous.is_active or previous.org_id != org_id):
         raise HTTPException(status_code=409, detail="This invitation was already used. Sign in instead.")
+    billing.assert_within(db, org_id, "seats", _active_seats(db, org_id))  # several invitations can be open at once
     if previous:  # a removed teammate rejoining: reuse the row, reset credentials, end any old sessions
         previous.is_active = True
         previous.full_name = req.full_name.strip()
@@ -1802,6 +1811,7 @@ def _kyb_snapshot(db: Session, comp: Company) -> dict:
         "company_id": comp.id, "company_name": comp.name, "country_iso2": comp.country_iso2,
         "status": comp.verification_status,
         "valid_until": comp.kyb_valid_until.isoformat() if comp.kyb_valid_until else None,
+        "registry_checks": {k: v for k, v in (comp.registry_refs or {}).items() if k in ("lei_check", "vat_check")},
         "expired": kyb_expired(comp),
         "sanctions_hits": screen_name(db, comp.name),
         "screening_active": db.query(SanctionsEntry.id).limit(1).first() is not None,
@@ -2579,20 +2589,30 @@ def update_order_document_checklist(
 
 
 @router.post("/freight/quotes", tags=["Financials"])
-def estimate_freight_quote(req: FreightQuoteRequest):
-    base_rate = FREIGHT_USD_PER_KG_BY_DEST.get(req.destination_country.upper(), 0.45)
-    mode_mult = {"SEA_FCL": 1.0, "SEA_LCL": 1.25, "AIR": 4.8}[req.mode]
-    transit_days = {"SEA_FCL": "18-26 days", "SEA_LCL": "22-32 days", "AIR": "3-6 days"}[req.mode]
-    est_usd = round(max(350.0, req.total_weight_kg * base_rate * mode_mult), 2)
+def estimate_freight_quote(req: FreightQuoteRequest, db: Session = Depends(get_db)):
+    """The same freight figure the landed-cost calculator uses, for a whole consignment."""
+    from app.services.routes_service import route_options
+
+    cost = calculate_landed_cost(db, LandedCostRequest(
+        origin_country=req.origin_country, destination_country=req.destination_country, hs_code=req.hs_code or "000000",
+        quantity=1, unit_factory_cost_usd=LOW_VALUE_USD, unit_weight_kg=req.total_weight_kg, freight_mode=req.mode))
+    line = next(li for li in cost.line_items if li.component == "International Ocean/Air Freight")
+    try:
+        options = route_options(db, req.origin_country, req.destination_country)["options"]
+        days = next(o["transit_days"] for o in options if o["mode"] == ("AIR" if req.mode == "AIR" else "SEA"))
+        transit = f"{days['min']}-{days['max']} days"
+    except (LookupError, ValueError):
+        transit = "not available"
+    observed = line.source_id == "US_CENSUS_IMPORT_CHARGES"
     return {
         "origin_country": req.origin_country.upper(),
         "destination_country": req.destination_country.upper(),
         "mode": req.mode,
         "total_weight_kg": req.total_weight_kg,
-        "estimated_freight_usd": est_usd,
-        "estimated_transit_time": transit_days,
-        "quote_type": "indicative_lane_benchmark",
-        "source": "TradeBridge Lane Model",
+        "estimated_freight_usd": line.total_usd,
+        "estimated_transit_time": transit,
+        "quote_type": "observed_average" if observed else "indicative_lane_benchmark",
+        "source": line.source_label,
         "valid_until_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT23:59:59Z"),
     }
 
@@ -2607,24 +2627,9 @@ async def get_fx_rates(
 
 @router.post("/risk/assess", tags=["Financials"])
 def assess_trade_risk(req: RiskAssessRequest, db: Session = Depends(get_db)):
-    comp = db.query(Company).filter(Company.id == req.company_id).first() if req.company_id else None
-    country = db.query(Country).filter(Country.iso2 == req.destination_country.upper()).first()
-    payment_risk = {"TT_ADVANCE": 8.0, "LC": 15.0, "CAD": 28.0, "OPEN_ACCOUNT": 52.0}[req.payment_method]
-    country_risk = round(100.0 - (country.ease_of_entry_score if country else 75.0), 1)
-    counterparty_risk = comp.risk_score if comp else 25.0
-    composite = round(0.4 * counterparty_risk + 0.35 * payment_risk + 0.25 * country_risk, 1)
-    return {
-        "composite_risk_score": composite,
-        "risk_band": "low" if composite < 25 else ("medium" if composite < 45 else "high"),
-        "counterparty_risk": counterparty_risk,
-        "payment_method_risk": payment_risk,
-        "country_entry_risk": country_risk,
-        "recommendation": (
-            "Proceed with standard L/C or ECGC export credit cover."
-            if composite < 35
-            else "Require confirmed irrevocable L/C or advance deposit before shipment."
-        ),
-    }
+    from app.services.risk_service import assess_risk
+
+    return assess_risk(db, req.company_id, req.destination_country.upper(), req.payment_method, req.transaction_value_usd)
 
 
 @router.post("/advisor/ask", response_model=AdvisorQueryResponse, tags=["AI Advisor"])
@@ -2909,7 +2914,7 @@ def download_vault_document(
     if not doc:
         raise HTTPException(status_code=404, detail="Document not found")
     verify_signed_download_params(doc.id, doc.tenant_id, exp, sig)
-    content = read_document_bytes(doc.storage_key)
+    content = read_document_bytes(doc.storage_key, doc.storage_backend)
     return Response(
         content=content,
         media_type=doc.content_type,
@@ -3000,6 +3005,9 @@ def list_integrations(
             "config_json": i.config_json,
             "created_at": i.created_at.isoformat(),
             "last_triggered_at": i.last_triggered_at.isoformat() if i.last_triggered_at else None,
+            "next_run_at": i.next_run_at.isoformat() if i.next_run_at else None,
+            "last_result": i.last_result,
+            "needs_replacing": i.kind == "api_key" and not i.key_hash,  # created before keys worked
         }
         for i in q
     ]
@@ -3015,16 +3023,30 @@ def create_integration(
         ok_url, reason = validate_webhook_target_url(req.target)
         if not ok_url:
             raise HTTPException(status_code=400, detail=reason)
+    billing.assert_within(db, actor.org_id, "integrations",
+                          db.query(IntegrationSetting.id).filter(IntegrationSetting.tenant_id == actor.org_id).count())
+    next_run_at = None
+    if req.kind in ("scheduled_report", "outlook"):
+        try:
+            now = datetime.now(timezone.utc)
+            next_run_at = cron.next_run(req.schedule_cron, now)
+            if req.kind == "scheduled_report" and cron.shortest_gap(req.schedule_cron, now) < timedelta(hours=1):
+                raise ValueError("Digests can run at most once an hour.")
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if req.kind == "scheduled_report" and not member_email(db, actor.org_id, req.target):
+        raise HTTPException(status_code=422, detail="Digests can only go to people in your organization. Invite this address to your team first.")
 
     raw_secret = f"tb_live_{secrets.token_hex(16)}" if req.kind in {"api_key", "google_sheets"} else secrets.token_urlsafe(12)
     secret_prefix = raw_secret[:14] + "…"
     cfg = dict(req.config_json)
-    cfg["token_hash"] = hashlib.sha256(raw_secret.encode("utf-8")).hexdigest()[:16]
+    if req.kind == "webhook":
+        cfg["token_hash"] = secrets.token_hex(32)  # the signing secret, shown to the organization so it can verify deliveries
     if req.kind == "google_sheets":
-        feed_token = secrets.token_urlsafe(8)
+        feed_token = secrets.token_urlsafe(16)
         cfg["feed_token"] = feed_token
     if req.kind == "outlook":
-        cfg["feed_token"] = secrets.token_urlsafe(8)
+        cfg["feed_token"] = secrets.token_urlsafe(16)
 
     item = IntegrationSetting(
         id=f"int_{uuid.uuid4().hex[:8]}",
@@ -3036,6 +3058,8 @@ def create_integration(
         secret_prefix=secret_prefix,
         enabled=True,
         config_json=cfg,
+        key_hash=hashlib.sha256(raw_secret.encode("utf-8")).hexdigest() if req.kind == "api_key" else None,
+        next_run_at=next_run_at if req.kind == "scheduled_report" else None,
     )
     db.add(item)
     write_audit_log(db, actor, "CREATE_INTEGRATION", "integration", item.id, {"kind": req.kind})
@@ -3077,7 +3101,19 @@ async def test_integration_delivery(
     if not item:
         raise HTTPException(status_code=404, detail="Integration not found")
     assert_org_access(actor, {item.tenant_id}, "trigger another organization's integration")
-    item.last_triggered_at = datetime.now(timezone.utc)
+    if item.kind not in ("webhook", "scheduled_report"):
+        raise HTTPException(status_code=422, detail="Only webhooks and email digests can be tested.")
+    now = datetime.now(timezone.utc)
+    if item.kind == "scheduled_report":
+        last = item.last_triggered_at
+        if last and (now - (last if last.tzinfo else last.replace(tzinfo=timezone.utc))).total_seconds() < 60:
+            raise HTTPException(status_code=429, detail="Please wait a minute before sending this digest again.")
+        item.last_triggered_at = now
+        db.commit()
+        _ok, item.last_result = send_digest(db, item)
+        db.commit()
+        return {"id": item.id, "kind": item.kind, "status": item.last_result, "triggered_at": now.isoformat()}
+    item.last_triggered_at = now
     deliveries = await dispatch_webhook_event(
         db,
         tenant_id=item.tenant_id,
@@ -3119,11 +3155,20 @@ def list_webhook_deliveries(
             "signature_header": r.signature_header,
             "delivery_status": r.delivery_status,
             "http_status": r.http_status,
+            "attempts": r.attempts,
             "response_snippet": r.response_snippet,
             "created_at": r.created_at.isoformat(),
         }
         for r in rows
     ]
+
+
+def _feed(db: Session, kind: str, token: str) -> IntegrationSetting:
+    """The feed's address is its password: unknown or deleted feeds must not answer."""
+    for item in db.query(IntegrationSetting).filter(IntegrationSetting.kind == kind, IntegrationSetting.enabled.is_(True)):
+        if hmac.compare_digest(str((item.config_json or {}).get("feed_token", "")).encode(), token.encode()):
+            return item
+    raise HTTPException(status_code=404, detail="Feed not found")
 
 
 @router.get("/integrations/feeds/sheets/{feed_token}.csv", tags=["Settings & Integrations"])
@@ -3134,6 +3179,7 @@ def google_sheets_live_csv_feed(
     db: Session = Depends(get_db),
 ):
     """Live Google Sheets =IMPORTDATA(...) CSV feed of TradeBridge opportunities."""
+    _feed(db, "google_sheets", feed_token)
     opps = find_export_opportunities(
         db,
         OpportunitySearchRequest(origin_country=origin, hs_code=hs_code, page=1, pageSize=50),
@@ -3166,12 +3212,18 @@ def google_sheets_live_csv_feed(
 def outlook_calendar_feed(
     feed_token: str,
     hs_code: str = Query(default="850152"),
+    db: Session = Depends(get_db),
 ):
-    ics = generate_ics_bytes(
-        f"TradeBridge Weekly Export Brief (HS {hs_code})",
-        f"Open TradeBridge dashboard & scheduled Outlook export digest (feed {feed_token})",
-        "Weekly Monday 09:00 UTC",
-    )
+    item = _feed(db, "outlook", feed_token)
+    when = datetime.now(timezone.utc)
+    runs = []
+    try:
+        for _ in range(20):
+            when = cron.next_run(item.schedule_cron, when)
+            runs.append(when)
+    except ValueError:
+        pass  # an old feed saved with an invalid schedule has no events
+    ics = generate_ics_bytes(f"TradeBridge export brief (HS {hs_code})", f"Review your markets: {settings.public_web_url}/reports", item.schedule_cron, runs)
     return Response(
         content=ics,
         media_type="text/calendar",
@@ -3253,7 +3305,9 @@ def create_alert(req: AlertCreateRequest, db: Session = Depends(get_db), actor: 
         raise HTTPException(status_code=422, detail="Tariff alerts need an origin country and a duty threshold (%).")
     if req.kind == "market_import_above" and req.threshold is None:
         raise HTTPException(status_code=422, detail="Market-size alerts need a USD threshold.")
-    if db.query(AlertRule).filter(AlertRule.tenant_id == actor.org_id).count() >= 50:
+    alert_count = db.query(AlertRule).filter(AlertRule.tenant_id == actor.org_id).count()
+    billing.assert_within(db, actor.org_id, "alerts", alert_count)
+    if alert_count >= 50:
         raise HTTPException(status_code=409, detail="You can keep up to 50 alerts; delete one first.")
     rule = AlertRule(
         id=f"alr_{uuid.uuid4().hex[:10]}", tenant_id=actor.org_id, user_id=actor.user_id, name=req.name.strip(),

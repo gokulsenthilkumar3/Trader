@@ -108,6 +108,7 @@ def main() -> None:
         if not db.query(DataSource).filter(DataSource.id == "US_CENSUS_IMPORT_CHARGES").first():
             db.add(DataSource(id="US_CENSUS_IMPORT_CHARGES", name="US Census Bureau merchandise imports: import charges by mode", source_type="freight",
                               license="US Government work (public domain)", retrieved_at=str(year), status="official"))
+        db.query(DataSource).filter(DataSource.id == "US_CENSUS_IMPORT_CHARGES").update({"retrieved_at": str(year)})
         db.commit()
     print(f"{len(rows):,} observed freight cells for {len({r['origin_iso2'] for r in rows})} origin countries ({len(cmap)} Census codes matched)")
 

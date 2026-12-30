@@ -41,6 +41,7 @@ def run(only: list[str] | None, refresh: bool) -> None:
         elif c.m49_code:
             targets.setdefault(wits.wits_code(iso2, c.m49_code), []).append(iso2)
 
+    loaded = 0
     for n, (reporter, isos) in enumerate(sorted(targets.items()), 1):
         if not refresh and all(i in done for i in isos):
             continue
@@ -72,6 +73,10 @@ def run(only: list[str] | None, refresh: bool) -> None:
         db.commit()
         print(f"[{n}/{len(targets)}] reporter {reporter} {isos[:3]}: {len(rows)} HS6 lines (latest year "
               f"{max(o.year for o, _ in rows.values())})", flush=True)
+        loaded += 1
+    if loaded and not only:
+        db.query(DataSource).filter(DataSource.id == SOURCE_ID).update({"retrieved_at": now})
+        db.commit()
     db.close()
 
 

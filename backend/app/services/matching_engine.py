@@ -104,7 +104,10 @@ def analyze_negotiation(
         .filter(
             TradeObservation.hs_code == req.hs_code,
             TradeObservation.reporter_iso2 == req.destination_iso2.upper(),
+            TradeObservation.flow == "IMPORT",
+            TradeObservation.is_active.is_(True),
         )
+        .order_by(TradeObservation.period.desc())
         .first()
     )
     median = (

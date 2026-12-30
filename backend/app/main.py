@@ -15,6 +15,7 @@ from sqlalchemy import Engine, func, inspect, text
 from sqlalchemy.orm import Session
 
 from app.api.v1.routes import router as v1_router
+from app.api.v1.workflow import router as workflow_router
 from app.core.config import settings
 from app.core.security import InMemoryRateLimiter
 from app.db.database import Base, SessionLocal, engine, get_db
@@ -33,7 +34,9 @@ from app.services.alerts import sweep as sweep_alerts
 from app.services.cache_service import cache_service
 from app.services.external_data import prefetch_portfolio_hs_codes
 from app.services.metrics_service import metrics_registry
+from app.services.scheduled_reports import run_due as run_due_digests
 from app.services.storage_service import storage_health
+from app.services.webhook_service import deliver_due
 
 logger = logging.getLogger("tradebridge.api")
 
@@ -71,6 +74,18 @@ async def _background_alert_worker() -> None:
         await asyncio.sleep(min(interval.total_seconds(), 300))  # wake often, but each rule is only due once per interval
 
 
+async def _background_delivery_worker() -> None:
+    """Send queued webhook events and email digests that are due. Each item is claimed, so several API processes can run this."""
+    await asyncio.sleep(10)
+    while True:
+        for name, job in (("webhooks", deliver_due), ("digests", run_due_digests)):
+            try:
+                await asyncio.to_thread(job, SessionLocal)
+            except Exception:
+                logger.exception("Background %s failed; retrying shortly", name)
+        await asyncio.sleep(20)
+
+
 def prepare_schema(bind: Engine) -> None:
     """Create the tables of an empty database and record them as up to date, so a later `alembic upgrade head` still works.
 
@@ -97,6 +112,8 @@ async def lifespan(_app: FastAPI):
     tasks = [asyncio.create_task(_background_prefetch_worker())]
     if settings.alert_check_minutes > 0:
         tasks.append(asyncio.create_task(_background_alert_worker()))
+    if settings.background_delivery:
+        tasks.append(asyncio.create_task(_background_delivery_worker()))
     try:
         yield
     finally:
@@ -153,6 +170,7 @@ async def security_and_rate_limit_middleware(request: Request, call_next):
 # Primary versioned API (/v1) and root aliases (/products, /countries, /roles, /reports, /marketplace, etc.)
 app.include_router(v1_router, prefix=settings.api_v1_prefix)
 app.include_router(v1_router, include_in_schema=False)
+app.include_router(workflow_router, prefix=settings.api_v1_prefix)
 
 
 @app.get("/health", response_model=HealthResponse, tags=["System"])

@@ -1,5 +1,7 @@
 import hashlib
 import hmac
+from functools import lru_cache
+import logging
 from pathlib import Path
 import re
 import time
@@ -57,6 +59,19 @@ def validate_upload_file(filename: str, content_type: str | None, data: bytes) -
     return safe_name, ctype, sha256_hex
 
 
+logger = logging.getLogger("tradebridge.storage")
+
+
+@lru_cache(maxsize=1)
+def _s3_client():
+    """Credentials come from the standard AWS variables or an instance role; s3_endpoint_url selects R2, MinIO, etc."""
+    import boto3
+    from botocore.config import Config
+
+    return boto3.client("s3", endpoint_url=settings.s3_endpoint_url or None,
+                        config=Config(connect_timeout=5, read_timeout=20, retries={"max_attempts": 2}))
+
+
 def _root_storage_path() -> Path:
     root = Path(settings.document_storage_dir).resolve()
     root.mkdir(parents=True, exist_ok=True)
@@ -64,9 +79,16 @@ def _root_storage_path() -> Path:
 
 
 def save_document_bytes(tenant_id: str, doc_id: str, safe_name: str, data: bytes) -> tuple[str, str]:
-    """Persist bytes inside tenant-partitioned private vault directory."""
+    """Persist bytes under a tenant-partitioned private key. Returns (backend, key)."""
     safe_tenant = re.sub(r"[^A-Za-z0-9_-]+", "_", tenant_id) or "default"
     rel_key = f"{safe_tenant}/{doc_id}_{safe_name}"
+    if settings.document_storage_backend == "s3":
+        try:
+            _s3_client().put_object(Bucket=settings.s3_bucket, Key=rel_key, Body=data)
+        except Exception as exc:
+            logger.exception("Document upload to S3 failed")
+            raise HTTPException(status_code=502, detail="Document storage is unavailable. Please try again.") from exc
+        return "s3", rel_key
     target = (_root_storage_path() / rel_key).resolve()
     if not str(target).startswith(str(_root_storage_path())):
         raise HTTPException(status_code=400, detail="Invalid document storage path.")
@@ -75,8 +97,17 @@ def save_document_bytes(tenant_id: str, doc_id: str, safe_name: str, data: bytes
     return "local", rel_key
 
 
-def read_document_bytes(storage_key: str) -> bytes:
-    """Read stored document safely checking path confinement."""
+def read_document_bytes(storage_key: str, backend: str = "local") -> bytes:
+    """Read a stored document from the backend it was saved to, which may not be the one configured now."""
+    if backend == "s3":
+        client = _s3_client()
+        try:
+            return client.get_object(Bucket=settings.s3_bucket, Key=storage_key)["Body"].read()
+        except client.exceptions.NoSuchKey as exc:
+            raise HTTPException(status_code=404, detail="Stored document object not found.") from exc
+        except Exception as exc:
+            logger.exception("Document read from S3 failed")
+            raise HTTPException(status_code=502, detail="Document storage is unavailable. Please try again.") from exc
     root = _root_storage_path()
     target = (root / storage_key).resolve()
     if not str(target).startswith(str(root)) or not target.is_file():
@@ -103,6 +134,13 @@ def verify_signed_download_params(doc_id: str, tenant_id: str, exp: int, sig: st
 
 
 def storage_health() -> dict:
+    if settings.document_storage_backend == "s3":
+        try:
+            _s3_client().head_bucket(Bucket=settings.s3_bucket)
+            ok = True
+        except Exception:
+            ok = False
+        return {"backend": "s3", "writable": ok, "path": settings.s3_bucket}
     root = _root_storage_path()
     return {
         "backend": settings.document_storage_backend,

@@ -24,13 +24,19 @@ def main() -> None:
         print(f"{i['status']:7} {i['dataset']:42} as of {i['as_of'] or '-':10} ({i['age_days'] if i['age_days'] is not None else '-'} d, every {i['refresh_every_days']} d)")
     if a.check:
         sys.exit(1 if bad else 0)
+    failed = False
     for i in bad:
         cmd = i["reload_with"]
         if not cmd.startswith("uv run") or "<" in cmd:
             print(f"skip {i['dataset']}: {cmd}")
             continue
         print(f"reloading {i['dataset']} ...", flush=True)
-        subprocess.run(cmd.split(), check=False)
+        for step in cmd.split("; then "):
+            if subprocess.run(step.split(), check=False).returncode != 0:
+                print(f"FAILED {i['dataset']}: {step}", flush=True)
+                failed = True
+                break
+    sys.exit(1 if failed else 0)
 
 
 if __name__ == "__main__":

@@ -14,6 +14,10 @@ from app.schemas.trade import LandedCostRequest, OpportunitySearchRequest
 from app.services.external_data import get_fx_multiplier
 from app.services.landed_cost import calculate_landed_cost
 from app.services.opportunity_engine import find_export_opportunities
+from app.services.seasonality import quarterly_index
+
+
+REFERENCE_SHIPMENT = {"quantity": 1000, "unit_factory_cost_usd": 100.0, "unit_weight_kg": 18.0, "incoterm": "DDP"}
 
 
 def build_report(
@@ -183,33 +187,9 @@ def build_report(
         for m in opp.items[:12]
     ]
 
-    # Heatmap 5: Margin heatmap (country x Incoterm FOB / CIF / DDP)
-    margin_heatmap = []
-    for m in opp.items[:10]:
-        fob_m = round(m.scores.margin_pct + 2.4, 1)
-        cif_m = round(m.scores.margin_pct, 1)
-        ddp_m = round(m.scores.margin_pct - (country_map[m.country_iso2].standard_vat_pct * 0.15 if m.country_iso2 in country_map else 2.0), 1)
-        margin_heatmap.append(
-            {
-                "iso2": m.country_iso2,
-                "country": m.country_name,
-                "FOB": fob_m,
-                "CIF": cif_m,
-                "DDP": ddp_m,
-            }
-        )
-
-    # Heatmap 6: Seasonality (Quarter x Country relative demand index centered at 100 from seasonal_peak_quarter)
-    obs_peak_map = {r.reporter_iso2: r.seasonal_peak_quarter for r in imports_hist}
-    seasonality_heatmap = []
-    quarters = ["Q1", "Q2", "Q3", "Q4"]
-    for m in opp.items[:10]:
-        peak = obs_peak_map.get(m.country_iso2, "Q3-Q4")
-        for q in quarters:
-            idx_val = 122 if q in peak else (104 if "Q1-Q4" in peak else 88)
-            seasonality_heatmap.append(
-                {"iso2": m.country_iso2, "country": m.country_name, "quarter": q, "index_pct": idx_val}
-            )
+    # Heatmap 6: Seasonality, only for markets with twelve measured months
+    names = {m.country_iso2: m.country_name for m in opp.items[:10]}
+    seasonality_heatmap = [{**row, "country": names[row["iso2"]]} for row in quarterly_index(db, hs_code, list(names))]
 
     # Treemap of top HS chapters
     chap_totals: dict[str, dict] = {}
@@ -334,41 +314,22 @@ def build_report(
             bucket["mfn_only"] += 1
     fta_coverage_by_region = [{"region": reg, **counts} for reg, counts in fta_region_map.items()]
 
+    # Cost of delivering the same reference consignment to each market, so the bars are comparable and assume no margin.
     landed_cost_stacked_bar = []
-    for m in opp.items[:6]:
-        lc = calculate_landed_cost(
-            db,
-            LandedCostRequest(
-                origin_country=origin_u,
-                destination_country=m.country_iso2,
-                hs_code=hs_code,
-                quantity=100,
-                unit_factory_cost_usd=round(m.benchmark_unit_value_usd * 0.68, 2),
-                unit_weight_kg=18.0,
-                incoterm="CIF",
-                display_currency=cur,
-            ),
-        )
-        items_by_prefix = {li.component: li.per_unit_usd * fx for li in lc.line_items}
-        landed_cost_stacked_bar.append(
-            {
-                "country": m.country_name,
-                "iso2": m.country_iso2,
-                "factory": round(items_by_prefix.get("Ex-Works Manufacturing Cost", 0.0), 2),
-                "freight": round(
-                    items_by_prefix.get("Origin Inland Freight", 0.0)
-                    + items_by_prefix.get("International Ocean/Air Freight", 0.0),
-                    2,
-                ),
-                "insurance": round(items_by_prefix.get("Marine Cargo Insurance", 0.0), 2),
-                "duty_cbam": round(
-                    sum(v for k, v in items_by_prefix.items() if k.startswith("Import Customs Duty"))
-                    + items_by_prefix.get("EU CBAM Carbon Cost", 0.0),
-                    2,
-                ),
-                "margin": round(max(0.0, (m.benchmark_unit_value_usd * fx) - (lc.landed_cost_per_unit_usd * fx)), 2),
-            }
-        )
+    margin_heatmap = []  # what each Incoterm adds to the factory price, in %
+    for m in opp.items[:10]:
+        lc = calculate_landed_cost(db, LandedCostRequest(origin_country=origin_u, destination_country=m.country_iso2, hs_code=hs_code, display_currency=cur, **REFERENCE_SHIPMENT))
+        cost = {li.component: li.per_unit_usd for li in lc.line_items}
+        duty = sum(v for k, v in cost.items() if k.startswith("Import Customs Duty")) + cost.get("EU CBAM Carbon Cost", 0.0)
+        factory, insurance = cost["Ex-Works Manufacturing Cost"], cost["Marine Cargo Insurance"]
+        ocean, clearance = cost["International Ocean/Air Freight"], cost["Destination Port & Clearance"]
+        export = cost["Export Packaging"] + cost["Origin Inland Freight"] + cost["Export Clearance & Docs"]
+        if len(landed_cost_stacked_bar) < 6:
+            landed_cost_stacked_bar.append({
+                "country": m.country_name, "iso2": m.country_iso2, "factory": round(factory * fx, 2), "export": round(export * fx, 2),
+                "freight": round(ocean * fx, 2), "insurance": round(insurance * fx, 2), "duty_cbam": round(duty * fx, 2), "clearance": round(clearance * fx, 2)})
+        uplift = {"FOB": export, "CIF": export + ocean + insurance, "DDP": export + ocean + insurance + duty + clearance}
+        margin_heatmap.append({"iso2": m.country_iso2, "country": m.country_name, **{k: round(100 * v / factory, 1) for k, v in uplift.items()}})
 
     listings = db.query(MarketplaceListing).all()
     cat_counts: dict[str, int] = {}
@@ -403,6 +364,7 @@ def build_report(
         "hs_title": hs.title if hs else hs_code,
         "origin": origin_u,
         "currency": cur,
+        "reference_shipment": "1,000 units at $100 each, 18 kg per unit, by sea",
         "fx_rate": fx,
         "period_range": [from_year, to_year],
         "demand_trend_line": demand_trend_line,
