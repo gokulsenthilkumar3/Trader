@@ -94,19 +94,25 @@ def apply_event(db: Session, event: dict) -> bool:
     org_id = (obj.get("metadata") or {}).get("org_id")
     item = ((obj.get("items") or {}).get("data") or [{}])[0]
     plan = next((p for p, price in settings.stripe_prices.items() if price == (item.get("price") or {}).get("id")), None)
+    deleted = event["type"].endswith("deleted")
+    sub = db.get(OrgSubscription, org_id) if org_id else None
+    same = sub is not None and sub.stripe_subscription_id == obj["id"]
+    if org_id and not plan:
+        logger.error("Stripe event %s has a price that is not in TRADEBRIDGE_STRIPE_PRICES", event.get("id"))
+        plan = sub.plan if same else None  # an old price id: keep the plan, but still follow its status, above all a cancellation
     if not org_id or not plan:
-        logger.error("Stripe event %s has no known organization or price", event.get("id"))
+        logger.error("Stripe event %s has no known organization or plan", event.get("id"))
         return False
-    sub = db.get(OrgSubscription, org_id)
     if sub is None:
         sub = OrgSubscription(org_id=org_id, last_event_at=0)
         db.add(sub)
     if int(event.get("created", 0)) < (sub.last_event_at or 0):
         return False  # Stripe does not guarantee order
-    if sub.stripe_subscription_id and sub.stripe_subscription_id != obj["id"] and event["type"].endswith("deleted"):
-        return False  # an older subscription ended; the current one is unaffected
+    status = "canceled" if deleted else str(obj.get("status", ""))
+    if sub.stripe_subscription_id and not same and status not in _PAID_STATUSES:
+        return False  # another subscription ended or was never paid; the current one is unaffected
     ends = obj.get("current_period_end") or item.get("current_period_end")
-    sub.plan, sub.status = plan, "canceled" if event["type"].endswith("deleted") else str(obj.get("status", ""))
+    sub.plan, sub.status = plan, status
     sub.stripe_customer_id, sub.stripe_subscription_id = str(obj.get("customer") or ""), obj["id"]
     sub.current_period_end = datetime.fromtimestamp(ends, timezone.utc) if ends else None
     sub.last_event_at = int(event.get("created", 0))
